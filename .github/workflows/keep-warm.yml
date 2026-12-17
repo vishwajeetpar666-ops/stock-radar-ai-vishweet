@@ -1,0 +1,18 @@
+name: keep-warm
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake the Stock Radar server
+        run: |
+          curl -fsS -m 100 https://stock-radar-k887.onrender.com/api/health || true
