@@ -1,0 +1,66 @@
+name: keep-warm-chain
+
+# Self-restarting keep-alive chain: pings the free cloud server every ~40 seconds for
+# about 5h40m, then dispatches the next run (workflow_dispatch works with GITHUB_TOKEN).
+# The concurrency group makes sure only one chain runs at a time; the next run is queued
+# and starts right after this one hands off, so the server never sleeps.
+
+on:
+  workflow_dispatch:
+    inputs:
+      loop_minutes:
+        description: 'Minutes to keep pinging'
+        default: '340'
+      dispatch_at_minutes:
+        description: 'Minute mark to dispatch the next run'
+        default: '330'
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: stock-radar-keep-warm-chain
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Keep Stock Radar awake and hand off to the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          LOOP_MIN: ${{ inputs.loop_minutes }}
+          DISPATCH_AT: ${{ inputs.dispatch_at_minutes }}
+        run: |
+          set -u
+          URL="https://stock-radar-k887.onrender.com/api/health"
+          LOOP_SEC=$(( ${LOOP_MIN:-340} * 60 ))
+          DISPATCH_SEC=$(( ${DISPATCH_AT:-330} * 60 ))
+          START=$(date +%s)
+          SENT=0
+          echo "chain start $(date -u +%H:%M:%S) loop=${LOOP_SEC}s dispatch_at=${DISPATCH_SEC}s"
+          while true; do
+            NOW=$(date +%s)
+            EL=$((NOW - START))
+            if [ "$EL" -ge "$LOOP_SEC" ]; then break; fi
+            curl -fsS -m 90 "$URL" > /dev/null || true
+            if [ "$SENT" -eq 0 ] && [ "$EL" -ge "$DISPATCH_SEC" ]; then
+              code=$(curl -sS -o /tmp/disp.out -w '%{http_code}' -X POST \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/$REPO/actions/workflows/keep-warm-chain.yml/dispatches" \
+                -d '{"ref":"main"}')
+              echo "dispatch at +${EL}s -> HTTP $code"
+              if [ "$code" = "204" ]; then
+                SENT=1
+              else
+                cat /tmp/disp.out || true
+              fi
+            fi
+            sleep 40
+          done
+          echo "chain handoff done $(date -u +%H:%M:%S) sent=${SENT}"
