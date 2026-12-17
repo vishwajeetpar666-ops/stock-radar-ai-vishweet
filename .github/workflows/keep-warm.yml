@@ -2,7 +2,7 @@ name: keep-warm
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch: {}
 
 permissions:
@@ -11,8 +11,13 @@ permissions:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
-      - name: Wake the Stock Radar server
+      - name: Keep Stock Radar awake (ping every 45s for ~9 minutes)
         run: |
-          curl -fsS -m 100 https://stock-radar-k887.onrender.com/api/health || true
+          URL="https://stock-radar-k887.onrender.com/api/health"
+          for i in $(seq 1 13); do
+            echo "ping $i at $(date -u +%H:%M:%S)"
+            curl -fsS -m 90 "$URL" > /dev/null || true
+            sleep 45
+          done
