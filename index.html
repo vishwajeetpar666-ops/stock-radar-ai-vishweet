@@ -254,10 +254,22 @@
       var hit = res[0];
       if (hit) { go(hit); return; }
       var list = res[1].filter(function (u) { return u !== FIXED && u !== cachedUrl; });
-      if (!list.length) { fail('No live server answered. Tap CHECK AGAIN in a few seconds.'); return; }
-      return firstHealthy(list, 3500).then(function (u2) {
-        if (u2) go(u2);
-        else fail('No live server answered. Tap CHECK AGAIN in a few seconds.');
+      var next = list.length ? firstHealthy(list, 3500) : Promise.resolve('');
+      return next.then(function (u2) {
+        if (u2) { go(u2); return; }
+        /* Nothing answered fast: the fixed cloud server may be waking up
+           (free plan sleeps after 15 minutes without visitors). */
+        var tries = 0;
+        function wakeTry() {
+          tries++;
+          msg.textContent = 'Cloud server is waking up… (' + tries + '/3)';
+          probe(FIXED, 20000).then(function (ok) {
+            if (ok) { go(FIXED); return; }
+            if (tries < 3) { wakeTry(); return; }
+            fail('No live server answered. Tap CHECK AGAIN in a few seconds.');
+          });
+        }
+        wakeTry();
       });
     });
   }
