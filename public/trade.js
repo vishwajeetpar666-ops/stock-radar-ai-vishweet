@@ -156,6 +156,7 @@
             <div class="tr-mode" id="trMode">
               <button type="button" data-opt="0">STOCK</button>
               <button type="button" data-opt="1">CE / PE (OPTIONS)</button>
+              <button type="button" data-opt="mix">MIX (STOCK + OPTIONS)</button>
               <button type="button" id="trBasket">BASKET (3)</button>
             </div>
             <div class="tr-actions">
@@ -423,8 +424,9 @@
     sw.textContent = a.on ? 'AI TRADE ON ✓' : 'AI TRADE ON';
     sw.disabled = !authed || !!T.busy;
     sw.title = authed ? '' : 'Login first';
+    const optMode = a.opt === 'mix' ? 'mix' : a.opt ? '1' : '0';
     document.querySelectorAll('#trMode button[data-opt]').forEach(b => {
-      b.classList.toggle('on', (b.dataset.opt === '1') === !!a.opt);
+      b.classList.toggle('on', b.dataset.opt === optMode);
       b.disabled = !authed || !!T.busy;
     });
     const bk = $('trBasket');
@@ -1249,7 +1251,7 @@
       <div class="br-facs">${factorRows || '<div class="tr-empty">No factor breakdown.</div>'}</div>
       <div class="br-sec">INDICATORS &amp; CONTEXT</div>
       <div class="br-chips">${chips}</div>
-      ${others ? `<div class="br-sec">OTHER CANDIDATES ON THE RADAR</div><div class="br-others">${others}</div>` : ''}
+      ${others ? `<div class="br-sec">TOP PICKS FOR TODAY · MORE CANDIDATES</div><div class="br-others">${others}</div>` : ''}
       <div class="tr-note" style="margin-top:8px">${E(aiLine)}</div>
       <div class="tr-note" style="margin-top:5px"><b>Honest limit:</b> this is analysis, not a guarantee. Even a perfect-looking setup can fail — the stop-loss and the daily loss cap protect the capital.</div>`;
   }
@@ -1445,8 +1447,9 @@
       if (!b) return;
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
       try {
-        T.auto = await post('/api/autopilot', { action: 'opt', opt: b.dataset.opt === '1' });
-        flash(b.dataset.opt === '1' ? 'CE/PE mode ON: up move buys CE, down move buys PE.' : 'Stock mode ON.', true);
+        const v = b.dataset.opt;
+        T.auto = await post('/api/autopilot', { action: 'opt', opt: v === 'mix' ? 'mix' : v === '1' });
+        flash(v === 'mix' ? 'MIX mode ON: the AI trades both stocks and CE/PE options.' : v === '1' ? 'CE/PE mode ON: up move buys CE, down move buys PE.' : 'Stock mode ON.', true);
       } catch (err) { flash('Mode: ' + err.message, false); }
       renderMain();
     });
