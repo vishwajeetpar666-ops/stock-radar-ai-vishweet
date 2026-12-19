@@ -464,7 +464,7 @@
              <div class="tr-pick-m"><span>entry <b>₹${num(sig.entry)}</b></span><span>stop <b>₹${num(sig.stop)}</b></span><span>target <b>₹${num(sig.t2 || sig.t1)}</b></span></div>
              ${optLine(sig, sig.real)}
               <div class="tr-pick-m"><span>qty <b>${sig.qty}</b></span><span>confidence <b>${sig.conf == null ? '—' : sig.conf + '%'}</b></span><span>${tm(sig.at)}</span></div>
-             ${sig.last ? `<div class="tr-pick-m"><span>last <b>₹${num(sig.last)}</b></span><span>move <b style="color:${sig.pnlPct >= 0 ? 'var(--grn)' : 'var(--red)'}">${sig.pnlPct > 0 ? '+' : ''}${num(sig.pnlPct)}%</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b></span></div>` : ''}
+             ${sig.last ? `<div class="tr-pick-m"><span>last <b>₹${num(sig.last)}</b></span><span>move <b style="color:${sig.pnlPct >= 0 ? 'var(--grn)' : 'var(--red)'}">${sig.pnlPct > 0 ? '+' : ''}${num(sig.pnlPct)}%</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b></span>${sig.lockPct ? `<span>profit lock <b style="color:var(--grn)">+${num(sig.lockPct)}%</b></span>` : ''}</div>` : ''}
              <div class="tr-actions" style="margin-top:6px">
                <button class="tr-btn stop" type="button" data-exit="${E(sig.symbol)}">BOOK PROFIT / EXIT NOW</button>
              </div>
@@ -509,7 +509,7 @@
             <span class="side ${sig.side === 'LONG' ? 'long' : 'short'}">${E(sig.side)}</span></div>
           <div class="tr-pick-m"><span>entry <b>₹${num(sig.entry)}</b></span><span>stop <b>₹${num(sig.stop)}</b></span><span>target <b>₹${num(sig.t2 || sig.t1)}</b></span></div>
           ${optLine(sig, sig.real)}
-          <div class="tr-pick-m"><span>last <b>₹${num(sig.last || sig.entry)}</b></span><span>move <b style="color:${(sig.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${(sig.pnlPct || 0) > 0 ? '+' : ''}${num(sig.pnlPct || 0)}%</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b></span></div>
+          <div class="tr-pick-m"><span>last <b>₹${num(sig.last || sig.entry)}</b></span><span>move <b style="color:${(sig.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${(sig.pnlPct || 0) > 0 ? '+' : ''}${num(sig.pnlPct || 0)}%</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b></span>${sig.lockPct ? `<span>profit lock <b style="color:var(--grn)">+${num(sig.lockPct)}%</b></span>` : ''}</div>
         </div>` : '';
     }
     const si = $('trScanInfo');
