@@ -18,7 +18,12 @@ const fs = require('fs');
 const path = require('path');
 const TIMEOUT_MS = 25000;
 const AI_PATH = path.join(__dirname, 'data', 'ai.json');
-const KNOWN = ['openai', 'anthropic', 'gemini', 'deepseek', 'sarvam', 'kisan'];
+const KNOWN = ['openai', 'anthropic', 'gemini', 'deepseek', 'sarvam', 'kisan', 'xai', 'openrouter', 'groq', 'together'];
+const NAMES = {
+  openai: 'OpenAI GPT', anthropic: 'Anthropic Claude', gemini: 'Google Gemini', deepseek: 'DeepSeek',
+  sarvam: 'Sarvam AI', kisan: 'Kisan AI', xai: 'xAI Grok', openrouter: 'OpenRouter (many models)',
+  groq: 'Groq (Llama)', together: 'Together AI (Llama)'
+};
 
 /* Keys can come from the environment or from data/ai.json (owner settings in
    the app). The file is read on every call so a saved key works immediately. */
@@ -40,12 +45,16 @@ function providerList() {
     };
   };
   const cfg = {
-    openai: pick('openai', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'https://api.openai.com/v1', 'gpt-4o-mini'),
-    anthropic: pick('anthropic', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'https://api.anthropic.com', 'claude-3-5-haiku-latest'),
-    gemini: pick('gemini', 'GEMINI_API_KEY', 'GEMINI_BASE_URL', 'GEMINI_MODEL', 'https://generativelanguage.googleapis.com', 'gemini-2.0-flash'),
+    openai: pick('openai', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'https://api.openai.com/v1', 'gpt-4o'),
+    anthropic: pick('anthropic', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'https://api.anthropic.com', 'claude-3-5-sonnet-latest'),
+    gemini: pick('gemini', 'GEMINI_API_KEY', 'GEMINI_BASE_URL', 'GEMINI_MODEL', 'https://generativelanguage.googleapis.com', 'gemini-1.5-pro'),
     deepseek: pick('deepseek', 'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'DEEPSEEK_MODEL', 'https://api.deepseek.com/v1', 'deepseek-chat'),
     sarvam: pick('sarvam', 'SARVAM_API_KEY', 'SARVAM_BASE_URL', 'SARVAM_MODEL', 'https://api.sarvam.ai/v1', 'sarvam-m'),
-    kisan: pick('kisan', 'KISAN_API_KEY', 'KISAN_BASE_URL', 'KISAN_MODEL', '', 'default')
+    kisan: pick('kisan', 'KISAN_API_KEY', 'KISAN_BASE_URL', 'KISAN_MODEL', '', 'default'),
+    xai: pick('xai', 'XAI_API_KEY', 'XAI_BASE_URL', 'XAI_MODEL', 'https://api.x.ai/v1', 'grok-2-latest'),
+    openrouter: pick('openrouter', 'OPENROUTER_API_KEY', 'OPENROUTER_BASE_URL', 'OPENROUTER_MODEL', 'https://openrouter.ai/api/v1', 'openai/gpt-4o'),
+    groq: pick('groq', 'GROQ_API_KEY', 'GROQ_BASE_URL', 'GROQ_MODEL', 'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile'),
+    together: pick('together', 'TOGETHER_API_KEY', 'TOGETHER_BASE_URL', 'TOGETHER_MODEL', 'https://api.together.xyz/v1', 'meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo')
   };
   const list = [
     { id: 'openai', name: 'OpenAI GPT', kind: 'openai', ...cfg.openai },
@@ -53,7 +62,11 @@ function providerList() {
     { id: 'gemini', name: 'Google Gemini', kind: 'gemini', ...cfg.gemini },
     { id: 'deepseek', name: 'DeepSeek', kind: 'openai', ...cfg.deepseek },
     { id: 'sarvam', name: 'Sarvam AI', kind: 'openai', ...cfg.sarvam },
-    { id: 'kisan', name: 'Kisan AI', kind: 'openai', ...cfg.kisan }
+    { id: 'kisan', name: 'Kisan AI', kind: 'openai', ...cfg.kisan },
+    { id: 'xai', name: 'xAI Grok', kind: 'openai', ...cfg.xai },
+    { id: 'openrouter', name: 'OpenRouter (many models)', kind: 'openai', ...cfg.openrouter },
+    { id: 'groq', name: 'Groq (Llama)', kind: 'openai', ...cfg.groq },
+    { id: 'together', name: 'Together AI (Llama)', kind: 'openai', ...cfg.together }
   ];
   return list.filter(p => p.key);
 }
@@ -90,7 +103,7 @@ function available() {
     const p = providerList().find(x => x.id === id);
     return {
       id: id,
-      name: { openai: 'OpenAI GPT', anthropic: 'Anthropic Claude', gemini: 'Google Gemini', deepseek: 'DeepSeek', sarvam: 'Sarvam AI', kisan: 'Kisan AI' }[id],
+      name: NAMES[id] || id,
       configured: !!p,
       model: p ? p.model : ''
     };
@@ -174,7 +187,7 @@ async function consensus(ctx) {
   if (!list.length) {
     return {
       ok: true, available: false, providers: [], consensus: null,
-      note: 'No AI provider keys are configured on the server, so no AI can be asked. Add OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY / DEEPSEEK_API_KEY / SARVAM_API_KEY to enable this panel.'
+      note: 'No AI provider keys are configured on the server, so no AI can be asked. Add keys on the AI setup page (OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Sarvam, xAI Grok, OpenRouter, Groq, Together) to enable this panel.'
     };
   }
   const prompt = promptFor(ctx);
