@@ -4557,6 +4557,7 @@ async function tradePicks(profile, capital, symbols) {
     }));
     const picks = top.sort((a, b) => b._rank - a._rank).slice(0, 8);
     picks.forEach(p => { delete p._rank; });
+    LAST_SCAN = { at: Date.now(), scanned: list.length * 2, counts, picks };
     return {
       ok: true, scanned: list.length * 2, exchanges: ['NSE', 'BSE'], counts, picks, time: Date.now(),
       note: 'Both NSE and BSE daily candles were checked (large + low-priced stocks), then the top 10 were confirmed on 15m/60m trend + VWAP, news, sector strength and NIFTY market regime. Same stock on both exchanges → the stronger setup is kept. Empty list means no clean setup right now.',
@@ -4581,6 +4582,8 @@ app.get('/api/trade/scan', async (req, res) => {
    on-screen log as a SIGNAL. No fake balance, no fake fill, no fake P&L.
    ------------------------------------------------------------------ */
 const AUTO_PATH = path.join(__dirname, 'data', 'autopilot.json');
+/* Latest full scan (top picks with every factor) for the AI BRAIN panel. */
+let LAST_SCAN = null;
 const AUTO = {
   on: false, profile: 'balanced', capital: 10000, maxTrades: 4, dailyLossPct: 2,
   dailyTargetPct: 7, realizedPct: 0, tradesClosed: 0, opt: false,
@@ -4760,6 +4763,21 @@ function autoStatus() {
 loadAuto();
 
 app.get('/api/autopilot', (req, res) => res.json(autoStatus()));
+app.get('/api/autopilot/brain', (req, res) => {
+  res.json({
+    ok: true,
+    scan: LAST_SCAN,
+    auto: {
+      on: AUTO.on, halted: AUTO.halted, haltReason: AUTO.haltReason, basket: AUTO.basket, maxOpen: AUTO.maxOpen,
+      opt: AUTO.opt, maxTrades: AUTO.maxTrades, signalsToday: AUTO.signalsToday, realizedPct: AUTO.realizedPct,
+      dailyTargetPct: AUTO.dailyTargetPct, dailyLossPct: AUTO.dailyLossPct, capital: AUTO.capital,
+      positions: AUTO.positions, lastScan: AUTO.lastScan, lastRun: AUTO.lastRun
+    },
+    ai: AI.available(),
+    broker: { connected: EXEC.connected(), label: EXEC.brokerLabel(), marketOpen: EXEC.marketOpen() },
+    at: Date.now()
+  });
+});
 
 app.post('/api/autopilot', async (req, res) => {
   const b = req.body || {};
