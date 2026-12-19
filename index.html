@@ -215,7 +215,7 @@
   function candidates(t) {
     var lines = t.trim().split('\n').filter(Boolean);
     var seen = {}, out = [];
-    var re = /https:\/\/[a-z0-9.-]+\.(?:trycloudflare\.com|onrender\.com|ngrok-free\.app)/g;
+    var re = /https:\/\/[a-z0-9.-]+\.(?:trycloudflare\.com|onrender\.com|ngrok-free\.app|up\.railway\.app|hf\.space|b4a\.app)/g;
     for (var i = lines.length - 1; i >= 0; i--) {
       var found = [];
       try { found = String(JSON.parse(lines[i]).message || '').match(re) || []; } catch (e) { /* skip */ }

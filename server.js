@@ -6496,7 +6496,14 @@ function prewarm(port) {
    taaki GitHub Pages portal seedha cloud site khole — PC off ho to bhi.
    Local PC par watchdog tunnel URL publish karta hai. */
 function publishCloudLink() {
-  const url = String(process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '').replace(/\/+$/, '');
+  const railway = String(process.env.RAILWAY_PUBLIC_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const space = String(process.env.SPACE_HOST || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const url = String(
+    process.env.RENDER_EXTERNAL_URL ||
+    (railway ? 'https://' + railway : '') ||
+    (space ? 'https://' + space : '') ||
+    process.env.PUBLIC_URL || ''
+  ).replace(/\/+$/, '');
   if (!/^https:\/\//.test(url)) return;
   const board = 'https://ntfy.sh/stockradar-vishwajeet-live-9f3k2';
   const ping = async () => {
