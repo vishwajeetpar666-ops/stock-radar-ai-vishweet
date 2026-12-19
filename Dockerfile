@@ -14,8 +14,8 @@ RUN npm install --omit=dev
 
 COPY . .
 
-# Keep runtime state (login sessions, broker token, auto-pilot state) on a volume.
-VOLUME ["/app/data"]
+# Runtime state (login sessions, broker token, auto-pilot state) lives in /app/data.
+# On Railway attach a Volume mounted at /app/data (Docker VOLUME is not supported there).
 
 EXPOSE 4173
 
