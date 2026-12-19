@@ -444,7 +444,7 @@
       el.innerHTML = !authed
         ? `<div class="tr-empty">Login to use the trading tab.</div>`
         : `<div class="tr-note" style="margin-top:8px">
-             ${a.on ? 'Working now: scanning NSE + BSE (large + low-priced stocks), asking the AIs, checking Vishwajeet levels.' : a.halted ? 'Stopped: ' + E(a.haltReason || 'limit hit') + '.' : 'Switch is OFF.'}
+             ${a.on ? 'FULL AUTO: the AI decides entry, stop, target, exit and size by itself — you do not need to press anything. It scans NSE + BSE, checks every indicator, news, sector, market regime and Vishwajeet levels, and keeps trading day after day until you press STOP.' : a.halted ? 'Stopped: ' + E(a.haltReason || 'limit hit') + '.' : 'Switch is OFF.'}
              Signals today: <b>${a.signalsToday || 0}</b> / ${a.maxTrades || 4}.
              ${a.basket ? 'Basket mode: up to ' + (a.maxOpen || 3) + ' stocks at once, capital split equally.' : ''}
              ${a.marketOpen ? '' : 'Market is closed, so it waits.'}
