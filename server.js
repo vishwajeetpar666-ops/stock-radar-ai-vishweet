@@ -18,10 +18,12 @@ const NSE = require('./nse');
 const BSE = require('./bse');
 const LIVE = require('./live');
 const SETUP = require('./setup');
-const STOCKS = require('./data/stocks');
-const UNIVERSE = require('./data/universe');
-const INDUSTRY = require('./data/industry');
-const FUNDAMENTALS = require('./data/fundamentals');
+/* Static reference data lives in libdata/ (inside the image), NOT in data/
+   (data/ is the runtime state folder and may be a mounted cloud volume). */
+const STOCKS = require('./libdata/stocks');
+const UNIVERSE = require('./libdata/universe');
+const INDUSTRY = require('./libdata/industry');
+const FUNDAMENTALS = require('./libdata/fundamentals');
 
 /* Cloud bootstrap (Render etc.): agar account file nahi hai aur env mein
    OWNER_PASSWORD diya hai, to owner account pehli baar khud ban jata hai.

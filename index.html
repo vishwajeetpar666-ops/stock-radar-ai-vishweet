@@ -152,7 +152,7 @@
 <script>
 (function () {
   var BOARD = 'https://ntfy.sh/stockradar-vishwajeet-live-9f3k2/json?poll=1&since=3h';
-  var FIXED = 'https://stock-radar-k887.onrender.com';
+  var FIXED = ['https://stock-radar-k887.onrender.com', 'https://stock-radar-ai-vishweet-production.up.railway.app'];
   var KEY = 'sr_live_v1';
   var msg = document.getElementById('msg');
   var bar = document.getElementById('bar');
@@ -244,27 +244,27 @@
       .then(candidates)
       .catch(function () { return []; });
 
-    /* Fast path: the fixed cloud link (Render) and the last working link are
-       checked right away, in parallel with the link board. */
-    var fast = [FIXED];
-    if (cachedUrl && cachedUrl !== FIXED) fast.push(cachedUrl);
-    var fastP = firstHealthy(fast, 3000);
+    /* Fast path: the fixed cloud links (Render, Railway) and the last working
+       link are checked right away, in parallel with the link board. */
+    var fast = FIXED.slice();
+    if (cachedUrl && fast.indexOf(cachedUrl) < 0) fast.push(cachedUrl);
+    var fastP = firstHealthy(fast, 3500);
 
     Promise.all([fastP, boardP]).then(function (res) {
       var hit = res[0];
       if (hit) { go(hit); return; }
-      var list = res[1].filter(function (u) { return u !== FIXED && u !== cachedUrl; });
+      var list = res[1].filter(function (u) { return FIXED.indexOf(u) < 0 && u !== cachedUrl; });
       var next = list.length ? firstHealthy(list, 3500) : Promise.resolve('');
       return next.then(function (u2) {
         if (u2) { go(u2); return; }
-        /* Nothing answered fast: the fixed cloud server may be waking up
-           (free plan sleeps after 15 minutes without visitors). */
+        /* Nothing answered fast: a fixed cloud server may be waking up
+           (free plans sleep after a few minutes without visitors). */
         var tries = 0;
         function wakeTry() {
           tries++;
           msg.textContent = 'Cloud server is waking up… (' + tries + '/3)';
-          probe(FIXED, 20000).then(function (ok) {
-            if (ok) { go(FIXED); return; }
+          firstHealthy(FIXED, 20000).then(function (okUrl) {
+            if (okUrl) { go(okUrl); return; }
             if (tries < 3) { wakeTry(); return; }
             fail('No live server answered. Tap CHECK AGAIN in a few seconds.');
           });

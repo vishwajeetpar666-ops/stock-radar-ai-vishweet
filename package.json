@@ -45,6 +45,7 @@
     "files": [
       "*.js",
       "data/*.js",
+      "libdata/*.js",
       "public/**",
       "electron/**",
       "package.json",
