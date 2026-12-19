@@ -101,6 +101,8 @@
         '<input type="password" autocomplete="off" data-key="' + esc(p.id) + '" placeholder="' + (p.configured ? 'saved — hidden' : 'paste API key') + '"></label>' +
       '<label>Base URL (optional' + (p.id === 'kisan' ? ', required for Kisan' : '') +
         '<input type="text" autocomplete="off" data-base="' + esc(p.id) + '" placeholder="' + (p.id === 'kisan' ? 'https://your-kisan-endpoint/v1' : 'default is fine') + '"></label>' +
+      '<label>Model (optional — e.g. gpt-4o, o1, claude-3-5-sonnet-latest, gemini-1.5-pro, grok-2-latest, meta-llama/llama-3.1-70b-instruct)' +
+        '<input type="text" autocomplete="off" data-model="' + esc(p.id) + '" placeholder="' + (p.configured && p.model ? esc(p.model) : 'default model') + '"></label>' +
       '<div class="btns">' +
         '<button class="btn" type="button" data-save="' + esc(p.id) + '">SAVE</button>' +
         (p.configured ? '<button class="btn ghost" type="button" data-clear="' + esc(p.id) + '">REMOVE KEY</button>' : '') +
@@ -141,9 +143,11 @@
     else {
       var k = document.querySelector('[data-key="' + id + '"]');
       var u = document.querySelector('[data-base="' + id + '"]');
+      var m = document.querySelector('[data-model="' + id + '"]');
       if (k && k.value.trim()) body.key = k.value.trim();
       if (u && u.value.trim()) body.base = u.value.trim();
-      if (!body.key && !body.base) {
+      if (m && m.value.trim()) body.model = m.value.trim();
+      if (!body.key && !body.base && !body.model) {
         note('Paste a key (or a base URL) first.', 'err');
         b.disabled = false;
         return;

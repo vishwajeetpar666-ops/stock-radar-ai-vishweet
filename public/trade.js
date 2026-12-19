@@ -1229,7 +1229,8 @@
     ].map(([k, v]) => `<span class="br-chip"><em>${E(k)}</em><b>${E(v)}</b></span>`).join('');
     const others = picks.slice(1, 5).map(p => {
       const c = p.ai ? p.ai.confidence : 0;
-      return `<div class="br-other"><b>${E(p.symbol)}</b><span class="ex">${E(p.exchange)}</span><span class="side ${p.decision === 'LONG' ? 'long' : 'short'}">${E(p.decision)}</span><span class="br-other-c">${c}%</span></div>`;
+      const l = p.levels || {};
+      return `<div class="br-other"><b>${E(p.symbol)}</b><span class="ex">${E(p.exchange)}</span><span class="side ${p.decision === 'LONG' ? 'long' : 'short'}">${E(p.decision)}</span><span class="br-other-l">E ₹${num(l.entry)} · S ₹${num(l.stop)} · T ₹${num(l.t2)}</span><span class="br-other-c">${c}%</span></div>`;
     }).join('');
     const aiCfg = (b.ai || []).filter(x => x.configured).map(x => x.name);
     const aiLine = aiCfg.length ? 'External AIs voting: ' + aiCfg.join(', ') : 'External AI keys: none configured — using the built-in quant engine (add keys on the AI setup page to add GPT / Claude / Gemini / DeepSeek / Sarvam votes).';

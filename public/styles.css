@@ -1483,3 +1483,7 @@ body[data-theme="light"] .bcard:hover{box-shadow:0 10px 26px -14px rgba(0,0,0,.2
 .br-other .side.long{color:var(--grn)}.br-other .side.short{color:var(--red)}
 .br-other-c{margin-left:auto;font-weight:800;color:var(--mut);font-variant-numeric:tabular-nums}
 @media(max-width:520px){.br-fac{grid-template-columns:84px 50px 30px 1fr}.br-fac em{display:none}}
+
+/* v172: brain other candidates levels */
+.br-other{flex-wrap:wrap}
+.br-other-l{font-size:8.5px;color:var(--mut);margin-left:4px;white-space:nowrap;font-variant-numeric:tabular-nums}
