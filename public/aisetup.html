@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>AI keys</title>
+<meta name="theme-color" content="#181A20"/>
+<link rel="icon" href="icon.svg" type="image/svg+xml"/>
+<style>
+  :root{--bg:#181A20;--pnl:#1E2329;--pnl2:#2B3139;--line:#2B3139;--line2:#474D57;--tx:#EAECEF;--mut:#848E9C;--acc:#FCD535;--grn:#0ECB81;--red:#F6465D}
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font:13px/1.5 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+  body{padding:22px 12px}
+  .wrap{width:100%;max-width:640px;margin:0 auto}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:800;letter-spacing:1.2px;font-size:14px;margin-bottom:14px;justify-content:center;color:var(--acc)}
+  .card{background:var(--pnl);border:1px solid var(--line);border-radius:12px;padding:16px}
+  h1{font-size:14px;letter-spacing:.7px;margin:0 0 4px;color:var(--acc)}
+  .sub{color:var(--mut);font-size:10.5px;margin:0 0 14px;line-height:1.6}
+  .row{border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:9px;background:var(--pnl2)}
+  .row-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px}
+  .row-h b{font-size:11.5px}
+  .pill{font-size:8px;font-weight:800;letter-spacing:.4px;border-radius:20px;padding:2px 7px;border:1px solid var(--line2);color:var(--mut)}
+  .pill.on{color:#181A20;background:var(--grn);border-color:var(--grn)}
+  .row-h em{font-style:normal;font-size:9px;color:var(--mut)}
+  label{display:block;font-size:8.5px;font-weight:700;letter-spacing:.5px;color:var(--mut);text-transform:uppercase;margin:6px 0 3px}
+  input{background:var(--pnl);border:1px solid var(--line2);color:var(--tx);border-radius:7px;padding:8px 10px;font-size:12px;outline:none;width:100%;min-width:0}
+  input:focus{border-color:var(--acc)}
+  .btns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+  .btn{background:var(--acc);border:0;color:#181A20;border-radius:7px;padding:8px 14px;font-size:10.5px;font-weight:800;letter-spacing:.3px;cursor:pointer}
+  .btn.ghost{background:transparent;color:var(--tx);border:1px solid var(--line2)}
+  .btn[disabled]{opacity:.5;cursor:wait}
+  .msg{font-size:10.5px;line-height:1.5;margin-top:10px;padding:8px 10px;border-radius:6px;display:none}
+  .msg.err{display:block;background:rgba(246,70,93,.12);border:1px solid rgba(246,70,93,.45);color:var(--red)}
+  .msg.ok{display:block;background:rgba(14,203,129,.10);border:1px solid rgba(14,203,129,.35);color:var(--grn)}
+  .msg.note{display:block;background:rgba(252,213,53,.08);border:1px solid rgba(252,213,53,.3);color:var(--tx)}
+  .foot{text-align:center;color:var(--mut);font-size:9.5px;margin-top:14px;line-height:1.7}
+  .foot a{color:var(--acc)}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">◈ AI KEYS · MULTI-AI CONSENSUS</div>
+  <div class="card">
+    <h1>CONNECT THE AIs YOU HAVE</h1>
+    <p class="sub">
+      Paste a key for any AI you already pay for. Before every entry the app asks every connected AI
+      for a BUY / SELL / WAIT opinion and writes all votes in the Trading live log.
+      No key = that AI is skipped. Nothing is faked. Keys are stored on this server only and are never shown again.
+    </p>
+
+    <div id="loginBox" class="hidden">
+      <div class="msg note">Log in on the home page first, then open this page again.</div>
+      <div class="btns"><a class="btn" href="/" style="text-decoration:none;display:inline-block">Go to login</a></div>
+    </div>
+
+    <div id="list"></div>
+    <div id="msg" class="msg"></div>
+    <div class="btns">
+      <button class="btn ghost" id="reload" type="button">REFRESH STATUS</button>
+    </div>
+  </div>
+  <div class="foot">
+    The AI is an opinion, never a guarantee. The stop-loss and the daily loss limit always win.<br>
+    <a href="/#trade" data-view="trade">Back to Trading</a>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function note(text, kind) {
+    var m = $('msg');
+    m.className = 'msg ' + (kind || 'note');
+    m.textContent = text || '';
+  }
+  function api(url, body) {
+    var opt = body ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    } : {};
+    return fetch(url, opt).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.code = j.code; throw e; }
+        return j;
+      });
+    });
+  }
+
+  function row(p) {
+    return '<div class="row" data-row="' + esc(p.id) + '">' +
+      '<div class="row-h"><b>' + esc(p.name) + '</b>' +
+        '<span class="pill ' + (p.configured ? 'on' : '') + '">' + (p.configured ? 'CONNECTED' : 'NOT CONNECTED') + '</span>' +
+        (p.configured && p.model ? '<em>' + esc(p.model) + '</em>' : '') +
+      '</div>' +
+      '<label>API key' + (p.configured ? ' (leave empty to keep the saved one)' : '') +
+        '<input type="password" autocomplete="off" data-key="' + esc(p.id) + '" placeholder="' + (p.configured ? 'saved — hidden' : 'paste API key') + '"></label>' +
+      '<label>Base URL (optional' + (p.id === 'kisan' ? ', required for Kisan' : '') +
+        '<input type="text" autocomplete="off" data-base="' + esc(p.id) + '" placeholder="' + (p.id === 'kisan' ? 'https://your-kisan-endpoint/v1' : 'default is fine') + '"></label>' +
+      '<div class="btns">' +
+        '<button class="btn" type="button" data-save="' + esc(p.id) + '">SAVE</button>' +
+        (p.configured ? '<button class="btn ghost" type="button" data-clear="' + esc(p.id) + '">REMOVE KEY</button>' : '') +
+      '</div>' +
+    '</div>';
+  }
+
+  function render(list) {
+    $('list').innerHTML = (list || []).map(row).join('');
+    var ready = (list || []).filter(function (p) { return p.configured; }).length;
+    note(ready ? (ready + ' AI connected. They will be asked before every entry.')
+               : 'No AI key saved yet. Add at least one.', ready ? 'ok' : 'note');
+  }
+
+  function load() {
+    return api('/api/ai/providers').then(function (d) {
+      $('loginBox').classList.add('hidden');
+      render(d.providers || []);
+    }).catch(function (e) {
+      if (e.code === 'AUTH_REQUIRED') {
+        $('loginBox').classList.remove('hidden');
+        $('list').innerHTML = '';
+        note('Login required. This page only works for the owner account.', 'err');
+      } else {
+        note('Could not load: ' + e.message, 'err');
+      }
+    });
+  }
+
+  document.addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-save],[data-clear]');
+    if (!b) return;
+    var id = b.getAttribute('data-save') || b.getAttribute('data-clear');
+    var clear = b.hasAttribute('data-clear');
+    b.disabled = true;
+    var body = { id: id };
+    if (clear) body.action = 'clear';
+    else {
+      var k = document.querySelector('[data-key="' + id + '"]');
+      var u = document.querySelector('[data-base="' + id + '"]');
+      if (k && k.value.trim()) body.key = k.value.trim();
+      if (u && u.value.trim()) body.base = u.value.trim();
+      if (!body.key && !body.base) {
+        note('Paste a key (or a base URL) first.', 'err');
+        b.disabled = false;
+        return;
+      }
+    }
+    api('/api/ai/config', body).then(function (d) {
+      render(d.providers || []);
+      note(clear ? 'Key removed: ' + id : 'Saved: ' + id, clear ? 'note' : 'ok');
+    }).catch(function (e) {
+      note('Save failed: ' + e.message, 'err');
+    }).then(function () { b.disabled = false; });
+  });
+
+  $('reload').addEventListener('click', load);
+  load();
+})();
+</script>
+</body>
+</html>
