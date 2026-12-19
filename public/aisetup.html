@@ -35,6 +35,9 @@
   .msg.note{display:block;background:rgba(252,213,53,.08);border:1px solid rgba(252,213,53,.3);color:var(--tx)}
   .foot{text-align:center;color:var(--mut);font-size:9.5px;margin-top:14px;line-height:1.7}
   .foot a{color:var(--acc)}
+  .test{font-size:9.5px;color:var(--mut);margin-top:6px;line-height:1.5}
+  .test.ok{color:var(--grn)}
+  .test.err{color:var(--red)}
   .hidden{display:none!important}
 </style>
 </head>
@@ -120,8 +123,10 @@
         '<input type="text" autocomplete="off" list="modelPresets" data-model="' + esc(p.id) + '" placeholder="' + (p.configured && p.model ? esc(p.model) : 'default model') + '"></label>' +
       '<div class="btns">' +
         '<button class="btn" type="button" data-save="' + esc(p.id) + '">SAVE</button>' +
+        (p.configured ? '<button class="btn ghost" type="button" data-test="' + esc(p.id) + '">TEST</button>' : '') +
         (p.configured ? '<button class="btn ghost" type="button" data-clear="' + esc(p.id) + '">REMOVE KEY</button>' : '') +
       '</div>' +
+      '<div class="test" data-testout="' + esc(p.id) + '"></div>' +
     '</div>';
   }
 
@@ -174,6 +179,20 @@
     }).catch(function (e) {
       note('Save failed: ' + e.message, 'err');
     }).then(function () { b.disabled = false; });
+  });
+
+  document.addEventListener('click', function (ev) {
+    var t = ev.target.closest('[data-test]');
+    if (!t) return;
+    var id = t.getAttribute('data-test');
+    var out = document.querySelector('[data-testout="' + id + '"]');
+    t.disabled = true;
+    if (out) { out.className = 'test'; out.textContent = 'Testing ' + id + '…'; }
+    api('/api/ai/test', { id: id }).then(function (d) {
+      if (out) { out.className = 'test ok'; out.textContent = d.name + ' (' + d.model + ') → ' + d.view + ' ' + d.confidence + '% · ' + (d.reason || ''); }
+    }).catch(function (e) {
+      if (out) { out.className = 'test err'; out.textContent = 'Test failed: ' + e.message; }
+    }).then(function () { t.disabled = false; });
   });
 
   $('reload').addEventListener('click', load);

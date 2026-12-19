@@ -1487,3 +1487,9 @@ body[data-theme="light"] .bcard:hover{box-shadow:0 10px 26px -14px rgba(0,0,0,.2
 /* v172: brain other candidates levels */
 .br-other{flex-wrap:wrap}
 .br-other-l{font-size:8.5px;color:var(--mut);margin-left:4px;white-space:nowrap;font-variant-numeric:tabular-nums}
+
+/* v175: AI votes on the top pick */
+.br-votes{display:grid;gap:4px}
+.br-vote{display:flex;align-items:center;gap:7px;font-size:9.5px;padding:4px 7px;background:rgba(255,255,255,.04);border-radius:6px;flex-wrap:wrap}
+.br-vote b{font-weight:800;min-width:110px}
+.br-vote em{font-style:normal;color:var(--mut);flex:1;min-width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

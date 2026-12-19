@@ -20,7 +20,7 @@
     upx: null, upxFunds: null, upxPos: null, upxHold: null, upxMsg: '',
     upx2: null, upx2Funds: null, upx2Pos: null, upx2Hold: null, upx2Msg: '',
     crypto: null, cryptoAuto: null, cryptoAt: 0, cryptoMsg: '',
-    brain: null, brainAt: 0,
+    brain: null, brainAt: 0, aiVotes: null, aiVotesAt: 0, aiVotesFor: '',
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
     tk: {
@@ -1189,7 +1189,7 @@
     const top = picks[0] || null;
     pill.className = 'tr-pill ' + (top ? (top.decision === 'LONG' ? 'on' : top.decision === 'SHORT' ? 'off' : 'warn') : '');
     pill.textContent = top ? (top.decision === 'LONG' ? 'BULLISH SETUP' : top.decision === 'SHORT' ? 'BEARISH SETUP' : 'SCANNING') : 'WAITING';
-    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length]);
+    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length, T.aiVotes && T.aiVotes.symbol, T.aiVotes && T.aiVotes.consensus && T.aiVotes.consensus.view, (T.aiVotes && T.aiVotes.providers || []).length]);
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     if (!top) {
@@ -1236,6 +1236,12 @@
     }).join('');
     const aiCfg = (b.ai || []).filter(x => x.configured).map(x => x.name);
     const aiLine = aiCfg.length ? 'External AIs voting: ' + aiCfg.join(', ') : 'External AI keys: none configured — using the built-in quant engine (add keys on the AI setup page to add GPT / Claude / Gemini / DeepSeek / Sarvam votes).';
+    const av = (T.aiVotes && T.aiVotes.symbol === top.symbol) ? T.aiVotes : null;
+    const votes = av && Array.isArray(av.providers) ? av.providers : [];
+    const voteRows = votes.map(v => `<div class="br-vote"><b>${E(v.name)}</b><span class="tr-pill ${v.ok ? (v.view === 'BUY' ? 'on' : v.view === 'SELL' ? 'off' : 'warn') : 'off'}">${v.ok ? E(v.view) + ' ' + v.confidence + '%' : 'ERROR'}</span><em>${E(v.ok ? (v.reason || '') : (v.error || ''))}</em></div>`).join('');
+    const voteBlock = votes.length
+      ? `<div class="br-votes">${voteRows}</div>${av.consensus ? `<div class="tr-note" style="margin-top:5px">Consensus: <b>${E(av.consensus.view)} ${av.consensus.confidence}%</b> · ${E(av.consensus.note || '')}</div>` : ''}`
+      : `<div class="tr-note">${av && av.available === false ? 'No AI keys configured — add keys on the AI setup page to make GPT / Claude / Gemini / Grok / Llama vote on this pick.' : 'Asking the AIs for their vote…'}</div>`;
     body.innerHTML = `
       <div class="br-top">
         <div class="br-pick">
@@ -1252,6 +1258,8 @@
       <div class="br-sec">INDICATORS &amp; CONTEXT</div>
       <div class="br-chips">${chips}</div>
       ${others ? `<div class="br-sec">TOP PICKS FOR TODAY · MORE CANDIDATES</div><div class="br-others">${others}</div>` : ''}
+      <div class="br-sec">AI VOTES ON THIS PICK</div>
+      ${voteBlock}
       <div class="tr-note" style="margin-top:8px">${E(aiLine)}</div>
       <div class="tr-note" style="margin-top:5px"><b>Honest limit:</b> this is analysis, not a guarantee. Even a perfect-looking setup can fail — the stop-loss and the daily loss cap protect the capital.</div>`;
   }
@@ -1316,6 +1324,15 @@
         T.brainAt = now;
         apiGet('/api/autopilot/brain').then(d => { T.brain = d; }).catch(() => {});
       }
+      const topPick = T.brain && T.brain.scan && Array.isArray(T.brain.scan.picks) ? T.brain.scan.picks[0] : null;
+      if (topPick) {
+        const vkey = topPick.symbol + ':' + topPick.exchange;
+        if (force || T.aiVotesFor !== vkey || now - T.aiVotesAt > 60000) {
+          T.aiVotesFor = vkey; T.aiVotesAt = now;
+          apiGet('/api/ai/consensus/' + encodeURIComponent(topPick.symbol) + '?ex=' + encodeURIComponent(topPick.exchange))
+            .then(d => { T.aiVotes = d; }).catch(() => {});
+        }
+      }
       if (T.tk.sel) ticketLtp(false);
     } else {
       // Gate locked: do not poll the trading APIs at all.
@@ -1327,7 +1344,7 @@
       T.upx2 = null; T.upx2Funds = null; T.upx2Pos = null; T.upx2Hold = null;
       T.crypto = null; T.cryptoAuto = null;
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
-      T.brain = null; T.brainAt = 0;
+      T.brain = null; T.brainAt = 0; T.aiVotes = null; T.aiVotesAt = 0; T.aiVotesFor = '';
       T.tk.sel = null; T.tk.results = []; T.tk.resultsKey = ''; T.tk.result = null; T.tk.err = ''; T.tk.ltp = null; T.tk.ltpFor = '';
     }
     render();
