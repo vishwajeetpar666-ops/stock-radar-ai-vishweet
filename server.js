@@ -5270,6 +5270,12 @@ async function autoTrackSignal(sig) {
   // Once the trade is up 3.5%+, trail tighter (25% give-back) so a 7%+
   // move is locked before it fades; before that 35% give-back, min 0.25%.
   const lockAt = Math.max(0.25, peakPct * (peakPct >= 3.5 ? 0.25 : 0.35));
+  // PROFIT LOCK (ratchet): once the trade is up 7%+, lock the profit.
+  // peak 7% -> lock 7%, peak 8% -> lock 7%, peak 9% -> lock 8%, peak 10% -> lock 9% ...
+  // (lock = max(7, peak - 1)). Exit if profit falls back to the locked level.
+  const profitLock = peakPct >= 7 ? Math.max(7, peakPct - 1) : 0;
+  sig.lockPct = profitLock ? +profitLock.toFixed(2) : 0;
+  const lockHit = profitLock > 0 && pct <= profitLock;
   const trendTurnExit = peakPct >= 0.5 && giveBack >= lockAt && pct > 0;
   // Target: t2 (1.8R) so a 7%+ move can be captured when the setup allows it.
   const target = sig.t2 || sig.t1;
@@ -5280,6 +5286,8 @@ async function autoTrackSignal(sig) {
     closed = await autoClose(sig, pct, 'SIGNAL TARGET HIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% — would exit here. No money moved.');
   } else if (hitStop) {
     closed = await autoClose(sig, pct, 'SIGNAL STOP HIT ' + sig.symbol + ' @ ₹' + px + ' · ' + pct.toFixed(2) + '% — loss capped, would exit here. No money moved.');
+  } else if (lockHit) {
+    closed = await autoClose(sig, pct, 'SIGNAL PROFIT LOCK EXIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%, lock +' + profitLock.toFixed(2) + '%) — profit protected, would exit here. No money moved.');
   } else if (trendTurnExit) {
     closed = await autoClose(sig, pct, 'SIGNAL TREND TURN EXIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%) — profit locked, would exit here. No money moved.');
   }
@@ -6294,9 +6302,13 @@ async function cryptoTick() {
         const giveBack = peakPct - pct;
         const hitTarget = long ? px >= sig.target : px <= sig.target;
         const hitStop = long ? px <= sig.stop : px >= sig.stop;
+        // PROFIT LOCK (ratchet): peak 7% -> lock 7%, 8% -> 7%, 9% -> 8%, 10% -> 9% ...
+        const profitLock = peakPct >= 7 ? Math.max(7, peakPct - 1) : 0;
+        sig.lockPct = profitLock ? +profitLock.toFixed(2) : 0;
+        const lockHit = profitLock > 0 && pct <= profitLock;
         const trail = peakPct >= 0.8 && giveBack >= Math.max(0.3, peakPct * 0.35) && pct > 0;
-        if (hitTarget || hitStop || trail || sig.exitPending) {
-          const why = sig.exitReason || (hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : 'TRAIL EXIT');
+        if (hitTarget || hitStop || lockHit || trail || sig.exitPending) {
+          const why = sig.exitReason || (hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : 'TRAIL EXIT');
           let closed = true;
           if (sig.real) {
             closed = false;
