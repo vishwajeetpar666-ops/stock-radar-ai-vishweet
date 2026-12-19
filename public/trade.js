@@ -1,0 +1,1700 @@
+/* ====================================================================
+   TRADING TAB — one switch, live log, honest limits.
+
+   What this really does:
+   - It scans NSE and BSE, asks every AI that has a key, and works out
+     entry / stop-loss / target for the best setup.
+   - It CANNOT place a real order unless the owner connects their own
+     SEBI-registered broker account (Zerodha Kite or Upstox). Without a
+     connected broker it writes SIGNALs to the screen instead of
+     pretending a trade happened. Money always stays with the broker.
+   - No fake balance, no fake fills, no promised profit.
+   ==================================================================== */
+'use strict';
+
+(function () {
+  const $ = id => document.getElementById(id);
+  const T = {
+    status: null, auth: null, auto: null, ledger: null, log: [],
+    ai: { providers: [], ready: 0, note: '' },
+    upx: null, upxFunds: null, upxPos: null, upxHold: null, upxMsg: '',
+    upx2: null, upx2Funds: null, upx2Pos: null, upx2Hold: null, upx2Msg: '',
+    crypto: null, cryptoAuto: null, cryptoAt: 0, cryptoMsg: '',
+    cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null,
+    cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
+    tk: {
+      seg: 'EQ', product: 'MIS', side: 'BUY', otype: 'MARKET', q: '', results: [], resultsKey: '',
+      sel: null, qty: '1', price: '', trigger: '', ltp: null, ltpAt: 0, ltpFor: '', ltpErr: '', ltpBusy: false,
+      busy: false, result: null, err: '', confirmAt: 0, searchTimer: null, searchSeq: 0
+    },
+    oauth: null,
+    busy: false, started: false, timer: null, reauthed: false,
+    gateStep: 'login', challenge: '', gateChannels: null, gateNote: '',
+    gateFallback: '', gateMobileFallback: '', gateCreds: null, gateExp: 0, gateTimer: null
+  };
+
+  const money = n => (n == null || !isFinite(n)) ? '—' : '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const num = (n, d = 2) => (n == null || !isFinite(n)) ? '—' : Number(n).toLocaleString('en-IN', { maximumFractionDigits: d, minimumFractionDigits: d });
+  const tm = ms => { try { return new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
+  const E = s => (typeof esc === 'function' ? esc(s) : String(s == null ? '' : s));
+  const apiGet = u => (typeof api === 'function' ? api(u) : Promise.reject(new Error('app not ready')));
+
+  async function post(url, body) {
+    let r;
+    try {
+      r = await fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {})
+      });
+    } catch (e) {
+      // Free cloud plan pehli request par jaagta hai (~30-60s); tab connection fail ho sakta hai.
+      const err = new Error('Cannot reach the server. Check your internet, or wait 30 seconds and try again (the free cloud app may be waking up).');
+      err.code = 'NETWORK';
+      throw err;
+    }
+    const j = await r.json().catch(() => ({ error: 'Bad server response' }));
+    if (!r.ok) { const e = new Error(j.error || 'HTTP ' + r.status); e.code = j.code; throw e; }
+    return j;
+  }
+
+  function flash(text, ok) {
+    const el = $('trFlash');
+    if (!el) return;
+    el.textContent = text;
+    el.style.color = ok ? 'var(--grn)' : 'var(--red)';
+    setTimeout(() => { if (el.textContent === text) { el.textContent = ''; el.style.color = ''; } }, 8000);
+  }
+
+  function skeleton() {
+    const box = $('trBody');
+    if (!box || box.dataset.built === '1') return;
+    box.dataset.built = '1';
+    box.innerHTML = `
+      <div class="tr-card wide" id="trGate">
+        <div class="tr-h">CONFIRM PASSWORD <span class="sp"></span><em>trading tab lock</em></div>
+        <div id="trGateBody"></div>
+      </div>
+
+      <div class="tr-cols" id="trCols">
+        <div class="tr-col" id="trStockCol">
+          <div class="tr-sec-h"><span class="tr-sec-dot"></span>STOCK MARKET · NSE / BSE</div>
+
+          <div class="tr-card" id="trTicketCard">
+            <div class="tr-h">ORDER TICKET · STOCK / CASH / DP / OPTIONS <span class="sp"></span><span class="tr-pill" id="tkPill">…</span></div>
+            <div class="tk-row" id="tkSegRow">
+              <button type="button" class="tr-mini" data-tk-seg="EQ">EQUITY (CASH / DP)</button>
+              <button type="button" class="tr-mini" data-tk-seg="OPT">OPTIONS (CE / PE)</button>
+            </div>
+            <div class="tk-row" id="tkProdRow"></div>
+            <div class="tk-row" id="tkSideRow">
+              <button type="button" class="tr-mini" data-tk-side="BUY">BUY</button>
+              <button type="button" class="tr-mini" data-tk-side="SELL">SELL</button>
+              <span class="sp"></span>
+              <span class="tr-note" id="tkBrokerLine"></span>
+            </div>
+            <div class="tk-search-wrap">
+              <input id="tkSearch" class="cr-search" type="search" placeholder="Search stock — RELIANCE, TCS, INFY…" autocomplete="off">
+              <div id="tkResults" class="tk-results"></div>
+            </div>
+            <div id="tkSel"></div>
+            <div class="tr-auto-grid" style="margin-top:6px">
+              <label><span id="tkQtyLbl">Quantity (shares)</span><input id="tkQty" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 10" value="1"></label>
+              <label>Order type
+                <select id="tkOtype">
+                  <option value="MARKET">MARKET</option>
+                  <option value="LIMIT">LIMIT</option>
+                  <option value="SL">SL (stop-loss limit)</option>
+                  <option value="SL-M">SL-M (stop-loss market)</option>
+                </select>
+              </label>
+            </div>
+            <div class="tr-auto-grid" style="margin-top:6px">
+              <label id="tkPriceLbl">Price (₹)<input id="tkPrice" type="number" min="0" step="0.05" inputmode="decimal" placeholder="limit price"></label>
+              <label id="tkTrigLbl">Trigger price (₹)<input id="tkTrigger" type="number" min="0" step="0.05" inputmode="decimal" placeholder="trigger price"></label>
+            </div>
+            <div class="tr-day-f" style="margin-top:7px" id="tkLtpLine"></div>
+            <div class="tr-actions" style="margin-top:8px">
+              <button class="tr-btn" id="tkSend" type="button">REVIEW BUY ORDER</button>
+              <button class="tr-btn ghost" id="tkCancel" type="button" style="display:none">CANCEL ORDER</button>
+            </div>
+            <div id="tkResult"></div>
+            <div class="tr-note" style="margin-top:7px">
+              <b>Real order:</b> goes to your own connected broker account (Kite / Upstox) — this app never holds your money.
+              Intraday (MIS) is squared off by the broker the same day; Delivery / DP (CNC / D) needs full cash; options carry (NRML / D) needs full premium.
+              Orders are accepted only in market hours (09:15–15:30 IST, Mon–Fri). Safety cap per order: <b id="tkCap">₹1,00,000</b>.
+            </div>
+          </div>
+
+          <div class="tr-card" id="trUpxCard">
+            <div class="tr-h">KITE <span class="sp"></span><span class="tr-pill" id="trUpxPill">…</span></div>
+            <div id="trUpxBody"></div>
+          </div>
+
+          <div class="tr-card" id="trUpx2Card">
+            <div class="tr-h">UPSTOX <span class="sp"></span><span class="tr-pill" id="trUpx2Pill">…</span></div>
+            <div id="trUpx2Body"></div>
+          </div>
+
+          <div class="tr-card" id="trBrokersCard">
+            <div class="tr-h">BROKERS <span class="sp"></span><em>Indian broking accounts</em></div>
+            <div id="trBrokersBody"></div>
+          </div>
+
+          <div class="tr-card" id="trMainCard">
+            <div class="tr-h">ONE SWITCH · AI TRADE <span class="sp"></span><span class="tr-pill" id="trPill">…</span></div>
+            <div class="tr-funds" style="margin:0 0 8px">
+              <div><span>Mode</span><b id="trModeVal">SIGNAL</b></div>
+              <div><span>Market</span><b id="trMktVal">—</b></div>
+            </div>
+            <div id="trAuthLine" class="tr-day-f" style="margin:0 0 10px"></div>
+            <div class="tr-auto-grid" style="margin:0 0 8px">
+              <label>Capital (₹) — signal mode<input id="trCap" type="number" min="500" step="500" placeholder="e.g. 10000"></label>
+              <label>&nbsp;<button class="tr-btn ghost" id="trCapSave" type="button">SET CAPITAL</button></label>
+            </div>
+            <button class="tr-btn tr-switch" id="trSwitch" type="button">AI TRADE ON</button>
+            <div class="tr-mode" id="trMode">
+              <button type="button" data-opt="0">STOCK</button>
+              <button type="button" data-opt="1">CE / PE (OPTIONS)</button>
+              <button type="button" id="trBasket">BASKET (3)</button>
+            </div>
+            <div class="tr-actions">
+              <button class="tr-btn ghost" id="trStop" type="button">STOP</button>
+              <button class="tr-btn stop" id="trKill" type="button">KILL ALL</button>
+            </div>
+            <div id="trSignal"></div>
+            <div class="tr-warn" style="margin-top:9px">
+              <b>Honest limit:</b> no system can give 99% profit, 7% every day, or zero loss.
+              Options can lose the full premium. Real orders need your own SEBI-registered broker (Kite or Upstox) —
+              this app never holds money.
+            </div>
+            <div class="tr-note" id="trFlash" style="margin-top:7px"></div>
+            <div class="tr-note" style="margin-top:6px"><a class="tr-mini" href="/aisetup">AI keys (separate page)</a></div>
+          </div>
+
+          <div class="tr-card tr-desk" id="trDeskCard">
+            <div class="tr-h">LIVE DESK <span class="sp"></span><em>what I am doing now</em></div>
+            <div class="tr-now"><span class="tr-dot" id="trDot"></span><b id="trNow">Loading…</b></div>
+            <div class="tr-flow" id="trFlow">
+              <span data-st="find">Find</span>
+              <span data-st="analyse">Analyse</span>
+              <span data-st="stop">Stop</span>
+              <span data-st="entry">Entry</span>
+              <span data-st="track">Track</span>
+              <span data-st="exit">Exit</span>
+            </div>
+            <div class="tr-scan" id="trScanInfo"></div>
+            <div id="trDeskPick"></div>
+            <div class="tr-desk-log" id="trDeskLog"></div>
+          </div>
+
+          <div class="tr-card" id="trLogCard">
+            <div class="tr-h">LIVE ACTIVITY <span class="sp"></span><em>every step on screen</em></div>
+            <div class="tr-log" id="trLog"></div>
+          </div>
+        </div>
+
+        <div class="tr-col crypto" id="trCryptoCol">
+          <div class="tr-sec-h"><span class="tr-sec-dot crypto"></span>CRYPTO · LIVE</div>
+          <div class="tr-card" id="trCryptoExCard">
+            <div class="tr-h">CRYPTO EXCHANGE · REAL SPOT <span class="sp"></span><span class="tr-pill" id="trCxPill">…</span></div>
+            <div id="trCxBody"></div>
+          </div>
+          <div class="tr-card" id="trCryptoCard">
+            <div class="tr-h">CRYPTO MARKET <span class="sp"></span><span class="tr-pill" id="trCryptoPill">…</span></div>
+            <div id="trCryptoBody"></div>
+          </div>
+        </div>
+      </div>`;
+    bind();
+  }
+
+  function renderAuth() {
+    const a = T.auth || {};
+    const line = $('trAuthLine');
+    if (!line) return;
+    line.innerHTML = a.authenticated
+      ? `<span class="tr-pill on">SIGNED IN</span> <button class="tr-mini" data-act="logout" type="button">Logout</button>`
+      : `<span class="tr-pill off">NOT SIGNED IN</span> <a class="tr-mini" href="/">LOGIN</a>`;
+  }
+
+  function oauthBanner() {
+    const o = T.oauth;
+    if (!o) return '';
+    const name = o.broker === 'kite' ? 'Zerodha Kite' : 'Upstox';
+    const expected = location.origin + '/api/' + o.broker + '/callback';
+    if (o.res === 'ok') {
+      return `<div class="tr-oauth ok"><b>${name} connected ✓</b> Your broker login finished on ${name}'s own page. Enter your gate details below once to open Trading — your ${name} account stays connected.</div>`;
+    }
+    if (o.res === 'fail') {
+      return `<div class="tr-oauth bad"><b>${name} login did not finish.</b> ${E(o.why || 'Unknown error')}
+        <div class="tr-oauth-url">The Redirect URL in your ${name} app must be exactly <code>${E(expected)}</code>
+        <button class="tr-mini" id="trGateCopyRedir" type="button" data-copy-url="${E(expected)}">COPY</button></div></div>`;
+    }
+    return `<div class="tr-oauth warn"><b>${name} login was not completed.</b> If you cancelled, press LOGIN again. If you did log in, check that the Redirect URL in your ${name} app is exactly <code>${E(expected)}</code>
+      <button class="tr-mini" id="trGateCopyRedir" type="button" data-copy-url="${E(expected)}">COPY</button></div>`;
+  }
+
+  /* Trading tab lock: full login (email + mobile + password) and then
+     both OTPs before the tab opens. Nothing inside can be clicked
+     until this is done. */
+  function renderGate() {
+    const gate = $('trGate');
+    if (!gate) return;
+    const authed = !!(T.auth && T.auth.authenticated);
+    const locked = !authed || !T.reauthed;
+    gate.style.display = locked ? '' : 'none';
+    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trTicketCard', 'trCryptoCard', 'trCryptoExCard', 'trLogCard'].forEach(id => {
+      const el = $(id); if (el) el.style.display = locked ? 'none' : '';
+    });
+    const body = $('trGateBody');
+    if (!body || !locked) return;
+    const sig = T.gateStep + ':' + (T.challenge || '') + ':' + (authed ? 'a' : 'n') + ':' + (T.oauth ? T.oauth.broker + T.oauth.res + (T.oauth.why || '') : '');
+    if (body.dataset.sig === sig) return;
+    body.dataset.sig = sig;
+    if (T.gateStep === 'otp') gateOtpUI(body);
+    else gateLoginUI(body, authed);
+    const cp = $('trGateCopyRedir');
+    if (cp) cp.addEventListener('click', () => {
+      const url = cp.dataset.copyUrl || '';
+      const done = () => { cp.textContent = 'COPIED ✓'; setTimeout(() => { cp.textContent = 'COPY'; }, 2500); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done).catch(() => { window.prompt('Copy this redirect URL', url); });
+      else window.prompt('Copy this redirect URL', url);
+    });
+    // Smooth return from the broker's own login page: put the cursor in the
+    // first gate field. The password + OTP gate is still required.
+    if (T.oauth && T.oauth.res === 'ok') {
+      const f = $(T.gateStep === 'otp' ? 'trGateOtp' : 'trGateEmail');
+      if (f) { try { f.focus(); } catch (e) { /* ignore */ } }
+    }
+  }
+
+  function gateLoginUI(body, authed) {
+    const countries = [['+91', 'India'], ['+1', 'USA'], ['+44', 'UK'], ['+971', 'UAE'], ['+61', 'Australia'], ['+65', 'Singapore'], ['+977', 'Nepal'], ['+92', 'Pakistan'], ['+880', 'Bangladesh'], ['+94', 'Sri Lanka']]
+      .map(([v, n]) => `<option value="${v}">${v} ${n}</option>`).join('');
+    body.innerHTML = `
+      ${oauthBanner()}
+      <div class="tr-note" style="margin-bottom:8px">${authed ? 'You are signed in. Enter your details once more to open Trading.' : 'Login required to use Trading.'}</div>
+      <label>Email<input id="trGateEmail" type="email" autocomplete="username"></label>
+      <label>Mobile number
+        <div class="tr-row"><select id="trGateCc">${countries}</select><input id="trGateMobile" inputmode="numeric" placeholder="10-digit mobile" autocomplete="tel"></div>
+      </label>
+      <label>Password<input id="trGatePass" type="password" autocomplete="current-password"></label>
+      <button class="tr-btn" id="trGateBtn" type="button">LOGIN</button>
+      <div class="tr-note" id="trGateErr" style="color:var(--red)"></div>`;
+    $('trGateBtn').addEventListener('click', gateLogin);
+    ['trGateEmail', 'trGateMobile', 'trGatePass'].forEach(id => {
+      const el = $(id);
+      if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') gateLogin(); });
+    });
+  }
+
+  function gateOtpUI(body) {
+    const sms = !!(T.gateChannels && T.gateChannels.sms);
+    const fb = T.gateFallback || '';
+    body.innerHTML = `
+      ${oauthBanner()}
+      <div class="tr-note" style="margin-bottom:8px">${E(T.gateNote || 'Enter the OTPs.')}</div>
+      ${fb ? `<div class="tr-otp-fb">EMAIL/SMS NOT DELIVERED · OTP<b>${E(fb)}</b></div>` : ''}
+      <label>OTP (email or authenticator)<input id="trGateOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="6 or 7 digits" autocomplete="one-time-code" value="${fb ? E(fb) : ''}"></label>
+      ${sms ? '<label>Mobile OTP (SMS)<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"' + (T.gateMobileFallback ? ' value="' + E(T.gateMobileFallback) + '"' : '') + '></label>' : ''}
+      <button class="tr-btn" id="trGateBtn" type="button">VERIFY &amp; OPEN</button>
+      <div class="tr-row" style="margin-top:7px;gap:6px;align-items:center">
+        <button class="tr-mini" id="trGateResend" type="button">Resend OTP</button>
+        <button class="tr-mini" id="trGateBack" type="button">Back to login</button>
+        <a class="tr-mini" href="/mailsetup" target="_blank" rel="noopener" style="text-decoration:none">Email / SMS OTP setup</a>
+        <span class="tr-otp-exp" id="trGateExp"></span>
+      </div>
+      <div class="tr-note" id="trGateErr" style="color:var(--red)"></div>`;
+    $('trGateBtn').addEventListener('click', gateVerify);
+    $('trGateResend').addEventListener('click', gateResend);
+    $('trGateBack').addEventListener('click', () => {
+      clearInterval(T.gateTimer);
+      T.gateStep = 'login'; T.challenge = ''; T.gateChannels = null; T.gateNote = ''; T.gateFallback = '';
+      renderGate();
+    });
+    ['trGateOtp', 'trGateMobileOtp'].forEach(id => {
+      const el = $(id);
+      if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') gateVerify(); });
+    });
+    clearInterval(T.gateTimer);
+    const tick = () => {
+      const el = $('trGateExp');
+      if (!el) { clearInterval(T.gateTimer); return; }
+      const left = Math.max(0, Math.round((T.gateExp - Date.now()) / 1000));
+      el.textContent = left ? ('OTP valid ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')) : 'OTP expired · Resend';
+      el.style.color = left ? '' : 'var(--red)';
+    };
+    T.gateTimer = setInterval(tick, 1000);
+    tick();
+  }
+
+  async function gateLogin() {
+    const err = $('trGateErr');
+    const email = (($('trGateEmail') || {}).value || '').trim();
+    const cc = (($('trGateCc') || {}).value || '+91').replace(/\D/g, '');
+    const mobile = ((($('trGateMobile') || {}).value) || '').replace(/\D/g, '');
+    const password = ($('trGatePass') || {}).value || '';
+    if (!email || !mobile || !password) { if (err) err.textContent = 'Fill email, mobile and password.'; return; }
+    const btn = $('trGateBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const creds = { email, mobile: cc + mobile, password };
+      const r = await post('/api/auth/login', creds);
+      T.gateCreds = creds;   // sirf memory mein (resend ke liye), kabhi save nahi hota
+      T.challenge = r.challenge;
+      T.gateChannels = r.channels || {};
+      T.gateNote = r.note || '';
+      T.gateFallback = r.fallbackOtp || '';
+      T.gateMobileFallback = r.fallbackMobileOtp || '';
+      T.gateExp = Date.now() + 10 * 60 * 1000;
+      T.gateStep = 'otp';
+      renderGate();
+    } catch (e) {
+      if (err) err.textContent = e.message;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function gateResend() {
+    const err = $('trGateErr');
+    if (!T.gateCreds) { if (err) err.textContent = 'Go back and enter your details again.'; return; }
+    const btn = $('trGateResend');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await post('/api/auth/login', T.gateCreds);
+      T.challenge = r.challenge;
+      T.gateChannels = r.channels || {};
+      T.gateNote = r.note || '';
+      T.gateFallback = r.fallbackOtp || '';
+      T.gateMobileFallback = r.fallbackMobileOtp || '';
+      T.gateExp = Date.now() + 10 * 60 * 1000;
+      renderGate();
+    } catch (e) {
+      if (err) err.textContent = e.message;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function gateVerify() {
+    const err = $('trGateErr');
+    const otp = (($('trGateOtp') || {}).value || '').trim();
+    const mobileOtp = (($('trGateMobileOtp') || {}).value || '').trim();
+    if (!/^\d{6,7}$/.test(otp)) { if (err) err.textContent = 'Enter the 6-digit authenticator code or 7-digit email OTP.'; return; }
+    const btn = $('trGateBtn');
+    if (btn) btn.disabled = true;
+    try {
+      await post('/api/auth/verify', { challenge: T.challenge, otp, mobileOtp });
+      T.reauthed = true;
+      const oa = T.oauth;
+      T.oauth = null;
+      if (oa && oa.res === 'ok') {
+        if (oa.broker === 'kite') T.upxMsg = 'Kite connected ✓ — your Zerodha account is linked.';
+        else T.upx2Msg = 'Upstox connected ✓ — your Upstox account is linked.';
+      }
+      T.challenge = ''; T.gateStep = 'login'; T.gateChannels = null; T.gateNote = '';
+      T.gateFallback = ''; T.gateCreds = null;
+      clearInterval(T.gateTimer);
+      await refresh(true);
+    } catch (e) {
+      if (err) err.textContent = e.message + (/expired|start again/i.test(e.message) ? ' → press Resend OTP.' : '');
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  const optLine = (sig, real) => {
+    if (!sig.opt) return '';
+    return `<div class="tr-pick-m"><span>${E(sig.opt.type)} <b>${sig.opt.strike}</b></span><span>expiry <b>${E(sig.opt.expiry)}</b></span><span>lot <b>${sig.opt.lotSize}</b></span>${real && real.opt ? `<span>premium <b>₹${num(real.lastPremium || real.entry)}</b></span><span>opt move <b style="color:${(sig.optPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${(sig.optPct || 0) > 0 ? '+' : ''}${num(sig.optPct || 0)}%</b></span>` : ''}</div>`;
+  };
+
+  function renderMain() {
+    const a = T.auto || {};
+    const s = T.status || {};
+    const authed = !!(T.auth && T.auth.authenticated);
+    const pill = $('trPill'), sw = $('trSwitch');
+    if (!pill || !sw) return;
+    pill.className = 'tr-pill ' + (a.halted ? 'warn' : a.on ? 'on' : 'off');
+    pill.textContent = a.halted ? 'HALTED' : a.on ? 'RUNNING' : 'OFF';
+    sw.textContent = a.on ? 'AI TRADE ON ✓' : 'AI TRADE ON';
+    sw.disabled = !authed || !!T.busy;
+    sw.title = authed ? '' : 'Login first';
+    document.querySelectorAll('#trMode button[data-opt]').forEach(b => {
+      b.classList.toggle('on', (b.dataset.opt === '1') === !!a.opt);
+      b.disabled = !authed || !!T.busy;
+    });
+    const bk = $('trBasket');
+    if (bk) {
+      bk.classList.toggle('on', !!a.basket);
+      bk.textContent = a.basket ? 'BASKET (' + (a.maxOpen || 3) + ') ✓' : 'BASKET (3)';
+      bk.disabled = !authed || !!T.busy;
+    }
+    $('trStop').disabled = !authed || !!T.busy;
+    $('trKill').disabled = !authed || !!T.busy;
+
+    const mode = s.mode === 'live' ? 'LIVE · ' + String(s.brokerLabel || (s.broker === 'upstox' ? 'UPSTOX' : 'KITE')).toUpperCase() : 'SIGNAL ONLY';
+    const el = $('trSignal');
+    if (el) {
+      const sig = a.openSignal;
+      const positions = Array.isArray(a.positions) && a.positions.length ? a.positions : (sig ? [sig] : []);
+      el.innerHTML = !authed
+        ? `<div class="tr-empty">Login to use the trading tab.</div>`
+        : `<div class="tr-note" style="margin-top:8px">
+             ${a.on ? 'Working now: scanning NSE + BSE (large + low-priced stocks), asking the AIs, checking Vishwajeet levels.' : a.halted ? 'Stopped: ' + E(a.haltReason || 'limit hit') + '.' : 'Switch is OFF.'}
+             Signals today: <b>${a.signalsToday || 0}</b> / ${a.maxTrades || 4}.
+             ${a.basket ? 'Basket mode: up to ' + (a.maxOpen || 3) + ' stocks at once, capital split equally.' : ''}
+             ${a.marketOpen ? '' : 'Market is closed, so it waits.'}
+           </div>
+           <div class="tr-day-f">
+             <span>Day target <b>+${num(a.dailyTargetPct || 7, 1)}%</b></span>
+             <span>booked <b style="color:${(a.realizedPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${(a.realizedPct || 0) > 0 ? '+' : ''}${num(a.realizedPct || 0)}%</b></span>
+             <span>closed <b>${a.tradesClosed || 0}</b></span>
+             <span>AI learning <b>${a.learning && a.learning.n ? a.learning.n + ' trades · ' + a.learning.winRate + '% win' : 'collecting…'}</b></span>
+           </div>
+           ${positions.map(sig => `<div class="tr-pick" style="margin-top:8px">
+             <div class="tr-pick-h"><b>${E(sig.symbol)}</b><span class="ex">${E(sig.exchange)}</span>
+               <span class="side ${sig.side === 'LONG' ? 'long' : 'short'}">${E(sig.side)}</span>
+               <span class="tr-pill ${sig.real ? 'on' : 'warn'}" style="margin-left:auto">${sig.real ? String(s.brokerLabel || 'KITE').toUpperCase() + ' LIVE' : 'NO ORDER SENT'}</span></div>
+             <div class="tr-pick-m"><span>entry <b>₹${num(sig.entry)}</b></span><span>stop <b>₹${num(sig.stop)}</b></span><span>target <b>₹${num(sig.t2 || sig.t1)}</b></span></div>
+             ${optLine(sig, sig.real)}
+              <div class="tr-pick-m"><span>qty <b>${sig.qty}</b></span><span>confidence <b>${sig.conf == null ? '—' : sig.conf + '%'}</b></span><span>${tm(sig.at)}</span></div>
+             ${sig.last ? `<div class="tr-pick-m"><span>last <b>₹${num(sig.last)}</b></span><span>move <b style="color:${sig.pnlPct >= 0 ? 'var(--grn)' : 'var(--red)'}">${sig.pnlPct > 0 ? '+' : ''}${num(sig.pnlPct)}%</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b></span></div>` : ''}
+             <div class="tr-actions" style="margin-top:6px">
+               <button class="tr-btn stop" type="button" data-exit="${E(sig.symbol)}">BOOK PROFIT / EXIT NOW</button>
+             </div>
+           </div>`).join('')}
+           <div class="tr-note" style="margin-top:7px">${E(s.note || '')}</div>`;
+    }
+
+    $('trModeVal').textContent = mode;
+    $('trModeVal').style.color = 'var(--org)';
+    $('trMktVal').textContent = s.marketOpen ? 'OPEN' : 'CLOSED';
+    $('trMktVal').style.color = s.marketOpen ? 'var(--grn)' : 'var(--org)';
+  }
+
+  function renderLog() {
+    const el = $('trLog');
+    if (!el) return;
+    if (!T.log.length) { el.innerHTML = `<div class="tr-empty">No activity yet.</div>`; return; }
+    el.innerHTML = T.log.slice(0, 40).map(l => {
+      const txt = l.text || '';
+      const bad = /FAIL|HALT|BLOCK|NO ORDER|disabled/i.test(txt);
+      const ok = /ENTRY|EXIT|SIGNAL|AUTO ON|ON\b/i.test(txt) && !bad;
+      return `<div class="tr-log-row ${bad ? 'bad' : ok ? 'ok' : ''}"><time>${tm(l.at)}</time><span>${E(txt)}</span></div>`;
+    }).join('');
+  }
+
+  function renderDesk() {
+    const a = T.auto || {};
+    const stage = a.stage || { key: 'off', text: 'Switch is OFF. Press AI TRADE ON.' };
+    const now = $('trNow'), dot = $('trDot');
+    if (now) now.textContent = stage.text;
+    if (dot) dot.className = 'tr-dot ' + (stage.key === 'track' ? 'run' : stage.key === 'scan' ? 'scan' : stage.key === 'wait' || stage.key === 'halted' ? 'warn' : '');
+    const at = stage.key === 'scan' ? 1 : stage.key === 'track' ? 4 : -1;
+    document.querySelectorAll('#trFlow span').forEach((el, i) => {
+      el.classList.toggle('on', i === at);
+      el.classList.toggle('done', at >= 0 && i < at);
+    });
+    const pick = $('trDeskPick');
+    const sig = a.openSignal;
+    if (pick) {
+      pick.innerHTML = sig ? `<div class="tr-pick" style="margin-top:8px">
+          <div class="tr-pick-h"><b>${E(sig.symbol)}</b><span class="ex">${E(sig.exchange)}</span>
+            <span class="side ${sig.side === 'LONG' ? 'long' : 'short'}">${E(sig.side)}</span></div>
+          <div class="tr-pick-m"><span>entry <b>₹${num(sig.entry)}</b></span><span>stop <b>₹${num(sig.stop)}</b></span><span>target <b>₹${num(sig.t2 || sig.t1)}</b></span></div>
+          ${optLine(sig, sig.real)}
+          <div class="tr-pick-m"><span>last <b>₹${num(sig.last || sig.entry)}</b></span><span>move <b style="color:${(sig.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${(sig.pnlPct || 0) > 0 ? '+' : ''}${num(sig.pnlPct || 0)}%</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b></span></div>
+        </div>` : '';
+    }
+    const si = $('trScanInfo');
+    if (si) {
+      const ls = a.lastScan;
+      si.textContent = ls
+        ? 'NSE + BSE both checked — NSE ' + (ls.nse || 0) + ' setups · BSE ' + (ls.bse || 0) +
+          ' setups · best: ' + (ls.best || 'no clean setup right now')
+        : 'NSE + BSE analysis starts on the first scan.';
+    }
+    const log = $('trDeskLog');
+    if (log) {
+      const rows = (a.log || []).slice(-6).reverse();
+      log.innerHTML = rows.length ? rows.map(l =>
+        `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('')
+        : '<div class="tr-empty">Nothing yet.</div>';
+    }
+  }
+
+  function renderUpx() {
+    const pill = $('trUpxPill'), body = $('trUpxBody');
+    if (!pill || !body) return;
+    const k = (T.upx && T.upx.upstox) || {};
+    const live = !!k.authenticated;
+    pill.className = 'tr-pill ' + (live ? 'on' : 'off');
+    pill.textContent = live ? 'LIVE' : k.configured ? 'NEEDS LOGIN' : 'NOT SET';
+    const f = T.upxFunds;
+    const msg = T.upxMsg ? `<div class="tr-note" style="margin-top:6px">${E(T.upxMsg)}</div>` : '';
+    if (!k.configured) {
+      body.innerHTML = `
+        <div class="tr-note">
+          Your own Zerodha Kite account. Orders go to Zerodha and this app never holds your money.
+          Create an app at <b>developers.kite.trade</b> (Kite Connect subscription needed),
+          set the redirect URL to the exact address below, then paste the API key and secret here.
+          If the public link changes, update that redirect URL in the Kite app too.
+        </div>
+        <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/kite/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/kite/callback">COPY</button></div>
+        <div class="tr-auto-grid" style="margin-top:8px">
+          <label>API key<input id="trUpxKey" autocomplete="off" placeholder="kite api key"></label>
+          <label>API secret<input id="trUpxSecret" type="password" autocomplete="off" placeholder="api secret"></label>
+        </div>
+        <div class="tr-auto-grid" style="margin-top:6px">
+          <label>Redirect URL (optional)<input id="trUpxRedir" autocomplete="off" placeholder="https://your-site/api/kite/callback"></label>
+          <label>&nbsp;<button class="tr-btn" id="trUpxSave" type="button">SAVE KEYS</button></label>
+        </div>${msg}`;
+      return;
+    }
+    if (!live) {
+      body.innerHTML = `
+        <div class="tr-note">
+          <b>Login:</b> Kite's own login page opens next — type your Zerodha user id / mobile,
+          your password and the TOTP there. This app never sees or stores your password or TOTP.
+          A fresh login is needed once a day (Kite tokens expire every morning).
+        </div>
+        <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/kite/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/kite/callback">COPY</button></div>
+        <div class="tr-actions" style="margin-top:8px">
+          <button class="tr-btn" id="trUpxConnect" type="button">LOGIN WITH KITE</button>
+          <button class="tr-btn ghost" id="trUpxReset" type="button">CHANGE KEYS</button>
+        </div>
+        <div class="tr-auto-grid" style="margin-top:8px">
+          <label>Or paste today's access token<input id="trUpxToken" type="password" autocomplete="off" placeholder="Kite access token"></label>
+          <label>&nbsp;<button class="tr-btn ghost" id="trUpxTokenSave" type="button">SAVE TOKEN</button></label>
+        </div>${msg}`;
+      return;
+    }
+    const funds = f ? `<div class="tr-funds" style="margin-top:7px">
+        <div><span>Kite available</span><b>${money(f.cash)}</b></div>
+        <div><span>Net balance</span><b>${money(f.liveBalance)}</b></div>
+      </div>` : '';
+    const pos = Array.isArray(T.upxPos) ? T.upxPos.filter(p => Number(p.quantity)) : [];
+    const hold = Array.isArray(T.upxHold) ? T.upxHold : [];
+    const name = p => p.trading_symbol || p.tradingsymbol || '';
+    const ex = p => p.exchange || p.segment || '';
+    const other = !!(T.upx2 && T.upx2.upstox && T.upx2.upstox.authenticated);
+    const isActive = !!(T.status && T.status.broker === 'kite');
+    const useLine = other
+      ? (isActive
+        ? `<div class="tr-note" style="margin-top:6px"><span class="tr-pill on">AI TRADING USES KITE</span></div>`
+        : `<div class="tr-actions" style="margin-top:6px"><button class="tr-btn ghost" id="trUpxUse" type="button">USE KITE FOR AI TRADING</button></div>`)
+      : '';
+    body.innerHTML = `
+      <div class="tr-note">Connected as <b>${E(k.userName || k.userId || 'Kite user')}</b>. Orders go to your own Zerodha account; money stays with Zerodha.</div>
+      ${funds}
+      <div class="tr-day-f" style="margin-top:7px">
+        <span>Open positions <b>${pos.length}</b></span>
+        <span>Holdings <b>${hold.length}</b></span>
+        <span>Token ends <b>${k.tokenExpiresAt ? tm(k.tokenExpiresAt) + ' IST' : '—'}</b></span>
+      </div>
+      ${pos.length ? `<div class="tr-log" style="margin-top:7px">${pos.slice(0, 6).map(p =>
+        `<div class="tr-log-row"><time>${E(ex(p))}</time><span>${E(name(p))} · qty ${p.quantity} · avg ₹${num(p.average_price)} · LTP ₹${num(p.last_price)} · P&L ₹${num(p.pnl)}</span></div>`).join('')}</div>` : ''}
+      ${useLine}
+      <div class="tr-actions" style="margin-top:8px">
+        <button class="tr-btn ghost" id="trUpxRefresh" type="button">REFRESH FUNDS</button>
+        <button class="tr-btn stop" id="trUpxLogout" type="button">DISCONNECT</button>
+      </div>${msg}`;
+  }
+
+  function renderUpx2() {
+    const pill = $('trUpx2Pill'), body = $('trUpx2Body');
+    if (!pill || !body) return;
+    const k = (T.upx2 && T.upx2.upstox) || {};
+    const live = !!k.authenticated;
+    pill.className = 'tr-pill ' + (live ? 'on' : 'off');
+    pill.textContent = live ? 'LIVE' : k.configured ? 'NEEDS LOGIN' : 'NOT SET';
+    const f = T.upx2Funds;
+    const msg = T.upx2Msg ? `<div class="tr-note" style="margin-top:6px">${E(T.upx2Msg)}</div>` : '';
+    if (!k.configured) {
+      body.innerHTML = `
+        <div class="tr-note">
+          Second real broker — use this if Zerodha Kite is unavailable or blocked in India.
+          Your own Upstox account. Orders go to Upstox and this app never holds your money.
+          Create a free app at <b>account.upstox.com/developer/apps</b>,
+          set the redirect URL to the exact address below, then paste the API key and secret here.
+        </div>
+        <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/upstox/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/upstox/callback">COPY</button></div>
+        <div class="tr-auto-grid" style="margin-top:8px">
+          <label>API key<input id="trUpx2Key" autocomplete="off" placeholder="upstox api key"></label>
+          <label>API secret<input id="trUpx2Secret" type="password" autocomplete="off" placeholder="api secret"></label>
+        </div>
+        <div class="tr-auto-grid" style="margin-top:6px">
+          <label>Redirect URL (optional)<input id="trUpx2Redir" autocomplete="off" placeholder="https://your-site/api/upstox/callback"></label>
+          <label>&nbsp;<button class="tr-btn" id="trUpx2Save" type="button">SAVE KEYS</button></label>
+        </div>${msg}`;
+      return;
+    }
+    if (!live) {
+      body.innerHTML = `
+        <div class="tr-note">
+          <b>Login:</b> Upstox's own login page opens next — type your Upstox mobile / user id,
+          PIN and TOTP there. This app never sees or stores your password, PIN or TOTP.
+          A fresh login is needed once a day (Upstox tokens expire every morning around 3:30 AM IST).
+        </div>
+        <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/upstox/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/upstox/callback">COPY</button></div>
+        <div class="tr-actions" style="margin-top:8px">
+          <button class="tr-btn" id="trUpx2Connect" type="button">LOGIN WITH UPSTOX</button>
+          <button class="tr-btn ghost" id="trUpx2Reset" type="button">CHANGE KEYS</button>
+        </div>
+        <div class="tr-auto-grid" style="margin-top:8px">
+          <label>Or paste today's access token<input id="trUpx2Token" type="password" autocomplete="off" placeholder="Upstox access token"></label>
+          <label>&nbsp;<button class="tr-btn ghost" id="trUpx2TokenSave" type="button">SAVE TOKEN</button></label>
+        </div>${msg}`;
+      return;
+    }
+    const funds = f ? `<div class="tr-funds" style="margin-top:7px">
+        <div><span>Upstox available</span><b>${money(f.cash)}</b></div>
+        <div><span>Net balance</span><b>${money(f.liveBalance)}</b></div>
+      </div>` : '';
+    const pos = Array.isArray(T.upx2Pos) ? T.upx2Pos.filter(p => Number(p.quantity)) : [];
+    const hold = Array.isArray(T.upx2Hold) ? T.upx2Hold : [];
+    const name = p => p.trading_symbol || p.tradingsymbol || '';
+    const ex = p => p.exchange || p.segment || '';
+    const other = !!(T.upx && T.upx.upstox && T.upx.upstox.authenticated);
+    const isActive = !!(T.status && T.status.broker === 'upstox');
+    const useLine = other
+      ? (isActive
+        ? `<div class="tr-note" style="margin-top:6px"><span class="tr-pill on">AI TRADING USES UPSTOX</span></div>`
+        : `<div class="tr-actions" style="margin-top:6px"><button class="tr-btn ghost" id="trUpx2Use" type="button">USE UPSTOX FOR AI TRADING</button></div>`)
+      : '';
+    body.innerHTML = `
+      <div class="tr-note">Connected as <b>${E(k.userName || k.userId || 'Upstox user')}</b>. Orders go to your own Upstox account; money stays with Upstox. Deposits and withdrawals happen inside Upstox / your bank — this app never holds funds.</div>
+      ${funds}
+      <div class="tr-day-f" style="margin-top:7px">
+        <span>Open positions <b>${pos.length}</b></span>
+        <span>Holdings <b>${hold.length}</b></span>
+        <span>Token ends <b>${k.tokenExpiresAt ? tm(k.tokenExpiresAt) + ' IST' : '—'}</b></span>
+      </div>
+      ${pos.length ? `<div class="tr-log" style="margin-top:7px">${pos.slice(0, 6).map(p =>
+        `<div class="tr-log-row"><time>${E(ex(p))}</time><span>${E(name(p))} · qty ${p.quantity} · avg ₹${num(p.average_price)} · LTP ₹${num(p.last_price)} · P&L ₹${num(p.pnl)}</span></div>`).join('')}</div>` : ''}
+      ${useLine}
+      <div class="tr-actions" style="margin-top:8px">
+        <button class="tr-btn ghost" id="trUpx2Refresh" type="button">REFRESH FUNDS</button>
+        <button class="tr-btn stop" id="trUpx2Logout" type="button">DISCONNECT</button>
+      </div>${msg}`;
+  }
+
+  const BROKER_DIR = [
+    { id: 'kite', name: 'Zerodha Kite' },
+    { id: 'upstox', name: 'Upstox' },
+    { id: 'angel', name: 'Angel One', url: 'https://www.angelone.in/' },
+    { id: 'groww', name: 'Groww', url: 'https://groww.in/' },
+    { id: 'icici', name: 'ICICI Direct', url: 'https://www.icicidirect.com/' },
+    { id: 'hdfc', name: 'HDFC Securities', url: 'https://www.hdfcsec.com/' },
+    { id: 'kotak', name: 'Kotak Securities', url: 'https://www.kotaksecurities.com/' },
+    { id: '5paisa', name: '5paisa', url: 'https://www.5paisa.com/' },
+    { id: 'dhan', name: 'Dhan', url: 'https://dhan.co/' },
+    { id: 'fyers', name: 'Fyers', url: 'https://fyers.in/' },
+    { id: 'aliceblue', name: 'Alice Blue', url: 'https://aliceblueonline.com/' },
+    { id: 'iifl', name: 'IIFL Capital', url: 'https://www.indiainfoline.com/' },
+    { id: 'motilal', name: 'Motilal Oswal', url: 'https://www.motilaloswal.com/' },
+    { id: 'sharekhan', name: 'Sharekhan', url: 'https://www.sharekhan.com/' },
+    { id: 'sbi', name: 'SBI Securities', url: 'https://www.sbisecurities.in/' },
+    { id: 'axis', name: 'Axis Securities', url: 'https://www.axissecurities.in/' },
+    { id: 'mirae', name: 'Mirae Asset Securities', url: 'https://www.miraeassetsec.com/' },
+    { id: 'paytm', name: 'Paytm Money', url: 'https://www.paytmmoney.com/' },
+    { id: 'indmoney', name: 'INDmoney', url: 'https://www.indmoney.com/' }
+  ];
+
+  function renderBrokers() {
+    const body = $('trBrokersBody');
+    if (!body) return;
+    const k = (T.upx && T.upx.upstox) || {};
+    const u = (T.upx2 && T.upx2.upstox) || {};
+    const rows = BROKER_DIR.map(b => {
+      if (b.id === 'kite') {
+        const live = !!k.authenticated;
+        return `<div class="tr-log-row"><time>${live ? 'LIVE' : k.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : k.configured ? 'needs daily login' : 'not set up'} · <button class="tr-mini" type="button" data-broker-go="trUpxCard">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
+      }
+      if (b.id === 'upstox') {
+        const live = !!u.authenticated;
+        return `<div class="tr-log-row"><time>${live ? 'LIVE' : u.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : u.configured ? 'needs daily login' : 'not set up'} · <button class="tr-mini" type="button" data-broker-go="trUpx2Card">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
+      }
+      return `<div class="tr-log-row"><time>SOON</time><span><b>${E(b.name)}</b> — API not integrated yet · <a class="tr-mini" href="${E(b.url)}" target="_blank" rel="noopener">OFFICIAL SITE</a></span></div>`;
+    }).join('');
+    body.innerHTML = `<div class="tr-note">Only brokers with an official API can be connected here: <b>Zerodha Kite</b> and <b>Upstox</b> (login happens on the broker's own page; this app never sees your password/PIN/TOTP). For other brokers, open their official app/site — this app cannot log into them and never asks for their password.</div><div class="tr-log" style="margin-top:7px">${rows}</div>`;
+  }
+
+  function cryptoSpark(arr, up, w, h) {
+    const a = (arr || []).filter(x => Number.isFinite(x));
+    if (a.length < 2) return '';
+    const W = w || 62, H = h || 18;
+    const min = Math.min(...a), max = Math.max(...a);
+    const span = (max - min) || 1;
+    const pts = a.map((v, i) => (i / (a.length - 1) * W).toFixed(1) + ',' + (H - 2 - ((v - min) / span) * (H - 4)).toFixed(1)).join(' ');
+    const col = up ? 'var(--grn)' : 'var(--red)';
+    const area = `0,${H} ` + pts + ` ${W},${H}`;
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="display:block;width:100%;height:${H}px"><polygon points="${area}" fill="${col}" opacity=".10"/><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+  }
+  function cryptoPx(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '—';
+    return n >= 1 ? '$' + n.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '$' + n.toPrecision(4);
+  }
+  function renderCrypto() {
+    const pill = $('trCryptoPill'), body = $('trCryptoBody');
+    if (!pill || !body) return;
+    const b = T.crypto || {};
+    const auto = T.cryptoAuto || {};
+    const coins = Array.isArray(b.coins) ? b.coins : [];
+    pill.className = 'tr-pill ' + (auto.on ? 'on' : coins.length ? 'on' : 'off');
+    pill.textContent = auto.on ? 'AUTO ON' : coins.length ? 'LIVE' : '…';
+    const msg = T.cryptoMsg ? `<div class="tr-note" style="margin-top:6px">${E(T.cryptoMsg)}</div>` : '';
+    if (!coins.length) {
+      body.innerHTML = `<div class="tr-empty">Loading crypto prices…</div>${msg}`;
+      return;
+    }
+    const sort = T.cryptoSort || 'cap';
+    const q = String(T.cryptoQ || '').trim().toLowerCase();
+    const sig = String(b.at || 0) + '|' + (T.cryptoSel || '') + '|' + sort + '|' + q + '|' + (auto.on ? 1 : 0) + '|' + (auto.open ? auto.open.sym + ':' + auto.open.pnlPct + ':' + (auto.open.real ? 1 : 0) : '') + '|' + (T.cryptoMsg || '');
+    if (body.dataset.sig === sig) return;
+    body.dataset.sig = sig;
+    const upN = coins.filter(c => (c.changePct || 0) > 0).length;
+    const dnN = coins.filter(c => (c.changePct || 0) < 0).length;
+    const top = coins.slice().sort((a, c) => (c.changePct || 0) - (a.changePct || 0))[0];
+    const sel = coins.find(c => c.sym === T.cryptoSel) || coins[0];
+    const s = sel.signal || {};
+    const side = s.side || 'WAIT';
+    const sideCls = side === 'BUY' ? 'on' : side === 'SELL' ? 'off' : '';
+    let list = coins.slice();
+    if (q) list = list.filter(c => (c.short || '').toLowerCase().includes(q) || (c.name || '').toLowerCase().includes(q));
+    if (sort === 'gain') list.sort((a, c) => (c.changePct || 0) - (a.changePct || 0));
+    else if (sort === 'sig') list.sort((a, c) => {
+      const sa = (a.signal && a.signal.side !== 'WAIT') ? (a.signal.conf || 0) : -1;
+      const sc = (c.signal && c.signal.side !== 'WAIT') ? (c.signal.conf || 0) : -1;
+      return sc - sa;
+    });
+    const rows = list.map(c => {
+      const sg = c.signal || {};
+      const sd = sg.side || 'WAIT';
+      const cls = sd === 'BUY' ? 'on' : sd === 'SELL' ? 'off' : '';
+      const pct = c.changePct == null ? '—' : (c.changePct > 0 ? '+' : '') + Number(c.changePct).toFixed(2) + '%';
+      const on = c.sym === sel.sym ? ' on' : '';
+      return `<div class="cr-row${on}" data-coin="${E(c.sym)}" role="button" tabindex="0">
+        <span class="cr-sym"><b>${E(c.short)}</b><em>${E(c.name)}</em></span>
+        <span class="cr-px"><b>${cryptoPx(c.price)}</b><em class="${(c.changePct || 0) >= 0 ? 'up' : 'down'}">${pct}</em></span>
+        <span class="cr-spark">${cryptoSpark(c.spark, (c.changePct || 0) >= 0, 64, 20)}</span>
+        <span class="tr-pill ${cls}">${E(sd)}${sg.conf ? ' ' + sg.conf + '%' : ''}</span>
+      </div>`;
+    }).join('');
+    const open = auto.open ? `<div class="cr-open">
+        <div class="cr-open-h"><span class="tr-pill ${auto.open.side === 'BUY' ? 'on' : 'off'}">AUTO ${E(auto.open.side)}</span><b>${E(auto.open.short)}</b>
+          ${auto.open.real ? `<span class="tr-pill on">REAL · ${E(auto.open.real.exchangeLabel || auto.open.real.exchange || '')}</span>` : ''}
+          <span style="margin-left:auto;color:${(auto.open.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${auto.open.pnlPct == null ? '—' : (auto.open.pnlPct > 0 ? '+' : '') + auto.open.pnlPct + '%'}</span></div>
+        <div class="cr-open-g"><span>entry <b>${cryptoPx(auto.open.entry)}</b></span><span>stop <b>${cryptoPx(auto.open.stop)}</b></span><span>target <b>${cryptoPx(auto.open.target)}</b></span></div>
+      </div>` : '';
+    const log = (auto.log || []).slice(-3).reverse().map(l => `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('');
+    body.innerHTML = `
+      <div class="cr-top">
+        <div class="cr-mood"><b>${coins.length}</b> coins · <span class="up">${upN} up</span> · <span class="down">${dnN} down</span>${top ? ` · top <b>${E(top.short)}</b> <span class="${(top.changePct || 0) >= 0 ? 'up' : 'down'}">${(top.changePct || 0) > 0 ? '+' : ''}${Number(top.changePct || 0).toFixed(2)}%</span>` : ''}</div>
+        <button class="tr-btn ${auto.on ? 'stop' : ''}" id="trCryptoAuto" type="button">${auto.on ? 'CRYPTO AUTO ON ✓' : 'CRYPTO AUTO ON'}</button>
+      </div>
+      ${open}
+      <div class="cr-detail">
+        <div class="cr-detail-h">
+          <span class="cr-detail-name"><b>${E(sel.short)}</b> <em>${E(sel.name)}</em></span>
+          <span class="cr-detail-px"><b>${cryptoPx(sel.price)}</b> <em class="${(sel.changePct || 0) >= 0 ? 'up' : 'down'}">${(sel.changePct || 0) > 0 ? '+' : ''}${Number(sel.changePct || 0).toFixed(2)}%</em></span>
+        </div>
+        <div class="cr-chart">${cryptoSpark(sel.spark, (sel.changePct || 0) >= 0, 300, 64)}</div>
+        <div class="cr-sig">
+          <span class="tr-pill ${sideCls}">${E(side)}${s.conf ? ' ' + s.conf + '%' : ''}</span>
+          <span class="cr-sig-txt">${E(s.reason || 'Waiting for a clean setup')}</span>
+        </div>
+        ${side !== 'WAIT' ? `<div class="cr-open-g"><span>entry <b>${cryptoPx(s.entry)}</b></span><span>stop <b>${cryptoPx(s.stop)}</b></span><span>target <b>${cryptoPx(s.target)}</b></span></div>` : ''}
+      </div>
+      <div class="cr-search-wrap"><input id="trCryptoSearch" class="cr-search" type="search" placeholder="Search coin — BTC, DOGE, SHIB, PEPE…" value="${E(T.cryptoQ || '')}" autocomplete="off"></div>
+      <div class="cr-sorts">
+        <button type="button" class="tr-mini${sort === 'cap' ? ' on' : ''}" data-csort="cap">TOP ${list.length}</button>
+        <button type="button" class="tr-mini${sort === 'gain' ? ' on' : ''}" data-csort="gain">TOP GAINERS</button>
+        <button type="button" class="tr-mini${sort === 'sig' ? ' on' : ''}" data-csort="sig">BEST SIGNALS</button>
+      </div>
+      <div class="cr-list">${rows || '<div class="tr-empty">No coin matches "' + E(T.cryptoQ || '') + '".</div>'}</div>
+      ${log ? `<div class="tr-log" style="margin-top:7px">${log}</div>` : ''}
+      <div class="tr-note" style="margin-top:8px">
+        <b>Honest limit:</b> crypto spot is legal in India via KYC exchanges (30% tax + 1% TDS).
+        Crypto options/derivatives are <b>not permitted</b> for Indian residents under FEMA.
+        This panel shows live prices + AI signals. To place <b>real spot orders</b>, connect your own exchange API key in <b>CRYPTO EXCHANGE · REAL SPOT</b> above.
+      </div>${msg}`;
+  }
+
+  /* Keep typed values and cursor position across live re-renders. */
+  function captureInputs(root) {
+    const vals = {};
+    root.querySelectorAll('input,select').forEach(el => { if (el.id) vals[el.id] = el.value; });
+    const a = document.activeElement;
+    const act = (a && root.contains(a) && a.id) ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
+    return { vals, act };
+  }
+  function restoreInputs(root, snap) {
+    if (!snap) return;
+    root.querySelectorAll('input,select').forEach(el => {
+      if (el.id && snap.vals[el.id] !== undefined && snap.vals[el.id] !== el.value) el.value = snap.vals[el.id];
+    });
+    if (snap.act) {
+      const el = $(snap.act.id);
+      if (el && root.contains(el)) {
+        try { el.focus(); if (snap.act.s != null && el.setSelectionRange) el.setSelectionRange(snap.act.s, snap.act.e); } catch (e) { /* ignore */ }
+      }
+    }
+  }
+
+  /* ====================================================================
+     STOCK ORDER TICKET — real orders on the connected broker (Kite / Upstox)
+     Equity: intraday (MIS) or delivery / DP (CNC on Kite, D on Upstox).
+     Options: CE / PE contracts, intraday (MIS) or carry (NRML on Kite, D on Upstox).
+     ==================================================================== */
+  function ticketQty() {
+    const tk = T.tk;
+    const n = Math.floor(Number(tk.qty) || 0);
+    if (!(n > 0)) return 0;
+    if (tk.seg === 'OPT') return n * (Number(tk.sel && tk.sel.lot) || 1);
+    return n;
+  }
+
+  function renderTicket() {
+    const tk = T.tk;
+    const pill = $('tkPill');
+    if (!pill) return;
+    const s = T.status || {};
+    const live = !!s.connected;
+    pill.className = 'tr-pill ' + (live ? 'on' : 'off');
+    pill.textContent = live ? String(s.brokerLabel || s.broker || 'BROKER').toUpperCase() + ' LIVE' : 'NO BROKER';
+    document.querySelectorAll('#tkSegRow [data-tk-seg]').forEach(b => b.classList.toggle('on', b.dataset.tkSeg === tk.seg));
+    const prods = tk.seg === 'OPT'
+      ? [['MIS', 'INTRADAY (MIS)'], ['NRML', 'CARRY (NRML)']]
+      : [['MIS', 'INTRADAY (MIS)'], ['CNC', 'DELIVERY / DP (CNC)']];
+    if (!prods.some(p => p[0] === tk.product)) tk.product = 'MIS';
+    const pr = $('tkProdRow');
+    if (pr) {
+      const psig = tk.seg + '|' + tk.product;
+      if (pr.dataset.sig !== psig) {
+        pr.dataset.sig = psig;
+        pr.innerHTML = prods.map(([v, l]) => `<button type="button" class="tr-mini${tk.product === v ? ' on' : ''}" data-tk-prod="${v}">${l}</button>`).join('');
+      }
+    }
+    document.querySelectorAll('#tkSideRow [data-tk-side]').forEach(b => {
+      b.classList.toggle('on', b.dataset.tkSide === tk.side);
+      b.classList.toggle('sell', b.dataset.tkSide === 'SELL' && tk.side === 'SELL');
+    });
+    const bl = $('tkBrokerLine');
+    if (bl) bl.innerHTML = live
+      ? `Active broker: <b>${E(s.brokerLabel || s.broker)}</b> · market <b style="color:${s.marketOpen ? 'var(--grn)' : 'var(--org)'}">${s.marketOpen ? 'OPEN' : 'CLOSED'}</b>`
+      : 'Connect Kite or Upstox below to send real orders.';
+    const si = $('tkSearch');
+    if (si) si.placeholder = tk.seg === 'OPT' ? 'Search option — RELIANCE 2500 CE, NIFTY 26000 PE…' : 'Search stock — RELIANCE, TCS, INFY, BSE…';
+    const res = $('tkResults');
+    if (res) {
+      const rsig = tk.resultsKey || '';
+      if (res.dataset.sig !== rsig) {
+        res.dataset.sig = rsig;
+        res.innerHTML = !tk.results.length ? '' : tk.results.map((r, i) =>
+          `<div class="tk-res" data-tk-i="${i}" role="button" tabindex="0"><b>${E(r.symbol)}</b><span class="ex">${E(r.exchange)}</span><span>${E(r.type === 'EQ' ? 'EQ' : r.type + ' ' + r.strike + ' · ' + r.expiry + ' · lot ' + r.lot)}</span></div>`).join('');
+      }
+    }
+    const sel = $('tkSel');
+    if (sel) {
+      const ssig = tk.sel ? JSON.stringify(tk.sel) : '';
+      if (sel.dataset.sig !== ssig) {
+        sel.dataset.sig = ssig;
+        sel.innerHTML = tk.sel
+          ? `<div class="tk-sel"><b>${E(tk.sel.symbol)}</b> <span class="ex">${E(tk.sel.exchange)}</span> <span class="tr-pill">${E(tk.sel.type === 'EQ' ? 'EQUITY' : tk.sel.type + ' · ' + tk.sel.strike + ' · ' + tk.sel.expiry + ' · lot ' + tk.sel.lot)}</span> <button class="tr-mini" type="button" id="tkClearSel">CHANGE</button></div>`
+          : `<div class="tr-note" style="margin-top:5px">Search and pick a ${tk.seg === 'OPT' ? 'CE / PE option contract' : 'stock (NSE or BSE)'} above.</div>`;
+      }
+    }
+    const ql = $('tkQtyLbl');
+    if (ql) ql.textContent = tk.seg === 'OPT' ? 'Lots (1 lot = ' + ((tk.sel && tk.sel.lot) || '?') + ' shares)' : 'Quantity (shares)';
+    const ot = $('tkOtype');
+    if (ot && ot.value !== tk.otype) ot.value = tk.otype;
+    const showPx = tk.otype === 'LIMIT' || tk.otype === 'SL';
+    const showTr = tk.otype === 'SL' || tk.otype === 'SL-M';
+    const pl = $('tkPriceLbl'), tl = $('tkTrigLbl');
+    if (pl) pl.style.display = showPx ? '' : 'none';
+    if (tl) tl.style.display = showTr ? '' : 'none';
+    const ll = $('tkLtpLine');
+    if (ll) {
+      const qty = ticketQty();
+      const px = (tk.otype === 'LIMIT' || tk.otype === 'SL') ? (Number(tk.price) || 0)
+        : tk.otype === 'SL-M' ? (Number(tk.trigger) || 0) : (Number(tk.ltp) || 0);
+      const est = qty > 0 && px > 0 ? qty * px : 0;
+      const cap = Number(s.maxOrderValue) || 100000;
+      ll.innerHTML = tk.sel
+        ? `<span>LTP <b>${tk.ltp != null ? '₹' + num(tk.ltp) : (tk.ltpErr ? '—' : '…')}</b></span><span>Qty <b>${qty > 0 ? qty : '—'}</b></span><span>Est. value <b style="color:${est > cap ? 'var(--red)' : 'var(--tx)'}">${est > 0 ? money(est) : '—'}</b></span>${tk.ltpErr && tk.ltp == null ? `<span style="color:var(--org)">${E(tk.ltpErr)}</span>` : ''}`
+        : `<span>Pick a contract to see live LTP and order value.</span>`;
+    }
+    const capEl = $('tkCap');
+    if (capEl) capEl.textContent = money(Number(s.maxOrderValue) || 100000);
+    const sb = $('tkSend');
+    if (sb) {
+      sb.disabled = !!tk.busy;
+      sb.className = 'tr-btn' + (tk.side === 'SELL' ? ' stop' : '');
+      const confirming = tk.confirmAt && Date.now() - tk.confirmAt < 8000;
+      sb.textContent = tk.busy ? 'SENDING…' : confirming ? 'CONFIRM · SEND REAL ' + tk.side + ' ORDER' : (tk.side === 'SELL' ? 'REVIEW SELL ORDER' : 'REVIEW BUY ORDER');
+    }
+    const cb = $('tkCancel');
+    if (cb) {
+      const r = tk.result;
+      const open = r && r.order && r.order.orderId && r.fill && !/COMPLETE|REJECTED|CANCEL/i.test(String(r.fill.status || ''));
+      cb.style.display = open ? '' : 'none';
+    }
+    const rr = $('tkResult');
+    if (rr) {
+      const rs = tk.err ? 'E:' + tk.err : (tk.result ? JSON.stringify(tk.result) : '');
+      if (rr.dataset.sig !== rs) {
+        rr.dataset.sig = rs;
+        if (tk.err) rr.innerHTML = `<div class="tr-note" style="margin-top:7px;color:var(--red)"><b>Order not sent:</b> ${E(tk.err)}</div>`;
+        else if (tk.result) {
+          const r = tk.result, f = r.fill || {};
+          const stt = f.status || 'SENT';
+          const ok = !/REJECTED|CANCELLED/i.test(stt);
+          rr.innerHTML = `<div class="tr-note" style="margin-top:7px;color:${ok ? 'var(--grn)' : 'var(--red)'}"><b>${E(r.brokerLabel || r.broker || 'Broker')} order ${E((r.order && r.order.orderId) || '')} → ${E(stt)}</b>${f.filled ? ' · filled ' + f.filled : ''}${f.average ? ' @ ₹' + num(f.average) : ''}${f.message ? ' · ' + E(f.message) : ''}</div>`;
+        } else rr.innerHTML = '';
+      }
+    }
+  }
+
+  async function ticketSearch() {
+    const tk = T.tk;
+    const q = String(tk.q || '').trim();
+    const seq = ++tk.searchSeq;
+    if (!q) { tk.results = []; tk.resultsKey = 'empty'; renderTicket(); return; }
+    try {
+      const ex = tk.seg === 'OPT' ? '&exchange=FO' : '';
+      const d = await apiGet('/api/broker/search?q=' + encodeURIComponent(q) + ex);
+      if (seq !== tk.searchSeq) return;
+      let list = Array.isArray(d.results) ? d.results : [];
+      list = tk.seg === 'OPT' ? list.filter(r => r.type === 'CE' || r.type === 'PE') : list.filter(r => r.type === 'EQ');
+      tk.results = list.slice(0, 20);
+      tk.resultsKey = q + '|' + tk.seg + '|' + tk.results.map(r => r.symbol + r.exchange).join(',');
+    } catch (e) {
+      if (seq !== tk.searchSeq) return;
+      tk.results = [];
+      tk.resultsKey = 'err|' + q + '|' + (e.message || '');
+    }
+    renderTicket();
+  }
+
+  async function ticketLtp(force) {
+    const tk = T.tk;
+    const sel = tk.sel;
+    if (!sel) return;
+    const s = T.status || {};
+    if (!s.connected) { tk.ltp = null; tk.ltpErr = 'No broker connected'; return; }
+    const key = sel.exchange + ':' + sel.symbol;
+    const now = Date.now();
+    if (!force && tk.ltpFor === key && now - tk.ltpAt < 5000) return;
+    if (tk.ltpBusy) return;
+    tk.ltpBusy = true;
+    try {
+      const d = await apiGet('/api/broker/ltp?exchange=' + encodeURIComponent(sel.exchange) + '&symbol=' + encodeURIComponent(sel.symbol));
+      if (tk.sel !== sel) { tk.ltpBusy = false; return; }
+      tk.ltpFor = key; tk.ltpAt = Date.now();
+      tk.ltp = d && d.ltp != null ? Number(d.ltp) : null;
+      tk.ltpErr = tk.ltp == null ? 'LTP not available' : '';
+    } catch (e) {
+      if (tk.sel === sel) { tk.ltpFor = key; tk.ltpAt = Date.now(); tk.ltp = null; tk.ltpErr = e.message || 'LTP failed'; }
+    }
+    tk.ltpBusy = false;
+    renderTicket();
+  }
+
+  async function ticketSend() {
+    const tk = T.tk;
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+    if (tk.busy) return;
+    tk.err = '';
+    const s = T.status || {};
+    if (!s.connected) { tk.err = 'No broker connected. Connect Zerodha Kite or Upstox first.'; tk.result = null; renderTicket(); return; }
+    if (!tk.sel) { tk.err = 'Pick a stock or option contract first.'; renderTicket(); return; }
+    const qty = ticketQty();
+    if (!(qty > 0)) { tk.err = tk.seg === 'OPT' ? 'Enter lots (at least 1).' : 'Enter quantity (at least 1 share).'; renderTicket(); return; }
+    const price = Number(tk.price) || 0, trigger = Number(tk.trigger) || 0;
+    if ((tk.otype === 'LIMIT' || tk.otype === 'SL') && !(price > 0)) { tk.err = 'Enter a price greater than 0.'; renderTicket(); return; }
+    if ((tk.otype === 'SL' || tk.otype === 'SL-M') && !(trigger > 0)) { tk.err = 'Enter a trigger price greater than 0.'; renderTicket(); return; }
+    const now = Date.now();
+    if (!tk.confirmAt || now - tk.confirmAt > 8000) {
+      tk.confirmAt = now;
+      renderTicket();
+      setTimeout(() => { if (T.tk.confirmAt === now) { T.tk.confirmAt = 0; renderTicket(); } }, 8200);
+      return;
+    }
+    tk.confirmAt = 0;
+    tk.busy = true; tk.result = null; renderTicket();
+    try {
+      const body = { symbol: tk.sel.symbol, exchange: tk.sel.exchange, side: tk.side, qty, orderType: tk.otype, product: tk.product };
+      if (tk.otype === 'LIMIT' || tk.otype === 'SL') body.price = price;
+      if (tk.otype === 'SL' || tk.otype === 'SL-M') body.triggerPrice = trigger;
+      const r = await post('/api/broker/order', body);
+      tk.result = r;
+      flash((r.brokerLabel || 'Broker') + ' ' + tk.side + ' ' + tk.sel.symbol + ' sent — order ' + ((r.order && r.order.orderId) || ''), true);
+    } catch (e) { tk.err = e.message || 'Order failed'; }
+    tk.busy = false;
+    renderTicket();
+    refresh(true);
+  }
+
+  async function ticketCancel() {
+    const tk = T.tk;
+    const r = tk.result;
+    if (!r || !r.order || !r.order.orderId) return;
+    tk.busy = true; tk.err = ''; renderTicket();
+    try {
+      await post('/api/broker/cancel', { orderId: r.order.orderId });
+      tk.result = Object.assign({}, r, { fill: { status: 'CANCEL SENT', message: 'Cancel request sent for order ' + r.order.orderId } });
+      flash('Cancel sent for order ' + r.order.orderId, true);
+    } catch (e) { tk.err = 'Cancel: ' + e.message; }
+    tk.busy = false;
+    renderTicket();
+  }
+
+  /* ====================================================================
+     CRYPTO EXCHANGE · REAL SPOT — the owner's own exchange account.
+     ==================================================================== */
+  function cxLivePrice() {
+    const inp = $('cxCoin');
+    const coin = String((inp && inp.value) || 'BTC').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const coins = (T.crypto && Array.isArray(T.crypto.coins)) ? T.crypto.coins : [];
+    const c = coins.find(x => x.short === coin);
+    return c ? { coin, price: c.price } : { coin, price: null };
+  }
+  function updateCxLivePx() {
+    const el = $('cxLivePx');
+    if (!el) return;
+    const lp = cxLivePrice();
+    el.innerHTML = lp.price != null ? `Live ${E(lp.coin)} ≈ <b>${cryptoPx(lp.price)}</b>` : '';
+  }
+
+  function renderCryptoEx() {
+    const pill = $('trCxPill'), body = $('trCxBody');
+    if (!pill || !body) return;
+    const st = T.cx || {};
+    const conn = !!st.connected;
+    pill.className = 'tr-pill ' + (conn ? (st.autoReal ? 'on' : 'warn') : 'off');
+    pill.textContent = conn ? (st.autoReal ? 'REAL AUTO ON' : 'CONNECTED') : (st.configured ? 'NOT VERIFIED' : 'NOT CONNECTED');
+    const exs = Array.isArray(st.exchanges) ? st.exchanges : [];
+    const cur = exs.find(x => x.id === st.exchange) || {
+      id: st.exchange || 'coindcx', label: st.label || 'CoinDCX', quote: st.quote || 'INR', quoteLabel: st.quoteLabel || '₹',
+      apiPage: st.apiPage || '', steps: st.steps || '', fields: st.fields || ['apiKey', 'apiSecret']
+    };
+    const bal = st.balances || null;
+    const assets = (bal && Array.isArray(bal.assets)) ? bal.assets : [];
+    const last = T.cxLast || (Array.isArray(st.recent) && st.recent[0]) || null;
+    const sig = JSON.stringify([
+      st.exchange, conn, st.autoReal, st.tradeQuote, st.maxQuote, st.maskedKey, st.quote, st.quoteLabel, st.label,
+      bal && bal.at, bal && bal.quoteFree, bal && bal.quoteLocked, assets.length, assets[0] && assets[0].coin,
+      last && last.orderId, last && last.status, T.cxEdit, T.cxMsg, T.cxMsgBad, T.cxBusy, T.cxSide, T.cxType,
+      T.cxConfirm && (Date.now() - T.cxConfirm < 8000), st.lastError, T.crypto && T.crypto.at
+    ]);
+    if (body.dataset.sig === sig) { updateCxLivePx(); return; }
+    const snap = captureInputs(body);
+    body.dataset.sig = sig;
+    const msg = T.cxMsg ? `<div class="tr-note" style="margin-top:6px;color:${T.cxMsgBad ? 'var(--red)' : 'var(--grn)'}">${E(T.cxMsg)}</div>` : '';
+    const qfmt = v => st.quote === 'INR' ? money(v) : num(v, 2) + ' USDT';
+    let html = '';
+    if (!conn || T.cxEdit) {
+      html += `
+        <div class="tr-note">${E(cur.steps || '')}</div>
+        <div class="tr-note" style="margin-top:5px">Crypto exchanges do not offer a browser login for trading APIs. Open your exchange's own API page, log in there, create a key with <b>Spot Trade ON</b> and <b>Withdrawals OFF</b>, then paste it here. Your key stays on the server and is never shown again.</div>
+        <div class="tk-row" style="margin-top:7px">${exs.map(x => `<button type="button" class="tr-mini${x.id === cur.id ? ' on' : ''}" data-cx-ex="${E(x.id)}">${E(x.label)}${x.connected ? ' ✓' : ''}</button>`).join('')}</div>
+        <div class="tr-actions" style="margin-top:7px">
+          <a class="tr-btn ghost" href="${E(cur.apiPage || '#')}" target="_blank" rel="noopener" style="text-decoration:none;text-align:center">OPEN ${E(String(cur.label || '').toUpperCase())} API PAGE ↗</a>
+        </div>
+        <div class="tr-auto-grid" style="margin-top:7px">
+          <label>API key<input id="cxKey" autocomplete="off" placeholder="${E(cur.label)} API key"></label>
+          <label>API secret<input id="cxSecret" type="password" autocomplete="off" placeholder="API secret"></label>
+        </div>
+        ${(cur.fields || []).includes('passphrase') ? `<div class="tr-auto-grid" style="margin-top:6px"><label>Passphrase (OKX)<input id="cxPass" type="password" autocomplete="off" placeholder="API passphrase"></label><label>&nbsp;</label></div>` : ''}
+        <div class="tr-actions" style="margin-top:7px">
+          <button class="tr-btn" id="cxConnect" type="button" ${T.cxBusy ? 'disabled' : ''}>${T.cxBusy ? 'TESTING…' : 'CONNECT & TEST'}</button>
+          ${conn ? '<button class="tr-btn ghost" id="cxCancelEdit" type="button">BACK</button>' : ''}
+        </div>
+        ${st.lastError ? `<div class="tr-note" style="margin-top:6px;color:var(--red)">Last error: ${E(st.lastError)}</div>` : ''}
+        ${msg}`;
+    } else {
+      html += `
+        <div class="tr-note">Connected to <b>${E(st.label)}</b> · key <b>${E(st.maskedKey || '••••')}</b> · quote currency <b>${E(st.quote)}</b>. Money stays on ${E(st.label)} — this app never holds funds and has no deposit / withdrawal / KYC.</div>
+        ${bal ? `<div class="tr-funds" style="margin-top:7px">
+            <div><span>${E(st.label)} ${E(st.quote)} available</span><b>${qfmt(bal.quoteFree)}</b></div>
+            <div><span>Locked</span><b>${qfmt(bal.quoteLocked)}</b></div>
+          </div>
+          ${assets.length ? `<div class="tr-log" style="margin-top:6px">${assets.slice(0, 6).map(a => `<div class="tr-log-row"><time>${E(a.coin)}</time><span>free ${num(a.free, 6)}${a.locked ? ' · locked ' + num(a.locked, 6) : ''}</span></div>`).join('')}</div>` : ''}`
+          : '<div class="tr-note" style="margin-top:6px">Balance not loaded yet.</div>'}
+        <div class="tr-auto-grid" style="margin-top:8px">
+          <label>Amount per AI trade (${E(st.quoteLabel)})<input id="cxTradeAmt" type="number" min="1" step="1" value="${E(st.tradeQuote)}"></label>
+          <label>&nbsp;<button class="tr-btn ghost" id="cxAmtSave" type="button">SAVE AMOUNT</button></label>
+        </div>
+        <div class="tr-actions" style="margin-top:6px">
+          <button class="tr-btn ${st.autoReal ? 'stop' : ''}" id="cxAutoBtn" type="button">${st.autoReal ? 'AUTO REAL TRADES ON ✓ — TAP TO TURN OFF' : 'AUTO REAL TRADES OFF — TAP TO TURN ON'}</button>
+        </div>
+        <div class="tr-note" style="margin-top:5px">When ON, each AI BUY signal on the top 60 coins places a real spot market buy of ${E(st.quoteLabel)}${E(st.tradeQuote)} on ${E(st.label)}, and sells automatically on target / stop / trail. SELL signals without a holding stay analysis-only (spot cannot short).</div>
+        <div class="tr-h" style="margin-top:10px">MANUAL SPOT ORDER <span class="sp"></span><em>real order on ${E(st.label)}</em></div>
+        <div class="tr-auto-grid" style="margin-top:6px">
+          <label>Coin (e.g. BTC, ETH, SOL)<input id="cxCoin" autocomplete="off" placeholder="BTC" value="BTC"></label>
+          <label>Order type<select id="cxType"><option value="MARKET"${T.cxType === 'MARKET' ? ' selected' : ''}>MARKET</option><option value="LIMIT"${T.cxType === 'LIMIT' ? ' selected' : ''}>LIMIT</option></select></label>
+        </div>
+        <div class="tk-row" style="margin-top:6px">
+          <button type="button" class="tr-mini${T.cxSide === 'BUY' ? ' on' : ''}" data-cx-side="BUY">BUY</button>
+          <button type="button" class="tr-mini${T.cxSide === 'SELL' ? ' on' : ''}" data-cx-side="SELL">SELL</button>
+          <span class="sp"></span><span class="tr-note" id="cxLivePx"></span>
+        </div>
+        <div class="tr-auto-grid" style="margin-top:6px">
+          ${T.cxSide === 'BUY'
+            ? `<label>Amount to spend (${E(st.quoteLabel)})<input id="cxBuyAmt" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 500"></label>`
+            : `<label>Coin quantity to sell<input id="cxSellQty" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 0.001"></label>`}
+          ${T.cxType === 'LIMIT' ? `<label>Limit price (${E(st.quoteLabel)})<input id="cxLimit" type="number" min="0" step="any" inputmode="decimal" placeholder="limit price"></label>` : ''}
+        </div>
+        <div class="tr-actions" style="margin-top:7px">
+          <button class="tr-btn${T.cxSide === 'SELL' ? ' stop' : ''}" id="cxSend" type="button" ${T.cxBusy ? 'disabled' : ''}>${T.cxBusy ? 'SENDING…' : (T.cxConfirm && Date.now() - T.cxConfirm < 8000 ? 'CONFIRM · SEND REAL ' + T.cxSide + ' ORDER' : 'REVIEW ' + T.cxSide + ' ORDER')}</button>
+          ${last && last.orderId && (last.status === 'OPEN' || last.status === 'PARTIAL') ? `<button class="tr-btn ghost" id="cxCancelOrder" type="button">CANCEL ORDER ${E(last.orderId)}</button>` : ''}
+        </div>
+        ${last ? `<div class="tr-note" style="margin-top:6px">Last order: <b>${E(last.side)} ${E(last.coin)}</b> · ${E(last.status)} · ${E(last.filledQty || 0)} ${E(last.coin)}${last.avgPrice ? ' @ ' + num(last.avgPrice, 6) + ' ' + E(last.quote || st.quote) : ''}${last.price ? ' · limit ' + num(last.price, 6) : ''} · order ${E(last.orderId)}${last.note ? ' · ' + E(last.note) : ''}</div>` : ''}
+        <div class="tr-actions" style="margin-top:8px">
+          <button class="tr-btn ghost" id="cxEdit" type="button">CHANGE EXCHANGE / KEYS</button>
+          <button class="tr-btn stop" id="cxDisconnect" type="button">DISCONNECT</button>
+        </div>
+        ${msg}`;
+    }
+    const recent = Array.isArray(st.recent) ? st.recent.slice(0, 4) : [];
+    const log = Array.isArray(st.log) ? st.log.slice(0, 5) : [];
+    html += `${recent.length ? `<div class="tr-log" style="margin-top:7px">${recent.map(r => `<div class="tr-log-row"><time>${tm(r.at)}</time><span>${E(r.side)} ${E(r.coin)} · ${E(r.status)} · ${E(r.filledQty || 0)} ${E(r.coin)}${r.avgPrice ? ' @ ' + num(r.avgPrice, 6) : ''} · ${E(r.label || '')}</span></div>`).join('')}</div>` : ''}
+      ${log.length ? `<div class="tr-log" style="margin-top:6px">${log.map(l => `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('')}</div>` : ''}
+      <div class="tr-note" style="margin-top:8px"><b>Honest limit:</b> ${E(st.note || 'Your own exchange account, SPOT only. No futures, options or leverage. Money stays on the exchange — this app never holds funds. Crypto gains: 30% tax + 1% TDS.')}</div>`;
+    body.innerHTML = html;
+    restoreInputs(body, snap);
+    updateCxLivePx();
+  }
+
+  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderTicket(); renderCryptoEx(); renderCrypto(); renderLog(); }
+
+  async function refresh(force) {
+    if (!force && document.body.dataset.view !== 'trade') return;
+    try { T.auth = await apiGet('/api/auth/status'); }
+    catch (e) { T.auth = T.auth || { authenticated: false }; }
+    const unlocked = !!(T.auth && T.auth.authenticated && T.reauthed);
+    if (unlocked) {
+      // Heavy calls are throttled: the 1-second tick must not flood the API.
+      const now = Date.now();
+      const heavy = force || !T.heavyAt || now - T.heavyAt > 2000;
+      if (heavy) {
+        T.heavyAt = now;
+        await Promise.allSettled([
+          apiGet('/api/execution/status').then(d => { T.status = d; }),
+          apiGet('/api/autopilot').then(d => { T.auto = d; }),
+          apiGet('/api/ledger').then(d => { T.ledger = d; }),
+          apiGet('/api/trade/log').then(d => { T.log = (d.items || []).slice().reverse(); })
+        ]);
+      }
+      if (force || !T.upxAt || now - T.upxAt > 5000) {
+        T.upxAt = now;
+        apiGet('/api/kite/status').then(d => { T.upx = d; }).catch(() => {});
+        apiGet('/api/upstox/status').then(d => { T.upx2 = d; }).catch(() => {});
+      }
+      const k = T.upx && T.upx.upstox;
+      const k2 = T.upx2 && T.upx2.upstox;
+      if ((k && k.authenticated) || (k2 && k2.authenticated)) {
+        if (!T.upxFundsAt || now - T.upxFundsAt > 15000) {
+          T.upxFundsAt = now;
+          const jobs = [];
+          if (k && k.authenticated) {
+            jobs.push(
+              apiGet('/api/kite/funds').then(d => { T.upxFunds = d.funds; }),
+              apiGet('/api/kite/positions').then(d => { T.upxPos = d.positions; }),
+              apiGet('/api/kite/holdings').then(d => { T.upxHold = d.holdings; })
+            );
+          }
+          if (k2 && k2.authenticated) {
+            jobs.push(
+              apiGet('/api/upstox/funds').then(d => { T.upx2Funds = d.funds; }),
+              apiGet('/api/upstox/positions').then(d => { T.upx2Pos = d.positions; }),
+              apiGet('/api/upstox/holdings').then(d => { T.upx2Hold = d.holdings; })
+            );
+          }
+          await Promise.allSettled(jobs);
+        }
+      }
+      if (!(k && k.authenticated)) { T.upxFunds = null; T.upxPos = null; T.upxHold = null; }
+      if (!(k2 && k2.authenticated)) { T.upx2Funds = null; T.upx2Pos = null; T.upx2Hold = null; }
+      if (force || !T.cryptoAt || now - T.cryptoAt > 20000) {
+        T.cryptoAt = now;
+        apiGet('/api/crypto/board').then(d => { T.crypto = d; }).catch(() => {});
+        apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});
+        apiGet('/api/crypto/exchange/status').then(d => { T.cx = d; }).catch(() => {});
+      }
+      if (T.tk.sel) ticketLtp(false);
+    } else {
+      // Gate locked: do not poll the trading APIs at all.
+      T.status = { mode: 'signal', marketOpen: false, note: '' };
+      T.auto = { on: false, halted: false, signalsToday: 0, maxTrades: 2, log: [], openSignal: null, opt: false };
+      T.ledger = { capital: 0, entries: [] };
+      T.log = [];
+      T.upx = null; T.upxFunds = null; T.upxPos = null; T.upxHold = null;
+      T.upx2 = null; T.upx2Funds = null; T.upx2Pos = null; T.upx2Hold = null;
+      T.crypto = null; T.cryptoAuto = null;
+      T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
+      T.tk.sel = null; T.tk.results = []; T.tk.resultsKey = ''; T.tk.result = null; T.tk.err = ''; T.tk.ltp = null; T.tk.ltpFor = '';
+    }
+    render();
+  }
+
+  async function autoAction(action) {
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+    if (T.busy) return;
+    T.busy = true; render();
+    try {
+      // One click only: the switch reads the recorded capital on its own and
+      // starts the engine. Nothing else has to be typed or clicked.
+      const cap = (T.ledger && T.ledger.capital) || (T.auto && T.auto.capital) || 0;
+      const upxLive = !!(T.upx && T.upx.upstox && T.upx.upstox.authenticated) ||
+        !!(T.upx2 && T.upx2.upstox && T.upx2.upstox.authenticated);
+      if (action === 'on' && !(cap > 0) && !upxLive) {
+        T.busy = false;
+        flash('Connect Zerodha Kite or Upstox (or set a capital in autopilot settings), then press AI TRADE ON.', false);
+        return;
+      }
+      const body = {
+        action: action === 'kill' ? 'panic' : action,
+        profile: 'balanced', maxTrades: 4, dailyLossPct: 2, dailyTargetPct: 7
+      };
+      if (action === 'on' && cap > 0) body.capital = Math.max(500, cap);
+      T.auto = await post('/api/autopilot', body);
+      if (action === 'on' && !upxLive) {
+        flash('AI TRADE ON — SIGNAL ONLY: no broker connected, so no real order will be sent. Connect Kite or Upstox to trade live.', false);
+      } else {
+        flash(action === 'on' ? 'AI TRADE ON — scanning started.' : action === 'off' ? 'Auto-pilot OFF.' : 'STOP ALL sent.', true);
+      }
+    } catch (e) { flash('Auto-pilot: ' + e.message, false); }
+    T.busy = false;
+    await refresh(true);
+  }
+
+  function bind() {
+    const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
+    on('trBody', 'click', async e => {
+      const cp = e.target.closest('[data-copy-redir]');
+      if (cp) {
+        const url = location.origin + cp.dataset.copyRedir;
+        const done = () => { cp.textContent = 'COPIED ✓'; setTimeout(() => { cp.textContent = 'COPY'; }, 2500); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done).catch(() => { window.prompt('Copy this redirect URL', url); });
+        else window.prompt('Copy this redirect URL', url);
+        return;
+      }
+      const ex = e.target.closest('[data-exit]');
+      if (ex) {
+        if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+        if (T.busy) return;
+        T.busy = true;
+        try {
+          const r = await post('/api/autopilot/exit', { symbol: ex.dataset.exit });
+          T.auto = r;
+          flash('Exit sent for ' + ex.dataset.exit + (r.failed ? ' — some exit failed, check the log.' : ' — profit booked.'), !r.failed);
+        } catch (err) { flash('Exit: ' + err.message, false); }
+        T.busy = false;
+        await refresh(true);
+        return;
+      }
+      const b = e.target.closest('[data-act="logout"]');
+      if (!b) return;
+      post('/api/auth/logout', {}).then(() => refresh(true)).catch(() => {});
+    });
+    on('trSwitch', 'click', () => { if (!T.auto || !T.auto.on) autoAction('on'); });
+    on('trBasket', 'click', async () => {
+      if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+      if (T.busy) return;
+      try {
+        const cur = T.auto && T.auto.basket ? (T.auto.maxOpen || 3) : 0;
+        const next = cur === 0 ? 3 : cur < 5 ? cur + 1 : 0;
+        T.auto = await post('/api/autopilot', { action: 'basket', basket: next > 0, maxOpen: next || 3 });
+        flash(T.auto.basket ? 'Basket mode ON: up to ' + T.auto.maxOpen + ' stocks, capital split equally.' : 'Basket mode OFF: one position at a time.', true);
+      } catch (err) { flash('Basket: ' + err.message, false); }
+      renderMain();
+    });
+    on('trBrokersCard', 'click', e => {
+      const b = e.target.closest('[data-broker-go]');
+      if (!b) return;
+      const el = $(b.dataset.brokerGo);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    on('trCryptoCard', 'click', async e => {
+      const cs = e.target.closest('[data-csort]');
+      if (cs) { T.cryptoSort = cs.dataset.csort; renderCrypto(); return; }
+      const coin = e.target.closest('[data-coin]');
+      if (coin) { T.cryptoSel = coin.dataset.coin; renderCrypto(); return; }
+      const b = e.target.closest('#trCryptoAuto');
+      if (!b) return;
+      if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+      if (T.busy) return;
+      T.busy = true;
+      try {
+        const on = !(T.cryptoAuto && T.cryptoAuto.on);
+        T.cryptoAuto = await post('/api/crypto/auto', { on });
+        const real = T.cryptoAuto && T.cryptoAuto.real;
+        T.cryptoMsg = on
+          ? (real && real.enabled
+            ? 'Crypto auto ON — AI signals will place REAL SPOT orders on ' + real.label + ' (up to ' + real.quoteLabel + real.tradeQuote + ' per signal).'
+            : 'Crypto auto signals ON — scanning top coins every 20s (analysis only). Connect your exchange and switch AUTO REAL TRADES ON to trade real.')
+          : 'Crypto auto signals OFF.';
+      } catch (err) { T.cryptoMsg = 'Crypto auto: ' + err.message; }
+      T.busy = false;
+      renderCrypto();
+    });
+    on('trCryptoCard', 'input', e => {
+      if (e.target && e.target.id === 'trCryptoSearch') {
+        T.cryptoQ = e.target.value;
+        renderCrypto();
+        const inp = $('trCryptoSearch');
+        if (inp) { inp.focus(); try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (err) { /* ignore */ } }
+      }
+    });
+    on('trMode', 'click', async e => {
+      const b = e.target.closest('[data-opt]');
+      if (!b) return;
+      if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+      try {
+        T.auto = await post('/api/autopilot', { action: 'opt', opt: b.dataset.opt === '1' });
+        flash(b.dataset.opt === '1' ? 'CE/PE mode ON: up move buys CE, down move buys PE.' : 'Stock mode ON.', true);
+      } catch (err) { flash('Mode: ' + err.message, false); }
+      renderMain();
+    });
+    on('trStop', 'click', () => autoAction('off'));
+    on('trKill', 'click', () => autoAction('kill'));
+    on('trCapSave', 'click', async () => {
+      if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+      const inp = $('trCap');
+      const amt = Number(inp && inp.value);
+      if (!(amt >= 500)) { flash('Capital must be at least ₹500.', false); return; }
+      try {
+        const r = await post('/api/ledger', { action: 'set', amount: amt });
+        T.ledger = { capital: r.capital, entries: (T.ledger && T.ledger.entries) || [] };
+        flash('Capital set to ₹' + Number(r.capital).toLocaleString('en-IN') + ' (signal mode — no real order).', true);
+        await refresh(true);
+      } catch (err) { flash('Capital: ' + err.message, false); }
+    });
+    on('trUpxCard', 'click', async e => {
+      const b = e.target.closest('#trUpxSave,#trUpxConnect,#trUpxReset,#trUpxLogout,#trUpxRefresh,#trUpxTokenSave,#trUpxUse');
+      if (!b) return;
+      T.upxMsg = '';
+      try {
+        if (b.id === 'trUpxUse') {
+          await post('/api/broker/active', { broker: 'kite' });
+          T.status = await apiGet('/api/execution/status');
+          T.upxMsg = 'AI trading will now send real orders to Kite.';
+        } else if (b.id === 'trUpxSave') {
+          const body = {
+            apiKey: (($('trUpxKey') || {}).value || '').trim(),
+            apiSecret: (($('trUpxSecret') || {}).value || '').trim(),
+            redirectUrl: (($('trUpxRedir') || {}).value || '').trim()
+          };
+          if (!body.apiKey || !body.apiSecret) { T.upxMsg = 'API key and secret both needed.'; renderUpx(); return; }
+          await post('/api/kite/config', body);
+          T.upx = await apiGet('/api/kite/status');
+          T.upxMsg = 'Keys saved. Now press LOGIN WITH KITE.';
+        } else if (b.id === 'trUpxReset') {
+          await post('/api/kite/config', { apiKey: '', apiSecret: '', redirectUrl: '' });
+          T.upx = await apiGet('/api/kite/status');
+        } else if (b.id === 'trUpxConnect') {
+          const r = await apiGet('/api/kite/login');
+          if (r && r.url) {
+            try { sessionStorage.setItem('sr_oauth', JSON.stringify({ broker: 'kite', at: Date.now() })); } catch (e) { /* ignore */ }
+            window.location.href = r.url; return;
+          }
+          T.upxMsg = 'Could not build the Kite login link.';
+        } else if (b.id === 'trUpxTokenSave') {
+          const token = (($('trUpxToken') || {}).value || '').trim();
+          if (!token) { T.upxMsg = 'Paste the access token first.'; renderUpx(); return; }
+          const r = await post('/api/kite/token', { accessToken: token });
+          T.upx = { upstox: r.upstox };
+          T.upxMsg = 'Token accepted. Funds and positions are read from your Kite account.';
+        } else if (b.id === 'trUpxLogout') {
+          await post('/api/kite/logout', {});
+          T.upx = await apiGet('/api/kite/status');
+          T.upxFunds = null; T.upxPos = null; T.upxHold = null;
+        } else if (b.id === 'trUpxRefresh') {
+          T.upxAt = 0; T.upxFundsAt = 0;
+        }
+      } catch (err) { T.upxMsg = 'Kite: ' + err.message; }
+      renderUpx();
+      if (b.id === 'trUpxRefresh') await refresh(true);
+    });
+    on('trUpx2Card', 'click', async e => {
+      const b = e.target.closest('#trUpx2Save,#trUpx2Connect,#trUpx2Reset,#trUpx2Logout,#trUpx2Refresh,#trUpx2TokenSave,#trUpx2Use');
+      if (!b) return;
+      T.upx2Msg = '';
+      try {
+        if (b.id === 'trUpx2Use') {
+          await post('/api/broker/active', { broker: 'upstox' });
+          T.status = await apiGet('/api/execution/status');
+          T.upx2Msg = 'AI trading will now send real orders to Upstox.';
+        } else if (b.id === 'trUpx2Save') {
+          const body = {
+            apiKey: (($('trUpx2Key') || {}).value || '').trim(),
+            apiSecret: (($('trUpx2Secret') || {}).value || '').trim(),
+            redirectUrl: (($('trUpx2Redir') || {}).value || '').trim()
+          };
+          if (!body.apiKey || !body.apiSecret) { T.upx2Msg = 'API key and secret both needed.'; renderUpx2(); return; }
+          await post('/api/upstox/config', body);
+          T.upx2 = await apiGet('/api/upstox/status');
+          T.upx2Msg = 'Keys saved. Now press LOGIN WITH UPSTOX.';
+        } else if (b.id === 'trUpx2Reset') {
+          await post('/api/upstox/config', { apiKey: '', apiSecret: '', redirectUrl: '' });
+          T.upx2 = await apiGet('/api/upstox/status');
+        } else if (b.id === 'trUpx2Connect') {
+          const r = await apiGet('/api/upstox/login');
+          if (r && r.url) {
+            try { sessionStorage.setItem('sr_oauth', JSON.stringify({ broker: 'upstox', at: Date.now() })); } catch (e) { /* ignore */ }
+            window.location.href = r.url; return;
+          }
+          T.upx2Msg = 'Could not build the Upstox login link.';
+        } else if (b.id === 'trUpx2TokenSave') {
+          const token = (($('trUpx2Token') || {}).value || '').trim();
+          if (!token) { T.upx2Msg = 'Paste the access token first.'; renderUpx2(); return; }
+          const r = await post('/api/upstox/token', { accessToken: token });
+          T.upx2 = { upstox: r.upstox };
+          T.upx2Msg = 'Token accepted. Funds and positions are read from your Upstox account.';
+        } else if (b.id === 'trUpx2Logout') {
+          await post('/api/upstox/logout', {});
+          T.upx2 = await apiGet('/api/upstox/status');
+          T.upx2Funds = null; T.upx2Pos = null; T.upx2Hold = null;
+        } else if (b.id === 'trUpx2Refresh') {
+          T.upxAt = 0; T.upxFundsAt = 0;
+        }
+      } catch (err) { T.upx2Msg = 'Upstox: ' + err.message; }
+      renderUpx2();
+      if (b.id === 'trUpx2Refresh') await refresh(true);
+    });
+
+    /* ---------- stock order ticket ---------- */
+    on('trTicketCard', 'click', e => {
+      const tk = T.tk;
+      const seg = e.target.closest('[data-tk-seg]');
+      if (seg) {
+        if (tk.seg === seg.dataset.tkSeg) return;
+        tk.seg = seg.dataset.tkSeg; tk.product = 'MIS'; tk.sel = null; tk.results = []; tk.resultsKey = ''; tk.q = '';
+        tk.qty = '1'; tk.price = ''; tk.trigger = ''; tk.otype = 'MARKET'; tk.ltp = null; tk.ltpFor = ''; tk.ltpErr = '';
+        tk.result = null; tk.err = ''; tk.confirmAt = 0;
+        const si = $('tkSearch'); if (si) si.value = '';
+        const qi = $('tkQty'); if (qi) qi.value = '1';
+        const pi = $('tkPrice'); if (pi) pi.value = '';
+        const ti = $('tkTrigger'); if (ti) ti.value = '';
+        renderTicket();
+        return;
+      }
+      const prod = e.target.closest('[data-tk-prod]');
+      if (prod) { tk.product = prod.dataset.tkProd; tk.confirmAt = 0; renderTicket(); return; }
+      const side = e.target.closest('[data-tk-side]');
+      if (side) { tk.side = side.dataset.tkSide; tk.confirmAt = 0; renderTicket(); return; }
+      const pick = e.target.closest('[data-tk-i]');
+      if (pick) {
+        const r = tk.results[Number(pick.dataset.tkI)];
+        if (!r) return;
+        tk.sel = r; tk.results = []; tk.resultsKey = ''; tk.q = '';
+        const si = $('tkSearch'); if (si) si.value = '';
+        tk.qty = '1'; tk.price = ''; tk.trigger = ''; tk.otype = 'MARKET'; tk.ltp = null; tk.ltpFor = ''; tk.ltpErr = '';
+        tk.result = null; tk.err = ''; tk.confirmAt = 0;
+        const qi = $('tkQty'); if (qi) qi.value = '1';
+        const pi = $('tkPrice'); if (pi) pi.value = '';
+        const ti = $('tkTrigger'); if (ti) ti.value = '';
+        renderTicket();
+        ticketLtp(true);
+        return;
+      }
+      if (e.target.closest('#tkClearSel')) {
+        tk.sel = null; tk.ltp = null; tk.ltpFor = ''; tk.ltpErr = ''; tk.result = null; tk.err = ''; tk.confirmAt = 0;
+        renderTicket();
+        return;
+      }
+      if (e.target.closest('#tkSend')) { ticketSend(); return; }
+      if (e.target.closest('#tkCancel')) { ticketCancel(); return; }
+    });
+    on('trTicketCard', 'input', e => {
+      const tk = T.tk, id = e.target && e.target.id;
+      if (id === 'tkQty') { tk.qty = e.target.value; tk.confirmAt = 0; renderTicket(); }
+      else if (id === 'tkPrice') { tk.price = e.target.value; tk.confirmAt = 0; renderTicket(); }
+      else if (id === 'tkTrigger') { tk.trigger = e.target.value; tk.confirmAt = 0; renderTicket(); }
+      else if (id === 'tkSearch') {
+        tk.q = e.target.value;
+        clearTimeout(tk.searchTimer);
+        tk.searchTimer = setTimeout(() => { ticketSearch(); }, 220);
+      }
+    });
+    on('trTicketCard', 'change', e => {
+      const tk = T.tk, id = e.target && e.target.id;
+      if (id === 'tkOtype') { tk.otype = e.target.value; tk.confirmAt = 0; renderTicket(); }
+    });
+
+    /* ---------- crypto exchange (real spot) ---------- */
+    on('trCryptoExCard', 'click', async e => {
+      if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+      const exBtn = e.target.closest('[data-cx-ex]');
+      const sideBtn = e.target.closest('[data-cx-side]');
+      const btn = e.target.closest('#cxConnect,#cxCancelEdit,#cxAmtSave,#cxAutoBtn,#cxEdit,#cxDisconnect,#cxSend,#cxCancelOrder');
+      if (!exBtn && !sideBtn && !btn) return;
+      if (T.cxBusy) return;
+      T.cxMsg = ''; T.cxMsgBad = false;
+      try {
+        if (exBtn) {
+          T.cxBusy = true; renderCryptoEx();
+          try {
+            T.cx = await post('/api/crypto/exchange/config', { exchange: exBtn.dataset.cxEx });
+            T.cxEdit = true; T.cxLast = null;
+          } catch (err) {
+            T.cx = await apiGet('/api/crypto/exchange/status').catch(() => T.cx);
+            T.cxMsg = err.message; T.cxMsgBad = true;
+          }
+          T.cxBusy = false; renderCryptoEx(); return;
+        }
+        if (sideBtn) { T.cxSide = sideBtn.dataset.cxSide; T.cxConfirm = 0; renderCryptoEx(); return; }
+        if (btn.id === 'cxCancelEdit') { T.cxEdit = false; renderCryptoEx(); return; }
+        if (btn.id === 'cxEdit') { T.cxEdit = true; renderCryptoEx(); return; }
+        if (btn.id === 'cxConnect') {
+          const apiKey = (($('cxKey') || {}).value || '').trim();
+          const apiSecret = (($('cxSecret') || {}).value || '').trim();
+          const passphrase = (($('cxPass') || {}).value || '').trim();
+          if (!apiKey || !apiSecret) { T.cxMsg = 'API key and secret both needed.'; T.cxMsgBad = true; renderCryptoEx(); return; }
+          T.cxBusy = true; renderCryptoEx();
+          try {
+            const r = await post('/api/crypto/exchange/config', { exchange: (T.cx && T.cx.exchange) || 'coindcx', apiKey, apiSecret, passphrase });
+            T.cx = r; T.cxEdit = false; T.cxAt = 0;
+            T.cxMsg = 'Connected to ' + (r.label || 'exchange') + ' ✓ — API key verified.';
+            T.cxMsgBad = false;
+            apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});
+          } catch (err) {
+            T.cx = await apiGet('/api/crypto/exchange/status').catch(() => T.cx);
+            T.cxMsg = err.message || 'Connection failed'; T.cxMsgBad = true;
+          }
+          T.cxBusy = false; renderCryptoEx(); return;
+        }
+        if (btn.id === 'cxAmtSave') {
+          const v = Number(($('cxTradeAmt') || {}).value);
+          if (!(v > 0)) { T.cxMsg = 'Amount per trade must be greater than 0.'; T.cxMsgBad = true; renderCryptoEx(); return; }
+          T.cx = await post('/api/crypto/exchange/auto', { tradeQuote: v });
+          T.cxMsg = 'Amount per AI trade saved: ' + (T.cx.quoteLabel || '') + T.cx.tradeQuote + '.'; T.cxMsgBad = false;
+          renderCryptoEx(); return;
+        }
+        if (btn.id === 'cxAutoBtn') {
+          const want = !(T.cx && T.cx.autoReal);
+          T.cx = await post('/api/crypto/exchange/auto', { real: want });
+          T.cxMsg = T.cx.autoReal
+            ? 'AUTO REAL TRADES ON — AI BUY signals will place real spot orders on ' + T.cx.label + '.'
+            : 'AUTO REAL TRADES OFF — crypto auto is signal-only again.';
+          T.cxMsgBad = false;
+          apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});
+          renderCryptoEx(); return;
+        }
+        if (btn.id === 'cxDisconnect') {
+          T.cx = await post('/api/crypto/exchange/disconnect', {});
+          T.cxLast = null; T.cxEdit = false;
+          T.cxMsg = 'Disconnected — API keys removed from this app.'; T.cxMsgBad = false;
+          apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});
+          renderCryptoEx(); return;
+        }
+        if (btn.id === 'cxSend') {
+          const coin = (($('cxCoin') || {}).value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          const type = (($('cxType') || {}).value || 'MARKET').toUpperCase();
+          const side = T.cxSide;
+          if (!coin) { T.cxMsg = 'Enter a coin symbol (e.g. BTC).'; T.cxMsgBad = true; renderCryptoEx(); return; }
+          const body = { side, coin, orderType: type };
+          if (side === 'BUY') {
+            const amt = Number(($('cxBuyAmt') || {}).value);
+            if (!(amt > 0)) { T.cxMsg = 'Enter the amount to spend.'; T.cxMsgBad = true; renderCryptoEx(); return; }
+            body.quoteAmount = amt;
+          } else {
+            const q = Number(($('cxSellQty') || {}).value);
+            if (!(q > 0)) { T.cxMsg = 'Enter the coin quantity to sell.'; T.cxMsgBad = true; renderCryptoEx(); return; }
+            body.qty = q;
+          }
+          if (type === 'LIMIT') {
+            const px = Number(($('cxLimit') || {}).value);
+            if (!(px > 0)) { T.cxMsg = 'Enter a limit price greater than 0.'; T.cxMsgBad = true; renderCryptoEx(); return; }
+            body.price = px;
+          }
+          const now = Date.now();
+          if (!T.cxConfirm || now - T.cxConfirm > 8000) {
+            T.cxConfirm = now; renderCryptoEx();
+            setTimeout(() => { if (T.cxConfirm === now) { T.cxConfirm = 0; renderCryptoEx(); } }, 8200);
+            return;
+          }
+          T.cxConfirm = 0; T.cxBusy = true; renderCryptoEx();
+          try {
+            const r = await post('/api/crypto/exchange/order', body);
+            T.cxLast = r.order || null;
+            if (r.status) T.cx = r.status;
+            T.cxMsg = 'Order ' + ((r.order && r.order.orderId) || '') + ' → ' + ((r.order && r.order.status) || 'SENT') + (r.order && r.order.filledQty ? ' · filled ' + r.order.filledQty + ' ' + r.order.coin : '') + (r.order && r.order.avgPrice ? ' @ ' + r.order.avgPrice : '');
+            T.cxMsgBad = !(r.order && !/REJECTED|CANCELED/i.test(r.order.status || ''));
+          } catch (err) {
+            T.cxMsg = 'Order not sent: ' + (err.message || 'failed'); T.cxMsgBad = true;
+            T.cx = await apiGet('/api/crypto/exchange/status').catch(() => T.cx);
+          }
+          T.cxBusy = false; renderCryptoEx(); return;
+        }
+        if (btn.id === 'cxCancelOrder') {
+          const last = T.cxLast || (T.cx && T.cx.recent && T.cx.recent[0]);
+          if (!last || !last.orderId) return;
+          T.cxBusy = true; renderCryptoEx();
+          try {
+            const r = await post('/api/crypto/exchange/cancel', { orderId: last.orderId, coin: last.coin });
+            if (T.cxLast && T.cxLast.orderId === last.orderId) T.cxLast = Object.assign({}, T.cxLast, { status: 'CANCELED' });
+            if (r.status) T.cx = r.status;
+            T.cxMsg = 'Cancel sent for order ' + last.orderId + '.'; T.cxMsgBad = false;
+          } catch (err) { T.cxMsg = 'Cancel: ' + err.message; T.cxMsgBad = true; }
+          T.cxBusy = false; renderCryptoEx(); return;
+        }
+      } catch (err) {
+        T.cxBusy = false;
+        T.cxMsg = err.message || 'Request failed'; T.cxMsgBad = true;
+        renderCryptoEx();
+      }
+    });
+    on('trCryptoExCard', 'input', e => {
+      if (e.target && e.target.id === 'cxCoin') updateCxLivePx();
+    });
+    on('trCryptoExCard', 'change', e => {
+      if (e.target && e.target.id === 'cxType') { T.cxType = e.target.value === 'LIMIT' ? 'LIMIT' : 'MARKET'; T.cxConfirm = 0; renderCryptoEx(); }
+    });
+  }
+
+  function mount() {
+    skeleton();
+    if (T.started) return;
+    T.started = true;
+    try {
+      const q = new URLSearchParams(location.search);
+      const k = q.get('kite'), u = q.get('upstox');
+      if (k || u) {
+        const broker = k ? 'kite' : 'upstox';
+        const res = k || u;
+        T.oauth = { broker, res, why: q.get('why') || '' };
+        try { sessionStorage.removeItem('sr_oauth'); } catch (e) { /* ignore */ }
+        if (res === 'ok') { T.upxAt = 0; T.upxFundsAt = 0; }
+        // Clean the query string so the message does not repeat on reload.
+        try { history.replaceState(null, '', location.pathname + '#trade'); } catch (e) { /* ignore */ }
+      } else {
+        let st = null;
+        try { st = JSON.parse(sessionStorage.getItem('sr_oauth') || 'null'); } catch (e) { st = null; }
+        if (st && st.broker) {
+          try { sessionStorage.removeItem('sr_oauth'); } catch (e) { /* ignore */ }
+          T.oauth = { broker: st.broker === 'upstox' ? 'upstox' : 'kite', res: 'lost', why: '' };
+        }
+      }
+    } catch (e) { /* old browser */ }
+    refresh(true);
+    T.timer = setInterval(() => { if (!document.hidden) refresh(); }, 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+  else mount();
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-view]');
+    if (!el) return;
+    if ((el.dataset.view || '') !== 'trade') {
+      T.reauthed = false; T.gateStep = 'login'; T.challenge = ''; T.gateChannels = null; T.gateNote = ''; T.oauth = null;
+    } else setTimeout(() => refresh(true), 150);
+  }, true);
+  window.addEventListener('hashchange', () => {
+    if ((location.hash || '').replace('#', '') !== 'trade') {
+      T.reauthed = false; T.gateStep = 'login'; T.challenge = ''; T.gateChannels = null; T.gateNote = ''; T.oauth = null;
+    }
+  });
+})();
