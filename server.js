@@ -4825,10 +4825,12 @@ app.post('/api/autopilot', async (req, res) => {
     return res.json(autoStatus());
   }
   if (action === 'opt') {
-    AUTO.opt = !!b.opt;
-    autoLog(AUTO.opt
-      ? 'CE/PE mode ON: up move buys CE, down move buys PE (buying options only, max loss is the premium).'
-      : 'CE/PE mode OFF: entries use the stock itself.');
+    AUTO.opt = b.opt === 'mix' ? 'mix' : !!b.opt;
+    autoLog(AUTO.opt === 'mix'
+      ? 'MIX mode ON: the AI trades both — stock entries and CE/PE option entries (alternating slots, buying options only, max loss is the premium).'
+      : AUTO.opt
+        ? 'CE/PE mode ON: up move buys CE, down move buys PE (buying options only, max loss is the premium).'
+        : 'CE/PE mode OFF: entries use the stock itself.');
     saveAuto();
     return res.json(autoStatus());
   }
@@ -4909,8 +4911,10 @@ async function autoOpenSignal(pick, slotCapital) {
     if (gate.detail) autoLog('AI votes — ' + gate.detail);
   } catch (e) { /* AI is optional — never block on an AI error */ }
   // CE/PE contract from the real NSE F&O list when options mode is on.
+  // MIX mode alternates: slot 0 stock, slot 1 option, slot 2 stock, slot 3 option.
+  const useOpt = AUTO.opt === true || (AUTO.opt === 'mix' && ((AUTO.positions || []).length % 2 === 1));
   let opt = null;
-  if (AUTO.opt) {
+  if (useOpt) {
     try { await OPTIONS.refresh(false); } catch (e) { autoLog('CE/PE: instrument list unavailable (' + e.message + ').'); }
     opt = OPTIONS.pick(pick.symbol, pick.decision, lv.entry);
     if (opt) {
