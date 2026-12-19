@@ -5,6 +5,8 @@ Live NSE/BSE + world crypto market terminal (Node.js + PWA + Windows app).
 **Live cloud URL (works with the PC off):** https://stock-radar-ai-vishweet-production.up.railway.app
 (Portal: https://vishwajeetpar666-ops.github.io/stock-radar-ai-vishweet/ — opens the live server directly.)
 
+Owner data (login account, mail OTP config, AI keys, ledger, auto-pilot state) is stored on the Railway volume at `/app/data`.
+
 ## What is in this repository
 
 - `index.html` — public portal page (GitHub Pages). It opens the live server directly (fixed cloud link first, then the newest published link).
