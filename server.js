@@ -1851,6 +1851,8 @@ function strategyScoreAt(f, cs, i, newsScore, mktRet20) {
     if (prev != null) {
       const rising = f.m.hist[i] > prev;
       add('MACD slope', f.m.hist[i] > 0 ? (rising ? 5 : 1) : (rising ? -1 : -5), rising ? 'Rising' : 'Falling');
+      if (f.m.hist[i] > 0 && prev <= 0) add('MACD cross', 5, 'Bullish crossover');
+      else if (f.m.hist[i] < 0 && prev >= 0) add('MACD cross', -5, 'Bearish crossover');
     }
   }
   if (f.r14[i] != null) {
@@ -1859,6 +1861,11 @@ function strategyScoreAt(f, cs, i, newsScore, mktRet20) {
     else if (r >= 80) add('RSI 14', -6, 'Very overbought ' + r.toFixed(1));
     else if (r >= 70) add('RSI 14', trendUp ? 3 : -4, 'Strong momentum RSI ' + r.toFixed(1));
     else add('RSI 14', (r - 50) * 0.24, 'RSI ' + r.toFixed(1));
+    if (i >= 14 && f.r14[i - 14] != null && f.closes[i - 14]) {
+      const rPrev = f.r14[i - 14], pPrev = f.closes[i - 14];
+      if (price < pPrev && r > rPrev + 2) add('RSI divergence', 5, 'Bullish divergence (price lower, RSI higher)');
+      else if (price > pPrev && r < rPrev - 2) add('RSI divergence', -5, 'Bearish divergence (price higher, RSI lower)');
+    }
   }
   if (f.sto.k[i] != null && f.sto.d[i] != null) {
     if (f.sto.k[i] > f.sto.d[i] && f.sto.k[i] < 80) add('Stochastic', 4, 'Bullish cross');
@@ -4468,7 +4475,8 @@ async function sectorStrengthMap() {
   } catch (e) { return new Map(); }
 }
 
-/* Market regime: NIFTY 50 daily trend (above/below EMA 20 + 5-day move). */
+/* Market regime: NIFTY 50 daily trend + India VIX fear gauge + global cues
+   (Dow, Nasdaq overnight, USDINR). All cached 10 minutes. */
 async function marketRegime() {
   try {
     const d = await cached('idx:^NSEI:1d', 10 * 60 * 1000, () => baseData('^NSEI', '1d'));
@@ -4479,12 +4487,40 @@ async function marketRegime() {
     const i = cs.length - 1;
     const p = closes[i];
     const r5 = i >= 5 && closes[i - 5] ? ((p - closes[i - 5]) / closes[i - 5]) * 100 : 0;
-    const up = p > e20[i] && r5 > 0;
-    const dn = p < e20[i] && r5 < 0;
+    let bias = (p > e20[i] && r5 > 0) ? 1 : (p < e20[i] && r5 < 0) ? -1 : 0;
+    const bits = [bias > 0 ? 'NIFTY uptrend' : bias < 0 ? 'NIFTY downtrend' : 'NIFTY sideways'];
+    let vix = null, vixChg = null;
+    try {
+      const v = await cached('idx:^INDIAVIX:1d', 10 * 60 * 1000, () => baseData('^INDIAVIX', '1d'));
+      vix = Number(v.price) || null; vixChg = Number(v.changePercent);
+      if (Number.isFinite(vixChg)) {
+        if (vixChg >= 6) { bias = Math.max(-1, Math.min(bias, 0) - 1); bits.push('VIX up ' + vixChg.toFixed(1) + '% (fear)'); }
+        else if (vixChg <= -6) { bias = Math.min(1, Math.max(bias, 0) + 1); bits.push('VIX down ' + vixChg.toFixed(1) + '% (calm)'); }
+        else bits.push('VIX ' + (vix ? vix.toFixed(1) : '—') + ' ' + (vixChg >= 0 ? '+' : '') + vixChg.toFixed(1) + '%');
+      }
+    } catch (e) { /* VIX optional */ }
+    let gScore = 0; const gBits = [];
+    try {
+      const [dow, nas, fx] = await Promise.all([
+        cached('idx:^DJI:1d', 10 * 60 * 1000, () => baseData('^DJI', '1d')).catch(() => null),
+        cached('idx:^IXIC:1d', 10 * 60 * 1000, () => baseData('^IXIC', '1d')).catch(() => null),
+        cached('fx:INR=X:1d', 10 * 60 * 1000, () => baseData('INR=X', '1d')).catch(() => null)
+      ]);
+      const dc = dow ? Number(dow.changePercent) : NaN, nc = nas ? Number(nas.changePercent) : NaN, fc = fx ? Number(fx.changePercent) : NaN;
+      if (Number.isFinite(dc)) { gScore += dc > 0.4 ? 1 : dc < -0.4 ? -1 : 0; gBits.push('Dow ' + (dc >= 0 ? '+' : '') + dc.toFixed(2) + '%'); }
+      if (Number.isFinite(nc)) { gScore += nc > 0.5 ? 1 : nc < -0.5 ? -1 : 0; gBits.push('Nasdaq ' + (nc >= 0 ? '+' : '') + nc.toFixed(2) + '%'); }
+      if (Number.isFinite(fc)) { gScore += fc > 0.3 ? -1 : fc < -0.3 ? 1 : 0; gBits.push('USDINR ' + (fc >= 0 ? '+' : '') + fc.toFixed(2) + '%'); }
+      if (gScore >= 2) bias = Math.min(1, bias + 1);
+      else if (gScore <= -2) bias = Math.max(-1, bias - 1);
+    } catch (e) { /* global cues optional */ }
+    bias = Math.max(-1, Math.min(1, bias));
     return {
-      bias: up ? 1 : dn ? -1 : 0,
-      note: up ? 'NIFTY uptrend' : dn ? 'NIFTY downtrend' : 'NIFTY sideways',
-      r5: +r5.toFixed(2)
+      bias,
+      note: bits.concat(gBits).join(' · '),
+      r5: +r5.toFixed(2),
+      vix: vix ? +vix.toFixed(2) : null,
+      vixChg: Number.isFinite(vixChg) ? +vixChg.toFixed(2) : null,
+      global: gBits.join(' · ')
     };
   } catch (e) { return { bias: 0, note: 'NIFTY data unavailable' }; }
 }
