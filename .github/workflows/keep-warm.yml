@@ -13,9 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - name: Keep Stock Radar awake (ping every 45s for ~9 minutes)
+      - name: Keep Stock Radar awake on Railway (ping every 45s for ~9 minutes)
         run: |
-          URL="https://stock-radar-k887.onrender.com/api/health"
+          URL="https://stock-radar-ai-vishweet-production.up.railway.app/api/health"
           for i in $(seq 1 13); do
             echo "ping $i at $(date -u +%H:%M:%S)"
             curl -fsS -m 90 "$URL" > /dev/null || true

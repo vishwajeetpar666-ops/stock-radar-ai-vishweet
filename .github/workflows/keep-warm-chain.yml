@@ -1,9 +1,10 @@
 name: keep-warm-chain
 
-# Self-restarting keep-alive chain: pings the free cloud server every ~40 seconds for
+# Self-restarting keep-alive chain: pings the Railway cloud server every ~40 seconds for
 # about 5h40m, then dispatches the next run (workflow_dispatch works with GITHUB_TOKEN).
 # The concurrency group makes sure only one chain runs at a time; the next run is queued
-# and starts right after this one hands off, so the server never sleeps.
+# and starts right after this one hands off, so the server (and the AI auto-trading
+# engine) never sleeps even when nobody is logged in.
 
 on:
   workflow_dispatch:
@@ -36,7 +37,7 @@ jobs:
           DISPATCH_AT: ${{ inputs.dispatch_at_minutes }}
         run: |
           set -u
-          URL="https://stock-radar-k887.onrender.com/api/health"
+          URL="https://stock-radar-ai-vishweet-production.up.railway.app/api/health"
           LOOP_SEC=$(( ${LOOP_MIN:-340} * 60 ))
           DISPATCH_SEC=$(( ${DISPATCH_AT:-330} * 60 ))
           START=$(date +%s)
