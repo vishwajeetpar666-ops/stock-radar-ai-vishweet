@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>Login · Stock Radar</title>
+<meta name="theme-color" content="#181A20"/>
+<link rel="icon" href="icon.svg" type="image/svg+xml"/>
+<style>
+  :root{--bg:#181A20;--pnl:#1E2329;--pnl2:#2B3139;--line:#2B3139;--line2:#474D57;--tx:#EAECEF;--mut:#848E9C;--acc:#FCD535;--grn:#0ECB81;--red:#F6465D}
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font:13px/1.5 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+  body{display:flex;align-items:center;justify-content:center;padding:20px 12px}
+  .wrap{width:100%;max-width:390px}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:800;letter-spacing:1.2px;font-size:15px;margin-bottom:16px;justify-content:center}
+  .brand i{font-style:normal;color:var(--acc);font-size:19px}
+  .card{background:var(--pnl);border:1px solid var(--line);border-radius:12px;padding:18px 16px}
+  h1{font-size:14px;letter-spacing:.8px;margin:0 0 4px;color:var(--acc)}
+  .sub{color:var(--mut);font-size:10.5px;margin:0 0 14px;line-height:1.5}
+  label{display:flex;flex-direction:column;gap:4px;font-size:9px;font-weight:700;letter-spacing:.5px;color:var(--mut);text-transform:uppercase;margin-bottom:9px}
+  input,select{background:var(--pnl2);border:1px solid var(--line2);color:var(--tx);border-radius:7px;padding:9px 11px;font-size:12.5px;outline:none;width:100%;min-width:0}
+  input:focus,select:focus{border-color:var(--acc)}
+  .row{display:flex;gap:7px}
+  .row select{flex:0 0 108px}
+  .row input{flex:1}
+  .btn{width:100%;background:var(--acc);border:0;color:#181A20;border-radius:7px;padding:10px;font-size:12px;font-weight:800;letter-spacing:.4px;cursor:pointer;margin-top:3px}
+  .btn:hover{filter:brightness(1.06)}
+  .btn[disabled]{opacity:.5;cursor:wait}
+  .btn.ghost{background:var(--pnl2);color:var(--tx);border:1px solid var(--line2)}
+  .link{background:none;border:0;color:var(--mut);font-size:10px;text-decoration:underline;cursor:pointer;padding:0;margin-top:10px}
+  .link:hover{color:var(--acc)}
+  .msg{font-size:10.5px;line-height:1.5;margin-top:9px;padding:8px 10px;border-radius:6px;display:none}
+  .msg.err{display:block;background:rgba(246,70,93,.12);border:1px solid rgba(246,70,93,.45);color:var(--red)}
+  .msg.ok{display:block;background:rgba(14,203,129,.10);border:1px solid rgba(14,203,129,.35);color:var(--grn)}
+  .msg.note{display:block;background:rgba(252,213,53,.08);border:1px solid rgba(252,213,53,.3);color:var(--tx)}
+  .otp{font-size:22px;letter-spacing:10px;text-align:center;font-weight:800;padding:12px}
+  .who{font-size:10px;color:var(--mut);margin-top:10px;line-height:1.5}
+  .who b{color:var(--tx)}
+  .steps{display:flex;gap:5px;margin-bottom:12px}
+  .steps i{font-style:normal;flex:1;height:3px;border-radius:2px;background:var(--pnl2)}
+  .steps i.on{background:var(--acc)}
+  .hidden{display:none!important}
+  .foot{text-align:center;color:var(--mut);font-size:9.5px;margin-top:14px;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><i>◈</i> STOCK RADAR</div>
+  <div class="card">
+    <div class="steps"><i id="s1" class="on"></i><i id="s2"></i><i id="s3"></i></div>
+
+    <!-- FIRST-TIME SETUP -->
+    <div id="setupBox" class="hidden">
+      <h1>FIRST-TIME SETUP</h1>
+      <p class="sub">Only the owner account can be created. Any other email or mobile number is refused.</p>
+      <label>Email<input id="suEmail" type="email" autocomplete="username" placeholder="you@example.com"></label>
+      <label>Mobile number
+        <div class="row"><select id="suCc"><option value="+91">+91 India</option><option value="+1">+1 USA</option><option value="+44">+44 UK</option><option value="+971">+971 UAE</option><option value="+61">+61 Australia</option><option value="+65">+65 Singapore</option><option value="+977">+977 Nepal</option><option value="+92">+92 Pakistan</option><option value="+880">+880 Bangladesh</option><option value="+94">+94 Sri Lanka</option></select><input id="suMobile" inputmode="numeric" placeholder="10-digit mobile"></div>
+      </label>
+      <label>Password<input id="suPass" type="password" autocomplete="new-password" placeholder="min 8 characters"></label>
+      <label>Confirm password<input id="suPass2" type="password" autocomplete="new-password" placeholder="repeat password"></label>
+      <button class="btn" id="suBtn">CREATE ACCOUNT</button>
+    </div>
+
+    <!-- LOGIN -->
+    <div id="loginBox">
+      <h1>SIGN IN</h1>
+      <p class="sub">Owner login only. You will get an OTP after the password is correct.</p>
+      <label>Email<input id="lgEmail" type="email" autocomplete="username" placeholder="you@example.com"></label>
+      <label>Mobile number
+        <div class="row"><select id="lgCc"><option value="+91">+91 India</option><option value="+1">+1 USA</option><option value="+44">+44 UK</option><option value="+971">+971 UAE</option><option value="+61">+61 Australia</option><option value="+65">+65 Singapore</option><option value="+977">+977 Nepal</option><option value="+92">+92 Pakistan</option><option value="+880">+880 Bangladesh</option><option value="+94">+94 Sri Lanka</option></select><input id="lgMobile" inputmode="numeric" placeholder="10-digit mobile"></div>
+      </label>
+      <label>Password<input id="lgPass" type="password" autocomplete="current-password" placeholder="password"></label>
+      <button class="btn" id="lgBtn">LOGIN</button>
+      <button class="link" id="forgotBtn" type="button">Forgot password?</button>
+    </div>
+
+    <!-- OTP -->
+    <div id="otpBox" class="hidden">
+      <h1>ONE-TIME PASSWORD</h1>
+      <p class="sub" id="otpSub">Enter the code from your email or authenticator app.</p>
+      <label>OTP (email or authenticator)<input id="otpInput" class="otp" inputmode="numeric" maxlength="7" placeholder="______" autocomplete="one-time-code"></label>
+      <label id="otpMobileWrap" class="hidden">Mobile OTP<input id="otpMobile" class="otp" inputmode="numeric" maxlength="7" placeholder="_______" autocomplete="one-time-code"></label>
+      <button class="btn" id="otpBtn">VERIFY &amp; OPEN</button>
+      <button class="link" id="otpBack" type="button">Back to login</button>
+    </div>
+
+    <!-- RESET -->
+    <div id="resetBox" class="hidden">
+      <h1>RESET PASSWORD</h1>
+      <p class="sub">Owner email + mobile only. An OTP will be sent.</p>
+      <label>Email<input id="rsEmail" type="email" autocomplete="username"></label>
+      <label>Mobile number
+        <div class="row"><select id="rsCc"><option value="+91">+91 India</option><option value="+1">+1 USA</option><option value="+44">+44 UK</option><option value="+971">+971 UAE</option><option value="+61">+61 Australia</option><option value="+65">+65 Singapore</option><option value="+977">+977 Nepal</option><option value="+92">+92 Pakistan</option><option value="+880">+880 Bangladesh</option><option value="+94">+94 Sri Lanka</option></select><input id="rsMobile" inputmode="numeric" placeholder="10-digit mobile"></div>
+      </label>
+      <div id="rsStep2" class="hidden">
+        <label>OTP (email or authenticator)<input id="rsOtp" class="otp" inputmode="numeric" maxlength="7" placeholder="______"></label>
+        <label id="rsMobileOtpWrap" class="hidden">Mobile OTP<input id="rsMobileOtp" class="otp" inputmode="numeric" maxlength="7" placeholder="_______"></label>
+        <label>New password<input id="rsPass" type="password" autocomplete="new-password" placeholder="min 8 characters"></label>
+      </div>
+      <button class="btn" id="rsBtn">SEND OTP</button>
+      <button class="link" id="rsBack" type="button">Back to login</button>
+    </div>
+
+    <div class="msg" id="msg"></div>
+    <div class="who" id="who"></div>
+  </div>
+  <div class="foot">Single-owner account · OTP login · no public registration</div>
+</div>
+<script src="login.js"></script>
+</body>
+</html>

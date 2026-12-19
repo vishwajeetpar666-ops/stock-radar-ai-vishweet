@@ -1,0 +1,28 @@
+{
+  "name": "Stock Radar — Indian Market Terminal",
+  "short_name": "Stock Radar",
+  "description": "NSE + BSE real-time news, all stocks, indicators, next-day signals.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#181A20",
+  "theme_color": "#181A20",
+  "lang": "en-IN",
+  "categories": ["finance", "news", "business"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "News", "url": "/#news" },
+    { "name": "Market", "url": "/#board" },
+    { "name": "Setup scanner", "url": "/#setup" },
+    { "name": "Option chain", "url": "/#optchain" },
+    { "name": "NSE / BSE", "url": "/#exchange" },
+    { "name": "IPO", "url": "/#ipo" }
+  ]
+}

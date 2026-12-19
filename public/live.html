@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stock Radar — Live NSE/BSE Stocks, Option Chain, AI Analysis &amp; World Crypto</title>
+<meta name="description" content="Stock Radar is a free live market terminal for Indian investors: NSE and BSE stock prices, indices, option chain, inside candle setup scanner, AI stock analysis, latest news, sector performance, IPOs and the top 250 world crypto coins, all updating live.">
+<meta name="keywords" content="Stock Radar, live stock market, NSE live, BSE live, share market India, option chain, NSE option chain, BSE option chain, intraday scanner, AI stock analysis, stock market news India, sector performance, IPO list, world crypto live, Bitcoin, Dogecoin, Shiba Inu, Zerodha Kite, Upstox, trading terminal">
+<meta name="author" content="Vishwajeet Parmar Rajput">
+<meta name="robots" content="index,follow">
+<meta name="theme-color" content="#070a12">
+<link rel="canonical" href="https://vishwajeetpar666-ops.github.io/stock-radar-ai-vishweet/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Stock Radar">
+<meta property="og:title" content="Stock Radar — Live NSE/BSE Stocks, Option Chain, AI Analysis &amp; World Crypto">
+<meta property="og:description" content="Free live terminal for NSE/BSE stocks, indices, option chain, AI analysis, news, IPOs and top 250 world crypto coins.">
+<meta property="og:url" content="https://vishwajeetpar666-ops.github.io/stock-radar-ai-vishweet/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Stock Radar — Live NSE/BSE Market Terminal">
+<meta name="twitter:description" content="Live NSE/BSE stocks, option chain, AI analysis and top 250 world crypto coins.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📈</text></svg>">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "name": "Stock Radar",
+      "alternateName": ["Stock Radar Live Market", "Stock Radar India"],
+      "url": "https://vishwajeetpar666-ops.github.io/stock-radar-ai-vishweet/",
+      "description": "Free live market terminal for NSE/BSE stocks, indices, option chain, AI analysis, news, IPOs and world crypto coins.",
+      "inLanguage": "en-IN",
+      "author": { "@type": "Person", "name": "Vishwajeet Parmar Rajput" }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "name": "Stock Radar",
+      "applicationCategory": "FinanceApplication",
+      "operatingSystem": "Windows, Web, Android PWA",
+      "url": "https://vishwajeetpar666-ops.github.io/stock-radar-ai-vishweet/",
+      "description": "Real-time NSE/BSE stock terminal with option chain, inside candle setup scanner, AI analysis, sector performance, IPO tracker and top 250 world crypto coins.",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "INR" }
+    }
+  ]
+}
+</script>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{
+    background:radial-gradient(1200px 700px at 50% -10%,#16305c 0%,#0b1220 45%,#070a12 100%);
+    color:#e8edf7;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+    display:flex;flex-direction:column;align-items:center;padding:26px 18px 40px;min-height:100vh;
+  }
+  .wrap{width:100%;max-width:600px;text-align:center}
+  .logo{font-size:12px;letter-spacing:.42em;color:#7f8fb0;font-weight:700;margin-bottom:6px}
+  h1{font-size:clamp(26px,7vw,40px);margin:0 0 4px;letter-spacing:.06em;
+     background:linear-gradient(92deg,#fff 0%,#9fd0ff 55%,#4f9dff 100%);
+     -webkit-background-clip:text;background-clip:text;color:transparent;font-weight:800}
+  .sub{color:#8ea0c0;font-size:13px;margin-bottom:22px}
+  .card{background:rgba(20,28,45,.72);border:1px solid rgba(90,120,180,.28);border-radius:16px;
+        padding:20px;backdrop-filter:blur(10px);box-shadow:0 18px 50px rgba(0,0,0,.45)}
+  .status{display:flex;align-items:center;justify-content:center;gap:9px;font-size:13.5px;color:#b9c8e2;margin-bottom:16px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#26a69a;box-shadow:0 0 0 0 rgba(38,166,154,.7);animation:pulse 1.6s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(38,166,154,.65)}70%{box-shadow:0 0 0 12px rgba(38,166,154,0)}100%{box-shadow:0 0 0 0 rgba(38,166,154,0)}}
+  .btn{display:inline-block;text-decoration:none;font-weight:700;font-size:15px;letter-spacing:.04em;
+       padding:13px 26px;border-radius:11px;color:#fff;
+       background:linear-gradient(180deg,#2f7dff,#1a5fe0);box-shadow:0 8px 24px rgba(47,125,255,.35);
+       border:1px solid rgba(140,190,255,.45);transition:transform .15s,box-shadow .15s}
+  .btn:hover{transform:translateY(-2px);box-shadow:0 12px 30px rgba(47,125,255,.5)}
+  .btn.ghost{background:rgba(255,255,255,.06);border:1px solid rgba(140,170,220,.3);box-shadow:none;font-size:13px;padding:10px 18px}
+  .link{display:block;margin:14px auto 0;word-break:break-all;font-size:11.5px;color:#6f83a6}
+  .dl{margin-top:22px;padding-top:16px;border-top:1px solid rgba(90,120,180,.22)}
+  .dl h2{font-size:11px;letter-spacing:.22em;color:#7f8fb0;margin:0 0 12px;font-weight:700}
+  .dl a{display:block;color:#9fd0ff;text-decoration:none;font-size:13px;padding:7px 0}
+  .dl a:hover{color:#fff;text-decoration:underline}
+  .note{margin-top:16px;font-size:11.5px;color:#6f83a6;line-height:1.6}
+  .bar{height:3px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden;margin:16px 0 4px}
+  .bar i{display:block;height:100%;width:35%;border-radius:3px;background:linear-gradient(90deg,#2f7dff,#26a69a);animation:slide 1.1s infinite}
+  @keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(320%)}}
+  .hidden{display:none}
+  .about{width:100%;max-width:600px;margin-top:26px;text-align:left;background:rgba(16,23,38,.6);
+         border:1px solid rgba(90,120,180,.2);border-radius:14px;padding:18px 20px}
+  .about h2{font-size:15px;letter-spacing:.04em;margin:0 0 8px;color:#dbe6f7}
+  .about h3{font-size:12.5px;letter-spacing:.08em;text-transform:uppercase;color:#7f9bc4;margin:16px 0 6px}
+  .about p{font-size:13px;line-height:1.65;color:#93a6c4;margin:0 0 8px}
+  .about ul{margin:0;padding-left:18px;color:#93a6c4;font-size:12.5px;line-height:1.75}
+  footer{margin-top:22px;font-size:11px;color:#5f7192;text-align:center;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="logo">STOCK RADAR</div>
+  <h1>LIVE MARKET</h1>
+  <div class="sub">NSE · BSE · World Crypto · AI Analysis</div>
+
+  <div class="card">
+    <div class="status"><span class="dot"></span><span id="msg">Finding your live server…</span></div>
+    <div class="bar" id="bar"><i></i></div>
+    <div id="go" class="hidden" style="margin-top:14px">
+      <a class="btn" id="openBtn" href="#">OPEN STOCK RADAR</a>
+    </div>
+    <div id="wait" class="hidden" style="margin-top:14px">
+      <a class="btn ghost" id="retryBtn" href="#">CHECK AGAIN</a>
+    </div>
+    <a class="link" id="shown" href="#" style="display:none"></a>
+
+    <div class="dl">
+      <h2>WINDOWS PC APP</h2>
+      <a id="dl64" href="https://gofile.io/d/6UJMtFA9">Download for Windows 64-bit</a>
+      <a id="dl32" href="https://gofile.io/d/muprLKwR">Download for Windows 32-bit</a>
+    </div>
+
+    <div class="note" id="note">
+      This page always finds the newest running copy of Stock Radar.
+    </div>
+  </div>
+
+  <section class="about">
+    <h2>About Stock Radar</h2>
+    <p>Stock Radar is a free, real-time market terminal for Indian investors and traders. It tracks NSE and BSE stocks, index levels, option chain data, sector performance, IPOs and the top 250 crypto coins from around the world in one screen.</p>
+
+    <h3>What you get</h3>
+    <ul>
+      <li>Live NSE and BSE stock prices with a fast search across thousands of shares</li>
+      <li>Option chain for NSE and BSE indices with ATM highlight, PCR and spot price</li>
+      <li>Inside candle setup scanner across 8 timeframes with bullish and bearish filters</li>
+      <li>AI stock analysis, targets, stop-loss and trade plans for Indian stocks</li>
+      <li>Latest market news, sector and industry performance, IPO tracker</li>
+      <li>Top 250 world crypto coins live — Bitcoin, Ethereum, Dogecoin, Shiba Inu, PEPE and more</li>
+      <li>Charts with drawing tools, indicators and a live watchlist</li>
+      <li>Windows PC app (32-bit and 64-bit) and an installable mobile web app (PWA)</li>
+    </ul>
+
+    <h3>Who it is for</h3>
+    <p>Retail traders who want one fast terminal for Indian stocks and world crypto, with plain English screens and no clutter. Market data comes from public sources and may be delayed; nothing here is a guarantee of profit or investment advice.</p>
+  </section>
+
+  <footer>Stock Radar · Vishwajeet Parmar Rajput · Live market data from public sources</footer>
+</div>
+
+<script>
+(function () {
+  var BOARD = 'https://ntfy.sh/stockradar-vishwajeet-live-9f3k2/json?poll=1&since=12h';
+  var msg = document.getElementById('msg');
+  var bar = document.getElementById('bar');
+  var go = document.getElementById('go');
+  var wait = document.getElementById('wait');
+  var openBtn = document.getElementById('openBtn');
+  var shown = document.getElementById('shown');
+  var retry = document.getElementById('retryBtn');
+  var target = '';
+  var timer = null;
+
+  function show(url, label) {
+    target = url;
+    openBtn.href = url;
+    shown.href = url;
+    shown.textContent = url;
+    shown.style.display = 'block';
+    msg.textContent = label || 'Live server found. Opening…';
+    go.classList.remove('hidden');
+    wait.classList.remove('hidden');
+    bar.classList.add('hidden');
+    var n = 4;
+    clearInterval(timer);
+    timer = setInterval(function () {
+      n--;
+      msg.textContent = 'Opening Stock Radar in ' + n + 's…';
+      if (n <= 0) { clearInterval(timer); location.replace(target); }
+    }, 1000);
+  }
+
+  function fail(t) {
+    msg.textContent = t || 'Server is waking up. Tap CHECK AGAIN.';
+    bar.classList.add('hidden');
+    wait.classList.remove('hidden');
+    go.classList.add('hidden');
+  }
+
+  function probe(url, done) {
+    var ctl = new AbortController();
+    var to = setTimeout(function () { ctl.abort(); }, 7000);
+    fetch(url + '/api/health?ts=' + Date.now(), { signal: ctl.signal })
+      .then(function (r) { clearTimeout(to); done(r.ok); })
+      .catch(function () { clearTimeout(to); done(false); });
+  }
+
+  function candidates(t) {
+    var lines = t.trim().split('\n').filter(Boolean);
+    var seen = {}, out = [];
+    var re = /https:\/\/[a-z0-9.-]+\.(?:trycloudflare\.com|onrender\.com|ngrok-free\.app)/g;
+    for (var i = lines.length - 1; i >= 0; i--) {
+      var found = [];
+      try { found = String(JSON.parse(lines[i]).message || '').match(re) || []; } catch (e) { /* skip */ }
+      for (var k = 0; k < found.length; k++) {
+        if (!seen[found[k]]) { seen[found[k]] = 1; out.push(found[k]); }
+      }
+    }
+    return out;
+  }
+
+  function tryNext(list, i) {
+    if (i >= list.length) { fail('No live server answered. Tap CHECK AGAIN in a few seconds.'); return; }
+    probe(list[i], function (ok) {
+      if (ok) show(list[i]);
+      else tryNext(list, i + 1);
+    });
+  }
+
+  function find() {
+    msg.textContent = 'Finding your live server…';
+    bar.classList.remove('hidden');
+    go.classList.add('hidden');
+    wait.classList.add('hidden');
+    shown.style.display = 'none';
+
+    fetch(BOARD, { cache: 'no-store' })
+      .then(function (r) { return r.text(); })
+      .then(function (t) {
+        var list = candidates(t);
+        if (!list.length) { fail('No live server is published right now. Start the PC app or resume Render.'); return; }
+        tryNext(list, 0);
+      })
+      .catch(function () {
+        fail('Cannot reach the link board. Check your internet and tap CHECK AGAIN.');
+      });
+  }
+
+  retry.addEventListener('click', function (e) { e.preventDefault(); clearInterval(timer); find(); });
+  find();
+})();
+</script>
+</body>
+</html>
