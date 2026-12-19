@@ -1,0 +1,6536 @@
+'use strict';
+
+const express = require('express');
+const compression = require('compression');
+const cors = require('cors');
+const path = require('path');
+const fs = require('fs');
+const EXEC = require('./execution');
+const CX = require('./crypto-exchange');
+const AUTH = require('./auth');
+const MAILER = require('./mailer');
+const SMS = require('./sms');
+const AI = require('./ai');
+const UPX = require('./kite');
+const UPSTOX = require('./upstox');
+const OPTIONS = require('./options');
+const NSE = require('./nse');
+const BSE = require('./bse');
+const LIVE = require('./live');
+const SETUP = require('./setup');
+const STOCKS = require('./data/stocks');
+const UNIVERSE = require('./data/universe');
+const INDUSTRY = require('./data/industry');
+const FUNDAMENTALS = require('./data/fundamentals');
+
+/* Cloud bootstrap (Render etc.): agar account file nahi hai aur env mein
+   OWNER_PASSWORD diya hai, to owner account pehli baar khud ban jata hai.
+   Local PC par account pehle se hota hai, isliye kuch nahi hota. */
+try {
+  if (!AUTH.status().configured && process.env.OWNER_PASSWORD) {
+    AUTH.createAccount(
+      process.env.OWNER_EMAIL || AUTH.OWNER.email,
+      process.env.OWNER_MOBILE || AUTH.OWNER.mobile,
+      process.env.OWNER_PASSWORD
+    );
+    console.log('Owner account created from environment variables.');
+  }
+} catch (e) {
+  console.log('Owner bootstrap skipped:', e && e.message);
+}
+
+const app = express();
+const PORT = process.env.PORT || 4173;
+app.disable('x-powered-by');
+
+/* Gzip every response above 1 KB. JSON/JS/CSS shrink 3-10x, which keeps the
+   free Render bandwidth (5 GB/month) and mobile data use low. Live SSE
+   streams are skipped so ticks flush instantly. */
+app.use(compression({
+  threshold: 1024,
+  level: 6,
+  filter: (req, res) => {
+    if (req.path && req.path.indexOf('/api/stream') === 0) return false;
+    return compression.filter(req, res);
+  }
+}));
+
+// node-fetch v2 is a fallback for Node versions without global fetch.
+const fetchImpl = globalThis.fetch || require('node-fetch');
+
+/* Security headers on every response. */
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+  if (req.headers['x-forwarded-proto'] === 'https' || req.secure) {
+    res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  }
+  next();
+});
+
+app.use(cors());
+app.disable('x-powered-by');
+/* Basic hardening. Not a guarantee against every attack, but it blocks the
+   common ones: clickjacking, MIME sniffing, referrer leaks, injected remote
+   scripts, and mixed content. */
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('X-Frame-Options', 'SAMEORIGIN');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Permissions-Policy', 'geolocation=(), microphone=(), camera=(), payment=()');
+  res.set('Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data:; " +
+    "frame-ancestors 'self'; base-uri 'self'; form-action 'self'");
+  const https = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  if (https) res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
+app.use(express.json({ limit: '2mb' }));
+// API responses live data hain — browser/edge cache bilkul na kare
+app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store, max-age=0'); next(); });
+/* CSRF guard: state-changing API calls must come from this same site. */
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  const origin = String(req.headers.origin || '');
+  if (!origin) return next(); // native clients / tests send no Origin
+  try {
+    if (new URL(origin).host === String(req.headers.host || '')) return next();
+  } catch (e) { /* bad origin */ }
+  res.status(403).json({ error: 'Cross-site request blocked' });
+});
+
+/* ------------------------------------------------------------------
+   LOGIN GATE — one owner account only.
+   The app page and every data API need a session; the login page,
+   /api/auth/* and /api/health stay open.
+   ------------------------------------------------------------------ */
+function clientIp(req) {
+  // The client can invent X-Forwarded-For entries, so never trust the first
+  // one. Cloudflare sets cf-connecting-ip itself (cannot be spoofed), and the
+  // right-most XFF entry is the one added by the tunnel in front of us.
+  const cf = String(req.headers['cf-connecting-ip'] || '').trim();
+  if (cf) return cf;
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (xff.length) return xff[xff.length - 1];
+  return String(req.ip || 'unknown');
+}
+
+/* Simple in-memory rate limiting, per IP. */
+const RL = new Map();
+function rateLimit(key, max, windowMs) {
+  const now = Date.now();
+  const e = RL.get(key) || { n: 0, t: now };
+  if (now - e.t > windowMs) { e.n = 0; e.t = now; }
+  e.n++;
+  RL.set(key, e);
+  if (RL.size > 5000) RL.clear();
+  return e.n <= max;
+}
+app.use('/api', (req, res, next) => {
+  if (!rateLimit('api:' + clientIp(req), 900, 60 * 1000)) {
+    return res.status(429).json({ error: 'Too many requests. Slow down.' });
+  }
+  next();
+});
+app.use('/api/auth', (req, res, next) => {
+  if (req.method !== 'POST') return next();
+  if (!rateLimit('auth:' + clientIp(req), 30, 10 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Too many attempts. Wait 10 minutes.' });
+  }
+  next();
+});
+/* The app shell is public (market browsing is free). Only Trading and
+   the paid AI calls need the owner login, and the Trading tab itself
+   asks for email + mobile + password + OTP before it opens. */
+app.get(['/', '/index.html'], (req, res) => {
+  res.set('Cache-Control', 'no-store, max-age=0');
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+/* Service worker must always be revalidated so a new version lands immediately. */
+app.get('/sw.js', (req, res) => {
+  res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.set('Service-Worker-Allowed', '/');
+  res.sendFile(path.join(__dirname, 'public', 'sw.js'));
+});
+app.use(express.static(path.join(__dirname, 'public')));
+app.use((req, res, next) => {
+  const p = req.path;
+  if (!p.startsWith('/api/')) return next();
+  // Trading actions and paid AI calls need the owner login. Market browsing stays open.
+  const protectedApi = p === '/api/autopilot' || p.startsWith('/api/autopilot/') || p === '/api/ledger' ||
+    p.startsWith('/api/trade/') || p.startsWith('/api/ai/') || p.startsWith('/api/kite/') ||
+    p.startsWith('/api/upstox/') || p.startsWith('/api/broker/') || p.startsWith('/api/crypto/auto') ||
+    p.startsWith('/api/crypto/exchange') || p.startsWith('/api/report');
+  if (!protectedApi) return next();
+  if (AUTH.checkReq(req)) return next();
+  res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+});
+
+app.get('/api/auth/status', (req, res) => res.json(AUTH.status(req)));
+
+/* OTP delivery: email (SMTP/API) and SMS (gateway or phone modem).
+   Each channel honestly reports whether it was delivered. */
+/* Small GET helper for the SMS gateway (http/https core, works on every host). */
+function httpGetText(url, headers) {
+  return new Promise((resolve, reject) => {
+    try {
+      const u = new URL(url);
+      const mod = u.protocol === 'https:' ? require('https') : require('http');
+      const req = mod.get(u, { headers: headers || {}, timeout: 15000 }, r => {
+        let body = '';
+        r.on('data', d => { if (body.length < 400) body += d; });
+        r.on('end', () => resolve({ ok: r.statusCode >= 200 && r.statusCode < 300, status: r.statusCode, body }));
+      });
+      req.on('timeout', () => req.destroy(new Error('SMS gateway timeout')));
+      req.on('error', reject);
+    } catch (e) { reject(e); }
+  });
+}
+async function sendSmsNow(otp, text) {
+  const c = MAILER.cfg();
+  const tpl = String(c.smsUrl || '').trim();
+  const key = String(c.smsKey || '').trim();
+  const mobile = AUTH.OWNER.mobile;
+  const out = { ok: false, via: [], error: '' };
+  if (tpl) {
+    try {
+      const url = tpl
+        .replace(/\{otp\}/g, encodeURIComponent(otp))
+        .replace(/\{mobile\}/g, encodeURIComponent(mobile))
+        .replace(/\{message\}/g, encodeURIComponent(text));
+      const r = await httpGetText(url, key ? { Authorization: /^Bearer /i.test(key) ? key : 'Bearer ' + key } : {});
+      const low = String(r.body || '').toLowerCase();
+      if (r.ok && !/(error|invalid|fail|unauthor|blocked|denied)/.test(low)) { out.ok = true; out.via.push('SMS gateway'); }
+      else out.error = r.ok ? 'SMS gateway replied: ' + String(r.body || '').slice(0, 120) : 'SMS gateway HTTP ' + r.status;
+    } catch (e) { out.error = 'SMS gateway: ' + e.message; }
+  }
+  // Real SMS from the owner's own SIM when the phone is on USB.
+  if (!out.ok && SMS.available()) {
+    try {
+      const r = await SMS.sendSms(mobile, text);
+      if (r.ok) { out.ok = true; out.via.push('SIM SMS'); console.log('OTP SMS sent via phone modem on', r.port); }
+      else out.error = out.error || r.error || 'SIM SMS failed';
+    } catch (e) { out.error = out.error || e.message; }
+  }
+  if (!out.ok && !out.error) out.error = 'No SMS gateway configured and no phone modem connected';
+  return out;
+}
+async function sendOtp(ch, subject) {
+  const out = { email: false, sms: false, emailError: '', smsError: '' };
+  if (MAILER.configured()) {
+    try {
+      await MAILER.sendMail({
+        to: AUTH.OWNER.email, subject,
+        text: 'Your Stock Radar email OTP is ' + ch.emailOtp + '\nIt is valid for 10 minutes. If this was not you, ignore this message.'
+      });
+      out.email = true;
+    } catch (e) { out.emailError = e.message; console.warn('OTP email failed:', e.message); }
+  }
+  if (ch.mobileOtp) {
+    const r = await sendSmsNow(ch.mobileOtp, 'Stock Radar OTP ' + ch.mobileOtp + ' (valid 10 min). Do not share.');
+    out.sms = r.ok;
+    if (!r.ok) out.smsError = r.error;
+  }
+  if (!out.email && !out.sms) {
+    console.log('[OTP] email ' + ch.emailOtp + (ch.mobileOtp ? ' · mobile ' + ch.mobileOtp : '') + ' (no email/SMS configured)');
+  }
+  return out;
+}
+function otpNote(sent, ch) {
+  const emailPart = sent.email ? 'Email OTP sent to your email.' : '';
+  const mobilePart = sent.sms ? 'Mobile OTP sent as SMS.' : '';
+  const none = !sent.email && !sent.sms;
+  // Koi email/SMS channel nahi hai to OTP sirf server log mein rehta tha aur
+  // user phans jaata tha. Ab wahi OTP screen par bhi dikhta hai (OTP_FALLBACK=0
+  // se band kar sakte hain). Email/SMS configured hone par yeh kabhi nahi hota.
+  const showFallback = none && ch && process.env.OTP_FALLBACK !== '0';
+  return {
+    channels: { email: sent.email, sms: sent.sms },
+    note: (emailPart || mobilePart ? [emailPart, mobilePart].filter(Boolean).join(' ') :
+      'No email/SMS channel is configured, so the OTP is shown on this screen (it is also printed in the server log). Set SMTP_* or RESEND_API_KEY to get it by email.') +
+      (sent.emailError ? ' Email delivery failed: ' + sent.emailError + ' (add RESEND_API_KEY on the server, or open /mailsetup on the server PC).' : '') +
+      (sent.smsError ? ' SIM SMS: ' + sent.smsError : ''),
+    fallbackOtp: showFallback ? ch.emailOtp : undefined,
+    fallbackMobileOtp: showFallback && ch.mobileOtp ? ch.mobileOtp : undefined
+  };
+}
+async function notifyLogin(req) {
+  const ip = clientIp(req);
+  const when = new Date().toISOString();
+  const device = String(req.headers['user-agent'] || '').slice(0, 180);
+  if (MAILER.configured()) {
+    MAILER.sendMail({
+      to: AUTH.OWNER.email, subject: 'Stock Radar: new login',
+      text: 'Your Stock Radar account was just logged in.\nTime: ' + when +
+        '\nIP address: ' + ip + '\nDevice: ' + device +
+        '\n\nIf this was not you, reset the password immediately.'
+    }).catch(e => console.warn('login notice email failed:', e.message));
+  }
+}
+
+app.post('/api/auth/setup', (req, res) => {
+  try {
+    const b = req.body || {};
+    AUTH.createAccount(b.email, b.mobile, b.password);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const ip = clientIp(req);
+  try {
+    AUTH.throttle(ip);
+    const b = req.body || {};
+    if (!AUTH.configured()) throw new Error('Account is not set up yet');
+    if (AUTH.identEmail(b.email) !== AUTH.OWNER.email || AUTH.normMobile(b.mobile) !== AUTH.OWNER.mobile) {
+      AUTH.noteFail(ip);
+      throw new Error('Only the owner account can log in');
+    }
+    if (!AUTH.verifyPassword(b.password)) { AUTH.noteFail(ip); throw new Error('Wrong password'); }
+    AUTH.noteOk(ip);
+    if (AUTH.totpEnabled()) {
+      const ch = AUTH.startChallenge('login', null, false);
+      return res.json({ ok: true, needOtp: true, challenge: ch.id, totp: true, channels: { email: false, sms: false }, note: 'Enter the 6-digit code from your authenticator app.' });
+    }
+    const needMobile = !!(process.env.SMS_URL || MAILER.cfg().smsUrl) || await SMS.modemReady();
+    let ch = AUTH.startChallenge('login', null, needMobile);
+    let sent = await sendOtp(ch, 'Stock Radar login OTP');
+    if (needMobile && !sent.sms) {
+      // SMS could not be delivered (SIM not on network etc). Never require
+      // a mobile OTP the owner never received - restart without it.
+      AUTH.dropChallenge(ch.id);
+      ch = AUTH.startChallenge('login', null, false);
+      sent = await sendOtp(ch, 'Stock Radar login OTP');
+    }
+    res.json(Object.assign({ ok: true, needOtp: true, challenge: ch.id }, otpNote(sent, ch)));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/auth/verify', (req, res) => {
+  try {
+    const b = req.body || {};
+    AUTH.checkChallenge(b.challenge, b.otp, b.mobileOtp);
+    const token = AUTH.issueSession();
+    const https = req.headers['x-forwarded-proto'] === 'https' || req.secure;
+    res.setHeader('Set-Cookie', AUTH.cookieHeader(token, https));
+    notifyLogin(req);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  AUTH.dropSession(AUTH.cookieToken(req));
+  const https = req.headers['x-forwarded-proto'] === 'https' || req.secure;
+  res.setHeader('Set-Cookie', AUTH.clearCookieHeader(https));
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/reset/start', async (req, res) => {
+  const ip = clientIp(req);
+  try {
+    AUTH.throttle(ip);
+    const b = req.body || {};
+    if (!AUTH.configured()) throw new Error('Account is not set up yet');
+    if (AUTH.identEmail(b.email) !== AUTH.OWNER.email || AUTH.normMobile(b.mobile) !== AUTH.OWNER.mobile) {
+      AUTH.noteFail(ip);
+      throw new Error('Only the owner account can reset the password');
+    }
+    AUTH.noteOk(ip);
+    if (AUTH.totpEnabled()) {
+      const ch = AUTH.startChallenge('reset', null, false);
+      return res.json({ ok: true, challenge: ch.id, totp: true, channels: { email: false, sms: false }, note: 'Enter the 6-digit code from your authenticator app.' });
+    }
+    const needMobile = !!(process.env.SMS_URL || MAILER.cfg().smsUrl) || await SMS.modemReady();
+    let ch = AUTH.startChallenge('reset', null, needMobile);
+    let sent = await sendOtp(ch, 'Stock Radar password reset OTP');
+    if (needMobile && !sent.sms) {
+      AUTH.dropChallenge(ch.id);
+      ch = AUTH.startChallenge('reset', null, false);
+      sent = await sendOtp(ch, 'Stock Radar password reset OTP');
+    }
+    res.json(Object.assign({ ok: true, challenge: ch.id }, otpNote(sent, ch)));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/auth/reset/finish', (req, res) => {
+  try {
+    const b = req.body || {};
+    const ch = AUTH.checkChallenge(b.challenge, b.otp, b.mobileOtp);
+    if (!ch || ch.purpose !== 'reset') throw new Error('Wrong OTP request');
+    AUTH.changePassword(b.password);
+    if (MAILER.configured()) {
+      MAILER.sendMail({
+        to: AUTH.OWNER.email, subject: 'Stock Radar: password changed',
+        text: 'Your Stock Radar password was changed.\nTime: ' + new Date().toISOString() +
+          '\nIP address: ' + clientIp(req) + '\n\nIf this was not you, reset it again immediately.'
+      }).catch(() => {});
+    }
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+/* Authenticator-app OTP (TOTP). Setup needs a logged-in owner; once it is
+   ON the login OTP comes from the app and the on-screen fallback stops. */
+app.get('/api/auth/totp', (req, res) => res.json({ ok: true, enabled: AUTH.totpEnabled() }));
+app.post('/api/auth/totp/start', (req, res) => {
+  try {
+    if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required first' });
+    const secret = AUTH.newTotpSecret();
+    const label = encodeURIComponent('Stock Radar:' + (AUTH.OWNER.email || 'owner'));
+    const uri = 'otpauth://totp/' + label + '?secret=' + secret + '&issuer=' + encodeURIComponent('Stock Radar') + '&algorithm=SHA1&digits=6&period=30';
+    res.json({ ok: true, secret, uri, enabled: AUTH.totpEnabled() });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+app.post('/api/auth/totp/enable', (req, res) => {
+  try {
+    if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required first' });
+    const b = req.body || {};
+    AUTH.enableTotp(b.secret, b.code);
+    res.json({ ok: true, enabled: true });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+app.post('/api/auth/totp/disable', (req, res) => {
+  try {
+    if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required first' });
+    const b = req.body || {};
+    if (!AUTH.verifyPassword(b.password)) throw new Error('Wrong password');
+    AUTH.disableTotp();
+    res.json({ ok: true, enabled: false });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+
+/* ==================================================================
+   EMAIL SETUP PAGE (owner only / server PC only)
+   ------------------------------------------------------------------
+   Sending real email needs a real mail account. This page makes that
+   a 2-minute free job: paste a Gmail app password or a free API key
+   (Resend / Brevo) and the server stores it in data/mail.json (0600).
+   No secret is ever shown on the public login page.
+   ================================================================== */
+function isLocalHost(req) {
+  const h = String(req.headers.host || '').toLowerCase();
+  return h.startsWith('127.0.0.1') || h.startsWith('localhost') || h.startsWith('[::1]');
+}
+function setupAllowed(req) { return isLocalHost(req) || AUTH.checkReq(req); }
+
+const MAILSETUP_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>OTP delivery setup · Stock Radar</title>
+<style>
+:root{--bg:#070b0a;--pan:#0d1412;--line:#1e2b27;--txt:#e8f5ef;--dim:#8aa79c;--grn:#22d18a;--red:#ff5b6e;--amb:#ffc247}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 700px at 50% -10%,#0e2a20 0%,var(--bg) 55%);color:var(--txt);font:15px/1.55 system-ui,Segoe UI,Roboto,sans-serif;min-height:100vh;padding:28px 16px}
+.wrap{max-width:640px;margin:0 auto}
+h1{font-size:20px;letter-spacing:.14em;margin:0 0 6px}
+.sub{color:var(--dim);margin:0 0 18px;font-size:13.5px}
+.card{background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 14px}
+.card h2{font-size:14px;letter-spacing:.1em;margin:0 0 10px;color:var(--grn)}
+label{display:block;font-size:12px;color:var(--dim);margin:10px 0 5px;letter-spacing:.06em;text-transform:uppercase}
+input{width:100%;background:#08100e;border:1px solid var(--line);border-radius:9px;color:var(--txt);padding:11px 12px;font:inherit;outline:none}
+input:focus{border-color:var(--grn)}
+.btn{width:100%;margin-top:14px;background:var(--grn);color:#04110b;border:0;border-radius:10px;padding:13px;font:700 14px/1 system-ui;letter-spacing:.08em;cursor:pointer}
+.btn:active{transform:translateY(1px)}
+.btn.alt{background:#13251f;color:var(--txt);border:1px solid var(--line)}
+.note{font-size:12.5px;color:var(--dim);margin-top:10px}
+a{color:var(--grn)}
+#msg{min-height:22px;margin-top:14px;font-size:13.5px;font-weight:600}
+#msg.ok{color:var(--grn)} #msg.err{color:var(--red)} #msg.note{color:var(--amb)}
+.tag{display:inline-block;font-size:11px;padding:2px 8px;border:1px solid var(--line);border-radius:99px;color:var(--dim);margin-left:6px;vertical-align:2px}
+</style></head><body><div class="wrap">
+<h1>OTP DELIVERY SETUP</h1>
+<p class="sub">Stock Radar · owner only. Email + phone. This page opens only on the server PC (localhost) or after login.</p>
+
+<div class="card">
+  <h2>EMAIL · RESEND API KEY <span class="tag">recommended · free 100/day</span></h2>
+  <p class="note">Free account on resend.com &rarr; API Keys &rarr; Create. The key starts with <b>re_</b>.
+  This works on cloud hosting (free hosts block SMTP). Test mail goes only to the owner email.</p>
+  <label>Resend API key</label>
+  <input id="rKey" placeholder="re_xxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false">
+  <button class="btn" id="rSave">SAVE RESEND KEY &amp; SEND TEST EMAIL</button>
+</div>
+
+<div class="card">
+  <h2>EMAIL · GMAIL APP PASSWORD <span class="tag">server PC only</span></h2>
+  <p class="note">Google Account &rarr; Security &rarr; 2-Step Verification ON &rarr;
+  <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">App passwords</a>
+  &rarr; name <b>Stock Radar</b> &rarr; Create. Copy the 16-character password.
+  <b>Free cloud hosting blocks SMTP</b>, so use a Resend key there.</p>
+  <label>Gmail address</label>
+  <input id="gEmail" value="vishwajeet8968@gmail.com" autocomplete="off">
+  <label>16-character app password</label>
+  <input id="gPass" placeholder="abcd efgh ijkl mnop" autocomplete="off" spellcheck="false">
+  <button class="btn alt" id="gSave">SAVE GMAIL &amp; SEND TEST EMAIL</button>
+</div>
+
+<div class="card">
+  <h2>PHONE · SMS GATEWAY <span class="tag">India: DLT/TRAI needed</span></h2>
+  <p class="note">India me commercial SMS ke liye TRAI/DLT registration zaroori hai. Uske baad apne SMS provider (Fast2SMS, MSG91, etc.) ka API URL template daalo:
+  <b>{otp}</b>, <b>{mobile}</b> aur <b>{message}</b> apne aap replace honge.</p>
+  <label>SMS API URL template</label>
+  <input id="smsUrl" placeholder="https://provider.example/send?authkey=KEY&mobile={mobile}&message={message}">
+  <label>API key (optional Bearer header)</label>
+  <input id="smsKey" placeholder="api key" autocomplete="off" spellcheck="false">
+  <button class="btn" id="smsSave">SAVE SMS GATEWAY &amp; SEND TEST SMS</button>
+</div>
+
+<div class="card">
+  <h2>PHONE · SIM SMS (phone on USB) <span class="tag">server PC only</span></h2>
+  <p class="note">Connect the phone to this PC with the USB cable. The Samsung modem creates a COM port and the real SMS is sent from your SIM.
+  One setting on the phone: <b>Settings &rarr; Security and privacy &rarr; Auto Blocker &rarr; OFF</b>.
+  Press the test button below.</p>
+  <button class="btn alt" id="smsSim">TEST SIM SMS</button>
+</div>
+
+<div class="card">
+  <h2>AUTHENTICATOR APP (TOTP) <span class="tag">no email/SMS needed</span></h2>
+  <p class="note">Google Authenticator / Authy me secret add karo. Iske ON hote hi login par 6-digit app code maanga jayega aur screen wala OTP band ho jaayega.
+  Secret ki backup rakh lo: app kho jaye to server PC par <b>data/auth.json</b> se <b>totpSecret</b> hata kar recover hota hai.</p>
+  <div id="totpNow" class="note">Authenticator OTP: checking…</div>
+  <button class="btn alt" id="totpStart">GENERATE SECRET</button>
+  <div id="totpSetup" style="display:none">
+    <label>Secret (add in authenticator app)</label>
+    <input id="totpSecret" readonly>
+    <a id="totpUri" href="#" class="note">Open in authenticator app (phone)</a>
+    <label>Authenticator code (6 digits)</label>
+    <input id="totpCode" inputmode="numeric" maxlength="6" placeholder="123456">
+    <button class="btn" id="totpEnable">ENABLE AUTHENTICATOR OTP</button>
+  </div>
+  <div id="totpOff" style="display:none">
+    <label>Password (to disable)</label>
+    <input id="totpPass" type="password" autocomplete="off">
+    <button class="btn alt" id="totpDisable">DISABLE AUTHENTICATOR OTP</button>
+  </div>
+</div>
+
+<div id="msg"></div>
+<p class="note">Email + SMS dono set ho to OTP dono jagah jaata hai. Cloud hosting par SMTP block hai - wahan Resend key use karo. SMS ke liye DLT/TRAI registration chahiye. Bina kisi channel ke OTP screen par dikhta hai (secure nahi - isliye ek channel zaroor set karo).</p>
+</div>
+<script>
+const msg=(t,c)=>{const m=document.getElementById('msg');m.textContent=t;m.className=c||'';};
+async function postJSON(url,body){
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{}),cache:'no-store'});
+  let j={}; try{j=await r.json();}catch(e){}
+  if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+  return j;
+}
+async function run(payload){
+  try{
+    msg('Saving...','note');
+    const s=await postJSON('/api/mail/setup',payload);
+    msg('Saved ('+(s.provider||'ok')+'). Sending a test email...','note');
+    const t=await postJSON('/api/mail/test',{});
+    msg(t.ok?('Test email sent · provider: '+t.provider+' · check '+t.to):('Saved, but test failed: '+t.error),t.ok?'ok':'err');
+  }catch(e){ msg('Error: '+e.message,'err'); }
+}
+document.getElementById('gSave').onclick=()=>run({mode:'gmail',email:document.getElementById('gEmail').value.trim(),pass:document.getElementById('gPass').value});
+document.getElementById('rSave').onclick=()=>run({mode:'resend',key:document.getElementById('rKey').value.trim()});
+document.getElementById('smsSave').onclick=async()=>{
+  try{
+    msg('Saving SMS gateway...','note');
+    await postJSON('/api/mail/setup',{mode:'sms',url:document.getElementById('smsUrl').value.trim(),key:document.getElementById('smsKey').value.trim()});
+    const j=await postJSON('/api/notify/test',{});
+    msg(j.ok?('Test SMS sent via '+(j.via||[]).join(', ')+'. Check your SMS inbox.'):('Saved, but test failed: '+(j.error||'unknown')),j.ok?'ok':'err');
+  }catch(e){ msg('Error: '+e.message,'err'); }
+};
+document.getElementById('smsSim').onclick=async()=>{
+  try{
+    msg('Sending a test SMS through your phone...','note');
+    const j=await postJSON('/api/notify/test',{preferSim:true});
+    msg(j.ok?('Test sent via '+(j.via||[]).join(', ')+'. Check your SMS inbox.'):('SIM SMS failed: '+(j.error||'unknown')),j.ok?'ok':'err');
+  }catch(e){ msg(e.message,'err'); }
+};
+async function loadTotp(){
+  try{
+    const j=await (await fetch('/api/auth/totp',{cache:'no-store'})).json();
+    document.getElementById('totpNow').textContent=j.enabled?'Authenticator OTP: ON · screen OTP fallback is OFF.':'Authenticator OTP: OFF.';
+    document.getElementById('totpStart').style.display=j.enabled?'none':'';
+    document.getElementById('totpOff').style.display=j.enabled?'block':'none';
+  }catch(e){}
+}
+document.getElementById('totpStart').onclick=async()=>{
+  try{
+    const j=await postJSON('/api/auth/totp/start',{});
+    document.getElementById('totpSecret').value=j.secret;
+    document.getElementById('totpUri').href=j.uri;
+    document.getElementById('totpSetup').style.display='block';
+    msg('Secret ban gaya. Authenticator app me daalo, phir 6-digit code likho.','note');
+  }catch(e){ msg('Error: '+e.message,'err'); }
+};
+document.getElementById('totpEnable').onclick=async()=>{
+  try{
+    await postJSON('/api/auth/totp/enable',{secret:document.getElementById('totpSecret').value,code:document.getElementById('totpCode').value});
+    msg('Authenticator OTP ON. Ab login par app ka code maanga jayega.','ok');
+    document.getElementById('totpSetup').style.display='none';
+    loadTotp();
+  }catch(e){ msg('Error: '+e.message,'err'); }
+};
+document.getElementById('totpDisable').onclick=async()=>{
+  try{
+    await postJSON('/api/auth/totp/disable',{password:document.getElementById('totpPass').value});
+    msg('Authenticator OTP OFF.','ok'); loadTotp();
+  }catch(e){ msg('Error: '+e.message,'err'); }
+};
+loadTotp();
+</script></body></html>`;
+
+app.get('/aisetup', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.sendFile(path.join(__dirname, 'public', 'aisetup.html'));
+});
+
+app.get('/mailsetup', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  if (!setupAllowed(req)) {
+    return res.status(403).type('html').send('<h1 style="font-family:system-ui;padding:40px">403</h1><p style="font-family:system-ui;padding:0 40px">Open this page on the server PC: <b>http://127.0.0.1:4173/mailsetup</b></p>');
+  }
+  res.type('html').send(MAILSETUP_HTML);
+});
+
+app.post('/api/mail/setup', (req, res) => {
+  try {
+    if (!setupAllowed(req)) return res.status(403).json({ error: 'Open this on the server PC or log in first' });
+    const b = req.body || {};
+    const mode = String(b.mode || '');
+    const file = path.join(__dirname, 'data', 'mail.json');
+    let cur = {};
+    try { cur = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) { cur = {}; }
+    let out;
+    if (mode === 'sms') {
+      const url = String(b.url || '').trim();
+      if (!/^https?:\/\//i.test(url)) throw new Error('SMS gateway URL must start with http(s)://');
+      if (!/\{otp\}|\{message\}/.test(url)) throw new Error('SMS URL needs an {otp} or {message} placeholder');
+      out = Object.assign({}, cur, { smsUrl: url.slice(0, 600), smsKey: String(b.key || '').trim().slice(0, 300) });
+    } else {
+      const keep = {};
+      if (cur.smsUrl) keep.smsUrl = cur.smsUrl;
+      if (cur.smsKey) keep.smsKey = cur.smsKey;
+      let emailCfg;
+      if (mode === 'gmail') {
+        const email = AUTH.identEmail(b.email);
+        if (email !== AUTH.OWNER.email) throw new Error('Use the owner email ' + AUTH.OWNER.email);
+        const pass = String(b.pass || '').replace(/\s+/g, '');
+        if (!/^[A-Za-z0-9]{16}$/.test(pass)) throw new Error('Gmail app password is exactly 16 letters/numbers (no spaces)');
+        emailCfg = { host: 'smtp.gmail.com', port: 465, secure: 1, user: email, pass, from: email };
+      } else if (mode === 'resend') {
+        const key = String(b.key || '').trim();
+        if (!/^re_[A-Za-z0-9_\-]{10,}$/.test(key)) throw new Error('Resend key should start with re_');
+        // no "from" here: Resend's test sender onboarding@resend.dev works for the owner email
+        emailCfg = { resendKey: key };
+      } else if (mode === 'brevo') {
+        const key = String(b.key || '').trim();
+        if (key.length < 20) throw new Error('Brevo key looks too short');
+        emailCfg = { brevoKey: key, from: AUTH.OWNER.email };
+      } else throw new Error('Unknown setup mode');
+      out = Object.assign(keep, emailCfg);
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(out, null, 2), { mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch (e) { /* windows */ }
+    res.json({ ok: true, provider: MAILER.provider(), smsConfigured: !!out.smsUrl });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/mail/test', async (req, res) => {
+  try {
+    if (!setupAllowed(req)) return res.status(403).json({ error: 'Not allowed' });
+    if (!MAILER.configured()) throw new Error('Email is not configured yet');
+    await MAILER.sendMail({
+      to: AUTH.OWNER.email,
+      subject: 'Stock Radar email test',
+      text: 'If you can read this, email OTP delivery works. Time: ' + new Date().toISOString()
+    });
+    res.json({ ok: true, provider: MAILER.provider(), to: AUTH.OWNER.email });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+});
+
+app.post('/api/notify/test', async (req, res) => {
+  try {
+    if (!setupAllowed(req)) return res.status(403).json({ error: 'Not allowed' });
+    if ((req.body || {}).preferSim) {
+      const r = await SMS.sendSms(AUTH.OWNER.mobile, 'Stock Radar test SMS from your SIM.');
+      return res.json({ ok: !!r.ok, via: r.ok ? ['SIM SMS'] : [], error: r.error });
+    }
+    const sms = await sendSmsNow('123456', 'Stock Radar test SMS. If you got this, OTP delivery works.');
+    if (!sms.ok) return res.json({ ok: false, via: sms.via, error: sms.error });
+    res.json({ ok: true, via: sms.via, sms });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+});
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+
+/* ------------------------------------------------------------------ */
+/* Cache + network helpers                                             */
+/* ------------------------------------------------------------------ */
+const cache = new Map();
+const inflight = new Map();
+const LAST_GOOD = new Map();
+
+/* Cache ko unlimited mat hone do — warna hafte bhar mein memory bhar jati hai. */
+const CACHE_MAX = 900;
+function cachePrune() {
+  const now = Date.now();
+  // TTL cross ho chuki entries hata do (thodi stale tolerance ke saath)
+  for (const [k, e] of cache) {
+    if (!e || !e.ttl) continue;
+    if (now - e.t > e.ttl * 2) cache.delete(k);
+  }
+  // Phir bhi zyada hon to sabse purani entries nikaal do
+  while (cache.size > CACHE_MAX) {
+    const first = cache.keys().next();
+    if (first.done) break;
+    cache.delete(first.value);
+  }
+}
+setInterval(cachePrune, 60 * 1000).unref();
+
+function rememberGood(key, data) {
+  LAST_GOOD.set(key, data);
+  while (LAST_GOOD.size > 300) {
+    const first = LAST_GOOD.keys().next();
+    if (first.done) break;
+    LAST_GOOD.delete(first.value);
+  }
+}
+
+async function cached(key, ttl, producer) {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.t < ttl) return hit.v;
+  // same key ke liye duplicate network call mat karo (lag kam)
+  if (inflight.has(key)) {
+    try { return await inflight.get(key); } catch (e) { /* fall through */ }
+  }
+  const job = (async () => {
+    const value = await producer();
+    cache.set(key, { t: Date.now(), v: value, ttl });
+    return value;
+  })();
+  inflight.set(key, job);
+  try {
+    return await job;
+  } catch (err) {
+    if (hit) return hit.v; // serve slightly stale data instead of failing
+    throw err;
+  } finally {
+    inflight.delete(key);
+  }
+}
+
+/* Stale-while-revalidate for slow news/IPO feeds: jawab turant do (purana
+   cached), naya data background mein banta rahe. Isse UI kabhi network ka
+   intezaar nahi karta. */
+const swrCache = new Map();
+function swr(key, ttl, producer) {
+  const hit = swrCache.get(key);
+  if (hit && Date.now() - hit.t < ttl) return Promise.resolve(hit.v);
+  const job = (async () => {
+    const v = await producer();
+    swrCache.set(key, { t: Date.now(), v });
+    return v;
+  })();
+  if (hit) { job.catch(() => {}); return Promise.resolve(hit.v); }
+  return job;
+}
+
+async function fetchText(url, timeout = 12000) {
+  const opts = {
+    headers: {
+      'User-Agent': UA,
+      'Accept': 'application/json,text/xml,text/plain,*/*',
+      'Accept-Language': 'en-IN,en;q=0.9'
+    }
+  };
+  let controller = null;
+  if (typeof AbortController !== 'undefined') {
+    controller = new AbortController();
+    opts.signal = controller.signal;
+  }
+  const timer = controller ? setTimeout(() => controller.abort(), timeout) : null;
+  try {
+    const res = await fetchImpl(url, opts);
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' for ' + url);
+    return await res.text();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchJSON(url) {
+  return JSON.parse(await fetchText(url));
+}
+
+/* Base candles jo Yahoo se aate hain — inhi se baaki sab timeframe bante hain */
+const BASE_TF = {
+  '1m':  { interval: '1m',  range: '5d',   secs: 60,    intraday: true },
+  '5m':  { interval: '5m',  range: '60d',  secs: 300,   intraday: true },
+  '15m': { interval: '15m', range: '60d',  secs: 900,   intraday: true },
+  '30m': { interval: '30m', range: '60d',  secs: 1800,  intraday: true },
+  '60m': { interval: '60m', range: '730d', secs: 3600,  intraday: true },
+  '1d':  { interval: '1d',  range: '2y',   secs: 86400, intraday: false },
+  '1d10':{ interval: '1d',  range: '10y',  secs: 86400, intraday: false }
+};
+
+/* Poora ladder: 1s ... 12M + tick range bars */
+const TFS = {
+  '1s':   { kind: 'tick',      secs: 1,       label: '1 second',   intraday: true, minBars: 2 },
+  '5s':   { kind: 'tick',      secs: 5,       label: '5 second',   intraday: true, minBars: 2 },
+  '10s':  { kind: 'tick',      secs: 10,      label: '10 second',  intraday: true, minBars: 2 },
+  '15s':  { kind: 'tick',      secs: 15,      label: '15 second',  intraday: true, minBars: 2 },
+  '30s':  { kind: 'tick',      secs: 30,      label: '30 second',  intraday: true, minBars: 2 },
+  '45s':  { kind: 'tick',      secs: 45,      label: '45 second',  intraday: true, minBars: 2 },
+  '1m':   { kind: 'time', base: '1m',  secs: 60,      label: '1 minute',  intraday: true, minBars: 60 },
+  '2m':   { kind: 'time', base: '1m',  secs: 120,     label: '2 minute',  intraday: true, minBars: 60 },
+  '3m':   { kind: 'time', base: '1m',  secs: 180,     label: '3 minute',  intraday: true, minBars: 60 },
+  '5m':   { kind: 'time', base: '5m',  secs: 300,     label: '5 minute',  intraday: true, minBars: 60 },
+  '10m':  { kind: 'time', base: '5m',  secs: 600,     label: '10 minute', intraday: true, minBars: 60 },
+  '15m':  { kind: 'time', base: '15m', secs: 900,     label: '15 minute', intraday: true, minBars: 60 },
+  '30m':  { kind: 'time', base: '30m', secs: 1800,    label: '30 minute', intraday: true, minBars: 60 },
+  '45m':  { kind: 'time', base: '15m', secs: 2700,    label: '45 minute', intraday: true, minBars: 60 },
+  '1h':   { kind: 'time', base: '60m', secs: 3600,    label: '1 hour',    intraday: true, minBars: 60 },
+  '2h':   { kind: 'time', base: '60m', secs: 7200,    label: '2 hour',    intraday: true, minBars: 60 },
+  '3h':   { kind: 'time', base: '60m', secs: 10800,   label: '3 hour',    intraday: true, minBars: 60 },
+  '4h':   { kind: 'time', base: '60m', secs: 14400,   label: '4 hour',    intraday: true, minBars: 60 },
+  '1d':   { kind: 'day',   base: '1d', label: '1 day',    minBars: 60 },
+  '1w':   { kind: 'week',  base: '1d', label: '1 week',   minBars: 20 },
+  '1mo':  { kind: 'month', base: '1d10', months: 1,  label: '1 month',  minBars: 12 },
+  '3mo':  { kind: 'month', base: '1d10', months: 3,  label: '3 month',  minBars: 8 },
+  '6mo':  { kind: 'month', base: '1d10', months: 6,  label: '6 month',  minBars: 6 },
+  '12mo': { kind: 'month', base: '1d10', months: 12, label: '12 month', minBars: 4 },
+  '10t':  { kind: 'tickn', n: 10,  label: '10 ticks', intraday: true, minBars: 2 },
+  '100t': { kind: 'tickn', n: 100, label: '100 ticks', intraday: true, minBars: 2 }
+};
+const TIMEFRAMES = TFS; // purane references ke liye
+
+/* Intraday bars 09:15 IST se align hote hain (TradingView jaisa) */
+const SESSION_OFFSET = 3 * 3600 + 15 * 60; // 03:15 UTC
+
+const istDate = ts => new Date((ts + 19800) * 1000).toISOString().slice(0, 10);
+
+function groupCandles(candles, keyFn, timeFn) {
+  const out = [];
+  let cur = null, curKey = null;
+  for (const c of candles) {
+    const k = keyFn(c);
+    if (cur && k === curKey) {
+      cur.high = Math.max(cur.high, c.high);
+      cur.low = Math.min(cur.low, c.low);
+      cur.close = c.close;
+      cur.volume = (cur.volume || 0) + (c.volume || 0);
+    } else {
+      curKey = k;
+      cur = { time: timeFn ? timeFn(c, out.length) : c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 };
+      out.push(cur);
+    }
+  }
+  return out;
+}
+
+function aggregateCandles(candles, def) {
+  if (!candles.length) return [];
+  if (def.kind === 'time') {
+    const step = def.secs;
+    return groupCandles(candles, c => Math.floor((c.ts - SESSION_OFFSET) / step));
+  }
+  if (def.kind === 'day') return candles.map(c => ({ time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 }));
+  if (def.kind === 'week') {
+    return groupCandles(candles, c => {
+      const d = new Date(c.ts * 1000);
+      const dow = (d.getUTCDay() + 6) % 7;
+      return Math.floor((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - dow)) / 1000);
+    });
+  }
+  if (def.kind === 'month') {
+    const n = def.months || 1;
+    return groupCandles(candles, c => {
+      const d = new Date(c.ts * 1000);
+      return Math.floor((d.getUTCFullYear() * 12 + d.getUTCMonth()) / n);
+    }, c => c.ts);
+  }
+  return candles.map(c => ({ time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 }));
+}
+
+/* Tick + tick-range candles (live stream se) */
+function candlesFromTicks(ticks, def) {
+  if (!ticks.length) return [];
+  const out = [];
+  if (def.kind === 'tickn') {
+    const n = def.n || 10;
+    for (let i = 0; i < ticks.length; i += n) {
+      const slice = ticks.slice(i, i + n);
+      if (!slice.length) break;
+      const open = slice[0].p;
+      let hi = open, lo = open;
+      for (const t of slice) { if (t.p > hi) hi = t.p; if (t.p < lo) lo = t.p; }
+      out.push({ time: slice[0].t, open, high: hi, low: lo, close: slice[slice.length - 1].p, volume: 0 });
+    }
+    return out;
+  }
+  const step = def.secs || 1;
+  let cur = null, curKey = null;
+  for (const t of ticks) {
+    const k = Math.floor((t.t - SESSION_OFFSET) / step);
+    if (cur && k === curKey) {
+      if (t.p > cur.high) cur.high = t.p;
+      if (t.p < cur.low) cur.low = t.p;
+      cur.close = t.p;
+    } else {
+      curKey = k;
+      cur = { time: t.t, open: t.p, high: t.p, low: t.p, close: t.p, volume: 0 };
+      out.push(cur);
+    }
+  }
+  return out;
+}
+
+/* Purane / BSE tickers -> aaj ka NSE symbol (Yahoo ke liye) */
+const SYMBOL_ALIASES = {
+  INFOSYS: 'INFY', HPCL: 'HINDPETRO', TATAMOTORS: 'TMCV', TATAMTRDVR: 'TMCV',
+  MINDTREE: 'LTIM', LTI: 'LTIM', HDFC: 'HDFCBANK', SBILIFE: 'SBILIFE',
+  'M&MFIN': 'M&MFIN', 'BAJAJ-AUTO': 'BAJAJ-AUTO', 'MCDOWELL-N': 'UNITDSPR',
+  'UTIBANK': 'AXISBANK', 'CAIRN': 'VEDL', 'RCOM': 'RCOM',
+  ZOMATO: 'ETERNAL', MOTHERSUMI: 'MOTHERSON'
+};
+const aliasOf = s => Object.prototype.hasOwnProperty.call(SYMBOL_ALIASES, s) ? SYMBOL_ALIASES[s] : null;
+
+/* URL se aaya symbol saaf karo: path traversal / weird bytes upstream na jayein. */
+function cleanSym(input) {
+  let s = String(input == null ? '' : input);
+  try { s = decodeURIComponent(s); } catch (e) { /* malformed % — as-is lo */ }
+  return s.toUpperCase().replace(/\.(NS|BSE|BO)$/, '').replace(/[^A-Z0-9&-]/g, '').slice(0, 24);
+}
+
+async function yahooSearchSymbol(q) {
+  const url = 'https://query1.finance.yahoo.com/v1/finance/search?q=' +
+    encodeURIComponent(q) + '&quotesCount=8&newsCount=0';
+  const j = await fetchJSON(url);
+  const quotes = (j.quotes || []).filter(x => x.symbol && (/\.(NS|BO)$/.test(x.symbol) || x.exchange === 'NSI' || x.exchange === 'BSE'));
+  const best = quotes.find(x => /\.NS$/.test(x.symbol)) || quotes[0];
+  return best ? best.symbol : null;
+}
+
+async function yahooFor(symbol, range = '1y', interval = '1d', opts = {}) {
+  // World chart: symbol already exact Yahoo symbol hai (AAPL, 7203.T, BTC-USD).
+  if (opts.world) return yahooChart(symbol, range, interval);
+  if (/^\^/.test(symbol) || /\.(NS|BO)$/.test(symbol)) return yahooChart(symbol, range, interval);
+  try {
+    return await yahooChart(symbol + '.NS', range, interval);
+  } catch (e) { /* try BSE */ }
+  try {
+    return await yahooChart(symbol + '.BO', range, interval);
+  } catch (e) { /* try Yahoo search for correct ticker (INFOSYS -> INFY.NS etc.) */ }
+  const alt = await yahooSearchSymbol(symbol).catch(() => null);
+  if (alt) return yahooChart(alt, range, interval);
+  const alias = aliasOf(symbol);
+  if (alias) return yahooChart(alias + '.NS', range, interval);
+  throw new Error('Symbol not found on Yahoo: ' + symbol);
+}
+
+async function yahooChart(symbol, range = '1y', interval = '1d') {
+  // cache-buster: Yahoo ka CDN same URL par thodi der purana jawab deta hai
+  const bust = '&_=' + Date.now() + Math.random().toString(36).slice(2, 5);
+  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/' +
+    encodeURIComponent(symbol) +
+    '?range=' + range + '&interval=' + interval + '&includeAdjustedClose=true' + bust;
+  try {
+    return await fetchJSON(url);
+  } catch (err) {
+    return await fetchJSON(url.replace('query1', 'query2'));
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Real data parsers                                                   */
+/* ------------------------------------------------------------------ */
+function parseChart(json, intraday = false) {
+  const r = json && json.chart && json.chart.result && json.chart.result[0];
+  if (!r) throw new Error('No chart data returned');
+  const q = (r.indicators && r.indicators.quote && r.indicators.quote[0]) || {};
+  const ts = r.timestamp || [];
+  const candles = ts.map((t, i) => ({
+    ts: t,
+    time: intraday ? t : new Date(t * 1000).toISOString().slice(0, 10),
+    display: new Date((t + 19800) * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' IST',
+    open: q.open && q.open[i],
+    high: q.high && q.high[i],
+    low: q.low && q.low[i],
+    close: q.close && q.close[i],
+    volume: q.volume && q.volume[i]
+  })).filter(c => [c.open, c.high, c.low, c.close].every(v => typeof v === 'number' && isFinite(v)));
+
+  const m = r.meta || {};
+  const price = typeof m.regularMarketPrice === 'number'
+    ? m.regularMarketPrice
+    : (candles.length ? candles[candles.length - 1].close : 0);
+
+  /* Previous session close.
+     Yahoo ka chartPreviousClose range ke hisaab se badalta hai (5d/6mo me
+     galat day ka close deta hai), isliye candles se khud nikalte hain:
+     last candle se pehle wale din ka aakhri close. */
+  let prev = [m.regularMarketPreviousClose, m.previousClose]
+    .find(v => typeof v === 'number' && isFinite(v));
+  if (!(typeof prev === 'number' && isFinite(prev)) && candles.length > 1) {
+    const dayOf = t => new Date(t * 1000).toISOString().slice(0, 10);
+    const lastDay = dayOf(candles[candles.length - 1].ts);
+    for (let k = candles.length - 2; k >= 0; k--) {
+      if (dayOf(candles[k].ts) < lastDay) { prev = candles[k].close; break; }
+    }
+  }
+  if (!(typeof prev === 'number' && isFinite(prev))) prev = m.chartPreviousClose;
+
+  const change = typeof prev === 'number' && isFinite(prev) ? price - prev : 0;
+  const changePercent = typeof prev === 'number' && isFinite(prev) && prev ? (change / prev) * 100 : 0;
+
+  return {
+    symbol: m.symbol || '',
+    name: m.longName || m.shortName || m.symbol || '',
+    currency: m.currency || 'INR',
+    price: price,
+    previousClose: typeof prev === 'number' ? prev : null,
+    change: change,
+    changePercent: changePercent,
+    marketState: m.marketState || '',
+    exchange: m.fullExchangeName || '',
+    candles: candles
+  };
+}
+
+function pickTag(block, tag) {
+  const re = new RegExp('<' + tag + '(?:[^>]*)>([\\s\\S]*?)<\\/' + tag + '>');
+  const m = block.match(re);
+  return m ? m[1].replace(/<!\[CDATA\[|\]\]>/g, '') : '';
+}
+
+function cleanText(s) {
+  return String(s || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
+
+const NEWS_GOOD = [
+  'profit', 'beats', 'beat', 'growth', 'gains', 'gain', 'surge', 'rally', 'jump', 'rise',
+  'record high', 'all-time high', 'upgrade', 'buy rating', 'strong', 'boost', 'expansion',
+  'wins', 'win', 'order', 'contract', 'dividend', 'bonus', 'buyback', 'outperform', 'recovery'
+];
+const NEWS_BAD = [
+  'loss', 'falls', 'fall', 'decline', 'drops', 'drop', 'miss', 'weak', 'slump', 'cut',
+  'downgrade', 'sell rating', 'underperform', 'warning', 'concern', 'slowdown', 'delay',
+  'cost pressure', 'margin pressure', 'profit fall', 'share falls'
+];
+const NEWS_DANGER = [
+  'fraud', 'scam', 'raid', 'arrest', 'investigation', 'probe', 'sebi', 'penalty', 'fine',
+  'default', 'bankrupt', 'insolvency', 'nclt', 'cbi', 'ed raids', 'money laundering',
+  'criminal', 'misconduct', 'resigns', 'suspended', 'suspension', 'scam', 'fake',
+  'big blow', 'shares crash', 'plunge', 'lawsuit', 'case filed', 'flight', 'fugitive'
+];
+
+function classifyNewsText(text) {
+  const t = String(text || '').toLowerCase();
+  const hits = list => list.filter(k => t.includes(k));
+  const danger = hits(NEWS_DANGER);
+  const bad = hits(NEWS_BAD);
+  const good = hits(NEWS_GOOD);
+  if (danger.length) return { tag: 'DANGER', tone: 'bear', keywords: danger.slice(0, 4) };
+  if (bad.length && bad.length >= good.length) return { tag: 'BAD', tone: 'bear', keywords: bad.slice(0, 4) };
+  if (good.length) return { tag: 'GOOD', tone: 'bull', keywords: good.slice(0, 4) };
+  return { tag: 'NEUTRAL', tone: 'neutral', keywords: [] };
+}
+
+async function getNewsByQuery(query, limit) {
+  const cap = Math.max(5, Math.min(40, Number(limit) || 15));
+  const url = 'https://news.google.com/rss/search?q=' + encodeURIComponent(query) + '&hl=en-IN&gl=IN&ceid=IN:en';
+  let xml;
+  try {
+    xml = await fetchText(url, 10000);
+  } catch (e) {
+    try {
+      const j = JSON.parse(await fetchText('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(url), 10000));
+      return (j.items || []).slice(0, cap).map(it => {
+        const raw = String(it.title || ''), parts = raw.split(' - ');
+        const source = parts.length > 1 ? parts.pop() : 'Google News';
+        const title = parts.join(' - '), c = classifyNewsText(title);
+        return { title, link: it.link || '', pubDate: it.pubDate || '', ts: Date.parse(it.pubDate) || 0, source, tag: c.tag, tone: c.tone, keywords: c.keywords };
+      });
+    } catch (e2) {
+      xml = await fetchText('https://www.moneycontrol.com/rss/latestnews.xml', 10000);
+    }
+  }
+  const items = [];
+  const re = /<item>([\s\S]*?)<\/item>/g;
+  let m;
+  while ((m = re.exec(xml)) && items.length < cap) {
+    const block = m[1];
+    const title = cleanText(pickTag(block, 'title'));
+    const classification = classifyNewsText(title);
+    const pubDate = cleanText(pickTag(block, 'pubDate'));
+    items.push({
+      title,
+      link: cleanText(pickTag(block, 'link')),
+      pubDate,
+      ts: Date.parse(pubDate) || 0,
+      source: cleanText(pickTag(block, 'source')),
+      tag: classification.tag,
+      tone: classification.tone,
+      keywords: classification.keywords
+    });
+  }
+  return items.filter(i => i.title);
+}
+
+function getNews(symbol, name) {
+  return getNewsByQuery((name || '') + ' ' + symbol + ' stock NSE India');
+}
+
+/* ------------------------------------------------------------------ */
+/* Technical indicators                                                */
+/* ------------------------------------------------------------------ */
+function ema(values, period) {
+  const out = new Array(values.length).fill(null);
+  if (values.length < period) return out;
+  const k = 2 / (period + 1);
+  let prev = values.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  out[period - 1] = prev;
+  for (let i = period; i < values.length; i++) {
+    prev = values[i] * k + prev * (1 - k);
+    out[i] = prev;
+  }
+  return out;
+}
+
+function rsi(values, period) {
+  const out = new Array(values.length).fill(null);
+  if (values.length <= period) return out;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = values[i] - values[i - 1];
+    if (d >= 0) gain += d; else loss -= d;
+  }
+  let avgG = gain / period, avgL = loss / period;
+  out[period] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+  for (let i = period + 1; i < values.length; i++) {
+    const d = values[i] - values[i - 1];
+    const g = Math.max(d, 0), l = Math.max(-d, 0);
+    avgG = (avgG * (period - 1) + g) / period;
+    avgL = (avgL * (period - 1) + l) / period;
+    out[i] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+  }
+  return out;
+}
+
+function atr(candles, period) {
+  const out = new Array(candles.length).fill(null);
+  if (candles.length <= period) return out;
+  let sum = 0;
+  for (let i = 1; i <= period; i++) {
+    const c = candles[i], p = candles[i - 1];
+    sum += Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+  }
+  let prev = sum / period;
+  out[period] = prev;
+  for (let i = period + 1; i < candles.length; i++) {
+    const c = candles[i], p = candles[i - 1];
+    const tr = Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+    prev = (prev * (period - 1) + tr) / period;
+    out[i] = prev;
+  }
+  return out;
+}
+
+const body = c => Math.abs(c.close - c.open);
+const range = c => (c.high - c.low) || 1;
+const isBull = c => c.close > c.open;
+const isBear = c => c.close < c.open;
+
+function detectPatterns(candles) {
+  const n = candles.length;
+  const patterns = [];
+  if (n < 3) return [{ name: 'No clear pattern', bias: 'neutral' }];
+  const c = candles[n - 1], p = candles[n - 2], p2 = candles[n - 3];
+  const rng = range(c), bd = body(c);
+  const upper = c.high - Math.max(c.open, c.close);
+  const lower = Math.min(c.open, c.close) - c.low;
+  const add = (name, bias) => patterns.push({ name, bias });
+
+  if (bd / rng < 0.1) add('Doji', 'neutral');
+  if (lower > 2 * bd && upper < bd * 0.5) {
+    add(isBull(c) ? 'Hammer' : 'Hanging Man', isBull(c) ? 'bullish' : 'bearish');
+  }
+  if (upper > 2 * bd && lower < bd * 0.5) {
+    add(isBull(c) ? 'Inverted Hammer' : 'Shooting Star', isBull(c) ? 'bullish' : 'bearish');
+  }
+  if (isBull(c) && isBear(p) && c.close > p.open && c.open < p.close) add('Bullish Engulfing', 'bullish');
+  if (isBear(c) && isBull(p) && c.open > p.close && c.close < p.open) add('Bearish Engulfing', 'bearish');
+  if (bd / rng > 0.9) add(isBull(c) ? 'Bullish Marubozu' : 'Bearish Marubozu', isBull(c) ? 'bullish' : 'bearish');
+  if (bd / rng < 0.3 && upper > bd && lower > bd) add('Spinning Top', 'neutral');
+  if (isBull(c) && isBull(p) && isBull(p2) && c.close > p.close && p.close > p2.close) add('Three White Soldiers', 'bullish');
+  if (isBear(c) && isBear(p) && isBear(p2) && c.close < p.close && p.close < p2.close) add('Three Black Crows', 'bearish');
+  if (isBear(p2) && body(p) < body(p2) * 0.3 && isBull(c) && c.close > (p2.open + p2.close) / 2) add('Morning Star', 'bullish');
+  if (isBull(p2) && body(p) < body(p2) * 0.3 && isBear(c) && c.close < (p2.open + p2.close) / 2) add('Evening Star', 'bearish');
+  if (isBear(p2) && isBull(c) && c.open < p2.close && c.close > (p2.open + p2.close) / 2 && c.close < p2.open) add('Piercing Line', 'bullish');
+  if (isBull(p2) && isBear(c) && c.open > p2.close && c.close < (p2.open + p2.close) / 2 && c.close > p2.open) add('Dark Cloud Cover', 'bearish');
+
+  if (!patterns.length) patterns.push({ name: 'No clear pattern', bias: 'neutral' });
+  return patterns;
+}
+
+function newsSentiment(news) {
+  let good = 0, bad = 0, danger = 0, neutral = 0;
+  news.forEach(item => {
+    if (item.tag === 'GOOD') good++;
+    else if (item.tag === 'BAD') bad++;
+    else if (item.tag === 'DANGER') danger++;
+    else neutral++;
+  });
+  const score = Math.max(-30, Math.min(30, (good - bad) * 4 - danger * 12));
+  return {
+    score, good, bad, danger, neutral,
+    positive: good, negative: bad,
+    label: danger > 0 ? 'DANGER' : good > bad ? 'POSITIVE' : bad > good ? 'NEGATIVE' : 'NEUTRAL',
+    summary: danger > 0
+      ? '⚠ ' + danger + ' high-risk news items found — stay cautious'
+      : good > bad ? '🟢 ' + good + ' positive news' : bad > good ? '🔴 ' + bad + ' negative news' : 'News is neutral'
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Advanced indicators                                                 */
+/* ------------------------------------------------------------------ */
+function macd(values, fast = 12, slow = 26, signalPeriod = 9) {
+  const ef = ema(values, fast), es = ema(values, slow);
+  const line = values.map((_, i) => (ef[i] != null && es[i] != null) ? ef[i] - es[i] : null);
+  const sig = ema(line.filter(v => v !== null), signalPeriod);
+  const offset = line.findIndex(v => v !== null);
+  const signal = new Array(values.length).fill(null);
+  sig.forEach((v, i) => { if (offset + i < values.length) signal[offset + i] = v; });
+  const hist = line.map((v, i) => (v != null && signal[i] != null) ? v - signal[i] : null);
+  return { macd: line, signal, hist };
+}
+
+function bollinger(values, period = 20, mult = 2) {
+  const mid = ema(values, period);
+  const upper = new Array(values.length).fill(null), lower = new Array(values.length).fill(null);
+  for (let i = period - 1; i < values.length; i++) {
+    const slice = values.slice(i - period + 1, i + 1);
+    const mean = slice.reduce((a, b) => a + b, 0) / period;
+    const sd = Math.sqrt(slice.reduce((a, b) => a + (b - mean) ** 2, 0) / period);
+    upper[i] = mean + mult * sd; lower[i] = mean - mult * sd; mid[i] = mean;
+  }
+  return { upper, mid, lower };
+}
+
+function supertrend(candles, period = 10, mult = 3) {
+  const a = atr(candles, period);
+  const line = new Array(candles.length).fill(null), dir = new Array(candles.length).fill(null);
+  let trend = 1, prevUpper = Infinity, prevLower = -Infinity;
+  for (let i = period; i < candles.length; i++) {
+    const c = candles[i], at = a[i] || 0;
+    const mid = (c.high + c.low) / 2;
+    let upper = mid + mult * at, lower = mid - mult * at;
+    if (c.close > prevUpper) trend = 1;
+    else if (c.close < prevLower) trend = -1;
+    line[i] = trend === 1 ? lower : upper;
+    dir[i] = trend;
+    prevUpper = upper; prevLower = lower;
+  }
+  return { line, dir };
+}
+
+function adx(candles, period = 14) {
+  const out = new Array(candles.length).fill(null);
+  if (candles.length <= period) return out;
+  let tr = 0, pdm = 0, ndm = 0;
+  for (let i = 1; i <= period; i++) {
+    const c = candles[i], p = candles[i - 1];
+    const up = c.high - p.high, dn = p.low - c.low;
+    tr += Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+    if (up > dn && up > 0) pdm += up;
+    if (dn > up && dn > 0) ndm += dn;
+  }
+  let atrV = tr, pdi = 0, ndi = 0, dx = 0;
+  for (let i = period + 1; i < candles.length; i++) {
+    const c = candles[i], p = candles[i - 1];
+    const up = c.high - p.high, dn = p.low - c.low;
+    const t = Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+    atrV = atrV - atrV / period + t;
+    pdi = pdi - pdi / period + (up > dn && up > 0 ? up : 0);
+    ndi = ndi - ndi / period + (dn > up && dn > 0 ? dn : 0);
+    const plus = atrV ? 100 * pdi / atrV : 0, minus = atrV ? 100 * ndi / atrV : 0;
+    dx = plus + minus ? 100 * Math.abs(plus - minus) / (plus + minus) : 0;
+    out[i] = dx;
+  }
+  return out;
+}
+
+function stochastic(candles, period = 14, smooth = 3) {
+  const k = new Array(candles.length).fill(null), d = new Array(candles.length).fill(null);
+  for (let i = period - 1; i < candles.length; i++) {
+    const slice = candles.slice(i - period + 1, i + 1);
+    const hh = Math.max(...slice.map(x => x.high)), ll = Math.min(...slice.map(x => x.low));
+    k[i] = hh === ll ? 50 : (candles[i].close - ll) / (hh - ll) * 100;
+  }
+  const valid = k.map((v, i) => ({ v, i })).filter(x => x.v !== null);
+  const ds = ema(valid.map(x => x.v), smooth);
+  ds.forEach((v, j) => { if (valid[j]) d[valid[j].i] = v; });
+  return { k, d };
+}
+
+function obv(candles) {
+  const out = new Array(candles.length).fill(0);
+  for (let i = 1; i < candles.length; i++) {
+    out[i] = out[i - 1] + (candles[i].close > candles[i - 1].close ? candles[i].volume : candles[i].close < candles[i - 1].close ? -candles[i].volume : 0);
+  }
+  return out;
+}
+
+function vwap(candles) {
+  let pv = 0, vol = 0;
+  return candles.map(c => {
+    const v = c.volume || 0;
+    pv += ((c.high + c.low + c.close) / 3) * v; vol += v;
+    return vol ? pv / vol : c.close;
+  });
+}
+
+function patternHistory(candles, count = 6) {
+  const out = [];
+  for (let i = Math.max(2, candles.length - count); i < candles.length; i++) {
+    const found = detectPatterns(candles.slice(0, i + 1));
+    found.forEach(p => { if (p.name !== 'No clear pattern') out.push({ time: candles[i].time, ...p }); });
+  }
+  return out.slice(-15);
+}
+
+/* ------------------------------------------------------------------ */
+/* VISHWAJEET INDICATOR — multi-factor confluence engine               */
+/* Har factor weighted hai; signal + confidence + entry/target/stop.   */
+/* Note: koi bhi indicator 100% guaranteed nahi hota. Ye confluence     */
+/* probability batata hai, guarantee nahi. Risk manage karein.         */
+/* ------------------------------------------------------------------ */
+function vishwajeetModel(candles, closes, x) {
+  const i = candles.length - 1;
+  const price = closes[i];
+  const { e20, e50, e200, r14, m, bb, st, ax, sto, ob, a14, patterns, sentiment } = x;
+  const atrVal = a14[i] || price * 0.02;
+
+  const factors = [];
+  const add = (name, weight, bias, text) => factors.push({ name, weight, bias, text });
+  const sgn = v => v > 0 ? 1 : v < 0 ? -1 : 0;
+
+  // 1. EMA stack (trend)
+  let trendBias = 0, trendTxt = 'Mixed';
+  if (e20[i] != null && e50[i] != null) {
+    trendBias += price > e20[i] ? 1 : -1;
+    trendBias += e20[i] > e50[i] ? 1 : -1;
+    if (e200[i] != null) trendBias += price > e200[i] ? 1 : -1;
+    trendBias = Math.max(-1, Math.min(1, trendBias / 2));
+    trendTxt = trendBias > 0.4 ? 'Price above EMA stack' : trendBias < -0.4 ? 'Price below EMA stack' : 'Mixed EMA structure';
+  }
+  add('EMA trend', 22, trendBias, trendTxt);
+
+  // 2. MACD histogram + slope
+  let macdBias = 0, macdTxt = 'Flat';
+  if (m.hist[i] != null) {
+    macdBias = m.hist[i] > 0 ? 0.6 : -0.6;
+    if (m.hist[i - 1] != null) macdBias += m.hist[i] > m.hist[i - 1] ? 0.4 : -0.4;
+    macdBias = Math.max(-1, Math.min(1, macdBias));
+    macdTxt = (m.hist[i] > 0 ? 'Histogram +' : 'Histogram ') + m.hist[i].toFixed(2);
+  }
+  add('MACD', 14, macdBias, macdTxt);
+
+  // 3. RSI zone
+  let rsiBias = 0, rsiTxt = 'Neutral';
+  if (r14[i] != null) {
+    const r = r14[i];
+    rsiBias = r < 30 ? 1 : r < 42 ? 0.55 : r > 70 ? -1 : r > 58 ? -0.55 : 0;
+    rsiTxt = 'RSI ' + r.toFixed(1) + (r < 30 ? ' oversold' : r > 70 ? ' overbought' : '');
+  }
+  add('RSI 14', 12, rsiBias, rsiTxt);
+
+  // 4. Supertrend
+  const stBias = st.dir[i] != null ? (st.dir[i] > 0 ? 1 : -1) : 0;
+  add('Supertrend', 14, stBias, stBias > 0 ? 'Bullish trend' : stBias < 0 ? 'Bearish trend' : '—');
+
+  // 5. ADX trend strength (direction supertrend se)
+  const adxVal = ax[i] || 0;
+  const adxBias = adxVal >= 22 ? stBias * 0.8 : 0;
+  add('ADX strength', 8, adxBias, 'ADX ' + adxVal.toFixed(1) + (adxVal >= 25 ? ' strong' : adxVal < 18 ? ' weak' : ''));
+
+  // 6. Bollinger position (mean reversion)
+  let bbBias = 0, bbTxt = 'Inside bands';
+  if (bb.upper[i] != null && bb.lower[i] != null) {
+    if (price > bb.upper[i]) { bbBias = -0.7; bbTxt = 'Above upper band'; }
+    else if (price < bb.lower[i]) { bbBias = 0.7; bbTxt = 'Below lower band'; }
+    else {
+      const pos = (price - bb.lower[i]) / Math.max(0.0001, bb.upper[i] - bb.lower[i]);
+      bbBias = pos > 0.5 ? 0.25 : -0.25;
+      bbTxt = 'Band position ' + Math.round(pos * 100) + '%';
+    }
+  }
+  add('Bollinger', 8, bbBias, bbTxt);
+
+  // 7. Stochastic
+  let stochBias = 0, stochTxt = '—';
+  if (sto.k[i] != null) {
+    const k = sto.k[i];
+    stochBias = k < 20 ? 0.8 : k > 80 ? -0.8 : k < 45 ? 0.3 : k > 55 ? -0.3 : 0;
+    stochTxt = 'K ' + k.toFixed(1);
+  }
+  add('Stochastic', 6, stochBias, stochTxt);
+
+  // 8. OBV volume flow
+  let obvBias = 0, obvTxt = '—';
+  if (ob[i] != null && ob[i - 5] != null) {
+    obvBias = ob[i] > ob[i - 5] ? 0.9 : -0.9;
+    obvTxt = ob[i] > ob[i - 5] ? 'Volume flow rising' : 'Volume flow falling';
+  }
+  add('OBV flow', 8, obvBias, obvTxt);
+
+  // 9. Candlestick patterns
+  let patBias = 0;
+  const patNames = [];
+  (patterns || []).forEach(p => {
+    if (p.bias === 'bullish') { patBias += 0.6; patNames.push(p.name); }
+    else if (p.bias === 'bearish') { patBias -= 0.6; patNames.push(p.name); }
+  });
+  patBias = Math.max(-1, Math.min(1, patBias));
+  add('Candle pattern', 8, patBias, patNames.slice(0, 2).join(', ') || 'No clear pattern');
+
+  // 10. 20-bar breakout
+  const look = closes.slice(Math.max(0, i - 20), i);
+  const hi20 = look.length ? Math.max(...look) : price;
+  const lo20 = look.length ? Math.min(...look) : price;
+  let brkBias = 0, brkTxt = 'Inside range';
+  if (price > hi20) { brkBias = 1; brkTxt = '20-bar breakout (up)'; }
+  else if (price < lo20) { brkBias = -1; brkTxt = '20-bar breakdown (down)'; }
+  add('Breakout', 8, brkBias, brkTxt);
+
+  // 11. News sentiment
+  const newsScore = sentiment ? sentiment.score : 0;
+  add('News sentiment', 10, Math.max(-1, Math.min(1, newsScore / 25)), sentiment ? sentiment.label : 'No news');
+
+  // 12. Volume surge (direction of the day's candle)
+  let volBias = 0, volTxt = 'Normal volume';
+  const va = x.volAvg ? x.volAvg[i] : null;
+  if (va && candles[i].volume) {
+    const vr = candles[i].volume / va;
+    const up = closes[i] >= (candles[i - 1] ? candles[i - 1].close : closes[i]);
+    if (vr > 1.5) { volBias = up ? 0.8 : -0.8; volTxt = vr.toFixed(1) + '× average volume'; }
+    else if (vr < 0.6) { volBias = 0; volTxt = 'Low volume ' + vr.toFixed(1) + '×'; }
+  }
+  add('Volume surge', 10, volBias, volTxt);
+
+  // 13. 5-day momentum
+  let momBias = 0, momTxt = 'Flat';
+  const r5 = x.ret5 ? x.ret5[i] : null;
+  if (r5 != null) {
+    momBias = r5 > 5 ? 0.9 : r5 > 2 ? 0.5 : r5 < -5 ? -0.9 : r5 < -2 ? -0.5 : 0;
+    momTxt = (r5 >= 0 ? '+' : '') + r5.toFixed(1) + '% in 5 days';
+  }
+  add('5-day momentum', 10, momBias, momTxt);
+
+  // 14. Relative strength vs NIFTY (20-day)
+  let rsBias = 0, rsTxt = 'In line with market';
+  const r20 = x.ret20 ? x.ret20[i] : null;
+  if (r20 != null && x.mktRet20 != null) {
+    const rs = r20 - x.mktRet20;
+    rsBias = rs > 5 ? 0.8 : rs > 2 ? 0.4 : rs < -5 ? -0.8 : rs < -2 ? -0.4 : 0;
+    rsTxt = (rs >= 0 ? '+' : '') + rs.toFixed(1) + '% vs NIFTY (20d)';
+  }
+  add('Relative strength', 8, rsBias, rsTxt);
+
+  // 15. 52-week high/low position
+  let hlBias = 0, hlTxt = 'Mid-range';
+  const look52 = closes.slice(Math.max(0, i - 250), i + 1);
+  if (look52.length >= 60) {
+    const hi52 = Math.max(...look52), lo52 = Math.min(...look52);
+    if (hi52 > 0 && price >= hi52 * 0.97) { hlBias = 0.8; hlTxt = 'Near 52-week high'; }
+    else if (lo52 > 0 && price <= lo52 * 1.03) { hlBias = -0.8; hlTxt = 'Near 52-week low'; }
+  }
+  add('52-week position', 8, hlBias, hlTxt);
+
+  // Weighted score
+  const totalW = factors.reduce((a, f) => a + f.weight, 0) || 1;
+  let score = factors.reduce((a, f) => a + f.bias * f.weight, 0) / totalW * 100;
+  score = Math.max(-100, Math.min(100, score));
+
+  // Agreement = kitne factors overall direction se agree karte hain
+  const dirSign = score >= 0 ? 1 : -1;
+  const agreeW = factors.reduce((a, f) => a + (f.bias === 0 ? 0 : (sgn(f.bias) === dirSign ? f.weight : 0)), 0);
+  const activeW = factors.reduce((a, f) => a + (f.bias === 0 ? 0 : f.weight), 0) || 1;
+  const agreement = Math.round(agreeW / activeW * 100);
+
+  let signal = 'WAIT';
+  if (score >= 22 && agreement >= 58) signal = 'BUY';
+  else if (score <= -22 && agreement >= 58) signal = 'SELL';
+
+  const strength = Math.abs(score) >= 55 && agreement >= 70 ? 'STRONG'
+    : Math.abs(score) >= 35 ? 'MODERATE' : 'WEAK';
+  const confidence = Math.max(5, Math.min(95, Math.round(0.55 * agreement + 0.45 * Math.abs(score))));
+
+  // Entry / target / stop
+  const low5 = Math.min(...candles.slice(Math.max(0, i - 4)).map(c => c.low));
+  const high5 = Math.max(...candles.slice(Math.max(0, i - 4)).map(c => c.high));
+  let entry = price, target = price, stop = price;
+  if (signal === 'BUY') {
+    stop = Math.min(low5, price - atrVal * 1.1);
+    target = price + atrVal * 2.0;
+  } else if (signal === 'SELL') {
+    stop = Math.max(high5, price + atrVal * 1.1);
+    target = price - atrVal * 2.0;
+  } else {
+    target = price + (score >= 0 ? atrVal * 0.8 : -atrVal * 0.8);
+    stop = price + (score >= 0 ? -atrVal * 0.9 : atrVal * 0.9);
+  }
+  const risk = Math.abs(entry - stop) || 0.0001;
+  const reward = Math.abs(target - entry);
+  const rr = +(reward / risk).toFixed(2);
+  const targetPct = price ? +(((target - price) / price) * 100).toFixed(2) : 0;
+
+  // Historical BUY/SELL markers for chart
+  const quick = k => {
+    let s = 0, n = 0;
+    if (e20[k] != null) { s += closes[k] > e20[k] ? 1 : -1; n++; }
+    if (e20[k] != null && e50[k] != null) { s += e20[k] > e50[k] ? 1 : -1; n++; }
+    if (m.hist[k] != null) { s += m.hist[k] > 0 ? 1 : -1; n++; }
+    if (st.dir[k] != null) { s += st.dir[k] > 0 ? 1 : -1; n++; }
+    if (r14[k] != null) { s += r14[k] < 35 ? 1 : r14[k] > 65 ? -1 : 0; n++; }
+    if (ob[k] != null && ob[k - 5] != null) { s += ob[k] > ob[k - 5] ? 1 : -1; n++; }
+    return n ? s / n * 100 : 0;
+  };
+  const markers = [];
+  let prev = quick(Math.max(0, i - 150));
+  for (let k = Math.max(1, i - 150) + 1; k <= i; k++) {
+    const cur = quick(k);
+    if (prev < 20 && cur >= 20) markers.push({ time: candles[k].ts, position: 'belowBar', color: '#0ECB81', shape: 'arrowUp', text: 'BUY' });
+    else if (prev > -20 && cur <= -20) markers.push({ time: candles[k].ts, position: 'aboveBar', color: '#F6465D', shape: 'arrowDown', text: 'SELL' });
+    prev = cur;
+  }
+
+  // Backtest: isi logic ka historical win-rate (next 5 candles)
+  const bt = { trades: 0, wins: 0, horizon: 5 };
+  for (let k = Math.max(6, i - 160); k <= i - 5; k++) {
+    const q = quick(k);
+    if (q >= 20) { bt.trades++; if (closes[k + 5] > closes[k]) bt.wins++; }
+    else if (q <= -20) { bt.trades++; if (closes[k + 5] < closes[k]) bt.wins++; }
+  }
+  const winRate = bt.trades ? Math.round((bt.wins / bt.trades) * 100) : null;
+
+  // Pro backtest — ATR bracket (target 1.5R, stop 1R, 10-bar horizon).
+  // Stop pehle check hota hai (conservative), taaki number optimistic na ho.
+  const pro = { trades: 0, wins: 0, rr: 1.5, horizon: 10 };
+  for (let k = Math.max(20, i - 200); k <= i - 2; k++) {
+    const q = quick(k);
+    if (Math.abs(q) < 25) continue;
+    const atrK = a14[k] || closes[k] * 0.02;
+    const dir = q > 0 ? 1 : -1;
+    const entryK = closes[k];
+    const tgtK = entryK + dir * atrK * 1.5;
+    const stpK = entryK - dir * atrK * 1.0;
+    let won = false, lost = false;
+    for (let j = k + 1; j <= Math.min(i, k + 10); j++) {
+      const hi = candles[j].high, lo = candles[j].low;
+      if (dir > 0) {
+        if (lo <= stpK) { lost = true; break; }
+        if (hi >= tgtK) { won = true; break; }
+      } else {
+        if (hi >= stpK) { lost = true; break; }
+        if (lo <= tgtK) { won = true; break; }
+      }
+    }
+    if (won || lost) { pro.trades++; if (won) pro.wins++; }
+  }
+  const proWin = pro.trades ? Math.round((pro.wins / pro.trades) * 100) : null;
+  const proPF = pro.trades && pro.wins < pro.trades
+    ? +((pro.wins * 1.5) / Math.max(0.01, (pro.trades - pro.wins) * 1)).toFixed(2)
+    : (pro.wins ? 99 : null);
+
+  const summary = signal === 'BUY'
+    ? 'Vishwajeet: ' + strength + ' BUY setup — ' + agreement + '% of factors are bullish. Entry ₹' + entry.toFixed(2) + ', target ₹' + target.toFixed(2) + ', stop ₹' + stop.toFixed(2) + '.'
+    : signal === 'SELL'
+    ? 'Vishwajeet: ' + strength + ' SELL setup — ' + agreement + '% of factors are bearish. Entry ₹' + entry.toFixed(2) + ', target ₹' + target.toFixed(2) + ', stop ₹' + stop.toFixed(2) + '.'
+    : 'Vishwajeet: WAIT — mixed signals (' + agreement + '% agreement). Wait for a clear setup.';
+
+  return {
+    name: 'Vishwajeet Indicator',
+    signal, strength, score: +score.toFixed(1), confidence, agreement,
+    entry: +entry.toFixed(2), target: +target.toFixed(2), stop: +stop.toFixed(2),
+    targetPct, riskReward: rr, atr: +atrVal.toFixed(2),
+    factors: factors.map(f => ({ ...f, bias: +f.bias.toFixed(2) })),
+    backtest: { trades: bt.trades, wins: bt.wins, winRate, horizon: 5,
+      pro: { trades: pro.trades, wins: pro.wins, winRate: proWin, rr: pro.rr, horizon: pro.horizon, profitFactor: proPF } },
+    summary,
+    markers: markers.slice(-8),
+    disclaimer: 'Confluence-based probability, not a 100% guarantee. Always use a stop-loss.'
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Full real-data analysis                                             */
+/* ------------------------------------------------------------------ */
+const asOfStr = ts => new Date((ts + 19800) * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' IST';
+
+function normalizeCandles(list) {
+  const out = [];
+  (list || []).forEach(c => {
+    if (!c || typeof c !== 'object') return;
+    const t = Number(c.ts != null ? c.ts : c.time);
+    const o = Number(c.open), h = Number(c.high), l = Number(c.low), cl = Number(c.close);
+    if (!isFinite(t) || t <= 0) return;
+    if (!isFinite(o) || !isFinite(h) || !isFinite(l) || !isFinite(cl)) return;
+    if (o <= 0 || cl <= 0) return;
+    out.push({
+      ts: t, time: t, display: c.display || asOfStr(t),
+      open: o, high: Math.max(h, o, cl), low: Math.min(l, o, cl), close: cl,
+      volume: Number(c.volume) || 0
+    });
+  });
+  // LightweightCharts ko strictly ascending, duplicate-free time chahiye
+  out.sort((a, b) => a.ts - b.ts);
+  const dedup = [];
+  for (const c of out) {
+    if (dedup.length && dedup[dedup.length - 1].ts === c.ts) dedup[dedup.length - 1] = c;
+    else dedup.push(c);
+  }
+  return dedup;
+}
+
+async function baseData(sym, base, opts = {}) {
+  const b = BASE_TF[base];
+  return cached('base:' + (opts.world ? 'W:' : '') + sym + ':' + base, b.intraday ? 60 * 1000 : 10 * 60 * 1000, async () =>
+    parseChart(await yahooFor(sym, b.range, b.interval, opts), b.intraday));
+}
+
+/* Kisi bhi timeframe ke candles — tick wale live buffer se, baaki Yahoo base se */
+async function candlesForTf(sym, tf, opts = {}) {
+  const def = TFS[tf] || TFS['1d'];
+  if (def.kind === 'tick' || def.kind === 'tickn') {
+    // World stock par NSE ka tick feed nahi chalega — 1 minute candles do.
+    if (opts.world) {
+      const one = TFS['1m'];
+      const b = await baseData(sym, one.base, opts);
+      return { ...b, candles: normalizeCandles(aggregateCandles(b.candles, one)) };
+    }
+    let f = feedFor(sym);
+    if (!f) {
+      // analysis maangte hi feed shuru — bars jaldi banne lagte hain
+      const ex = /\.BO$/.test(sym) ? 'BSE' : 'NSE';
+      const base = sym.replace(/\.(NS|BO)$/, '');
+      f = getFeed(sym, base, ex);
+      f.lastHit = Date.now();
+      startFeed(f);
+    }
+    let price = f.price != null ? f.price : null;
+    let prev = f.prev != null ? f.prev : null;
+    let nm = f.name || sym.replace(/\.(NS|BO)$/, '');
+    if (price == null) {
+      // stream abhi shuru nahi hua — ek live quote se price le lo
+      try {
+        const q = await cached('liveq:' + sym, 4000, async () => parseChart(await yahooFor(sym, '1d', '1m')));
+        price = q.price; prev = q.previousClose; nm = q.name || nm;
+      } catch (e) { /* offline */ }
+    }
+    const candles = normalizeCandles(f ? candlesFromTicks(f.ticks, def) : []);
+    return {
+      candles, price, previousClose: prev, name: nm,
+      currency: 'INR', marketState: f ? f.state : '',
+      change: prev != null && price != null ? price - prev : 0,
+      changePercent: prev ? ((price - prev) / prev) * 100 : 0,
+      ts: (f && f.ts) || Math.floor(Date.now() / 1000)
+    };
+  }  const base = await baseData(sym, def.base, opts);
+  const candles = normalizeCandles(aggregateCandles(base.candles, def));
+  return { ...base, candles };
+}
+
+/* ------------------------------------------------------------------ */
+/* Next-session trade plan: pivot levels + ATR targets, both directions */
+/* ------------------------------------------------------------------ */
+function nextSessionLabel() {
+  const d = new Date();
+  do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+  return d.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' });
+}
+
+function buildTradePlan(dailyCandles, price, sentiment, vish) {
+  const cs = (dailyCandles || []).filter(c => c && c.close != null && c.high != null && c.low != null);
+  if (cs.length < 5 || !price) return null;
+  const n = cs.length;
+  const last = cs[n - 1];
+  const prev = cs[n - 2] || last;
+  const H = last.high, L = last.low, C = last.close;
+  const P = (H + L + C) / 3;
+  const R1 = 2 * P - L, R2 = P + (H - L), R3 = H + 2 * (P - L);
+  const S1 = 2 * P - H, S2 = P - (H - L), S3 = L - 2 * (H - P);
+  const a14 = atr(cs, 14);
+  const atrVal = a14[n - 1] || price * 0.02;
+  const look = cs.slice(Math.max(0, n - 20));
+  const hi20 = Math.max(...look.map(c => c.high));
+  const lo20 = Math.min(...look.map(c => c.low));
+  const r2 = v => +Number(v).toFixed(2);
+  const pctFrom = (base, v) => base ? +(((v - base) / base) * 100).toFixed(2) : 0;
+  const pct = v => pctFrom(price, v);
+  const pctStr = v => (v >= 0 ? '+' : '') + v;
+
+  // One risk unit = 0.8 x ATR, kept inside 0.6%-3% of price so it stays tradable.
+  const risk = Math.max(atrVal * 0.8, price * 0.006);
+  const riskUsed = Math.min(risk, price * 0.03);
+
+  // Upside plan: buy only after a break above the trigger.
+  const upTrigger = Math.max(prev.high, R1, price + atrVal * 0.15);
+  const upStop = upTrigger - riskUsed;
+  const upT1 = upTrigger + riskUsed * 1.5;
+  const upT2 = upTrigger + riskUsed * 2.5;
+  const upT3 = upTrigger + riskUsed * 4;
+  const upRisk = Math.max(0.01, upTrigger - upStop);
+  const upRR = Math.max(0, (upT2 - upTrigger) / upRisk);
+
+  // Downside plan: sell/short only after a break below the trigger.
+  const downTrigger = Math.min(prev.low, S1, price - atrVal * 0.15);
+  const downStop = downTrigger + riskUsed;
+  const downT1 = downTrigger - riskUsed * 1.5;
+  const downT2 = downTrigger - riskUsed * 2.5;
+  const downT3 = downTrigger - riskUsed * 4;
+  const downRisk = Math.max(0.01, downStop - downTrigger);
+  const downRR = Math.max(0, (downTrigger - downT2) / downRisk);
+
+  const ns = sentiment ? sentiment.score : 0;
+  const newsBias = ns > 6 ? 'POSITIVE' : ns < -6 ? 'NEGATIVE' : 'NEUTRAL';
+  let primary = 'RANGE';
+  if (vish && vish.signal === 'BUY') primary = 'UP';
+  else if (vish && vish.signal === 'SELL') primary = 'DOWN';
+  else if (newsBias === 'POSITIVE') primary = 'UP';
+  else if (newsBias === 'NEGATIVE') primary = 'DOWN';
+
+  const win = vish && vish.backtest && vish.backtest.winRate != null ? vish.backtest.winRate : null;
+
+  const up = {
+    trigger: r2(upTrigger), stop: r2(upStop),
+    targets: [r2(upT1), r2(upT2), r2(upT3)],
+    fromPrice: { t1: pctFrom(upTrigger, upT1), t2: pctFrom(upTrigger, upT2), t3: pctFrom(upTrigger, upT3), stop: pctFrom(upTrigger, upStop) },
+    rr: +upRR.toFixed(2),
+    book: 'Book 50% at Target 1, 30% at Target 2, trail the rest to Target 3.'
+  };
+  const down = {
+    trigger: r2(downTrigger), stop: r2(downStop),
+    targets: [r2(downT1), r2(downT2), r2(downT3)],
+    fromPrice: { t1: pctFrom(downTrigger, downT1), t2: pctFrom(downTrigger, downT2), t3: pctFrom(downTrigger, downT3), stop: pctFrom(downTrigger, downStop) },
+    rr: +downRR.toFixed(2),
+    book: 'Cover 50% at Target 1, 30% at Target 2, trail the rest to Target 3.'
+  };
+
+  const notes = [
+    'Buy only above ₹' + up.trigger + '; stop-loss ₹' + up.stop + '. First target ₹' + up.targets[0] + ' (' + pctStr(up.fromPrice.t1) + '%).',
+    'Sell/short only below ₹' + down.trigger + '; stop-loss ₹' + down.stop + '. First target ₹' + down.targets[0] + ' (' + pctStr(down.fromPrice.t1) + '%).',
+    newsBias === 'POSITIVE'
+      ? 'News is positive. If it stays positive, the stronger upside target is ₹' + up.targets[1] + ' (' + pctStr(up.fromPrice.t2) + '%).'
+      : newsBias === 'NEGATIVE'
+      ? 'News is negative. If it stays negative, the stronger downside target is ₹' + down.targets[1] + ' (' + pctStr(down.fromPrice.t2) + '%).'
+      : 'News is mixed. Trade only after price breaks the trigger level in either direction.',
+    'If neither target nor stop is hit, exit by 3:15 PM IST. Do not hold a losing intraday position overnight.',
+    win != null
+      ? 'Historical backtest win-rate: ' + win + '% on ' + (vish.backtest.trades || 0) + ' trades. This is not a guarantee.'
+      : 'No reliable win-rate is available for this timeframe. Treat these as reference levels, not certainty.'
+  ];
+
+  return {
+    session: nextSessionLabel(),
+    basis: 'Latest daily candle pivot + ATR(14) + 20-day high/low + news sentiment',
+    atr: r2(atrVal), pivot: r2(P),
+    r1: r2(R1), r2: r2(R2), r3: r2(R3),
+    s1: r2(S1), s2: r2(S2), s3: r2(S3),
+    hi20: r2(hi20), lo20: r2(lo20),
+    newsBias, newsScore: ns, primary,
+    up, down,
+    newsUpTarget: up.targets[1], newsDownTarget: down.targets[1],
+    notes,
+    disclaimer: 'Levels are calculated from real price data and volatility. Markets can gap or reverse; no level is guaranteed. Not financial advice.'
+  };
+}
+
+/* ==================================================================== */
+/* AI + VISHWAJEET STRATEGY ENGINE                                      */
+/* -------------------------------------------------------------------- */
+/* Rule-based ensemble on REAL Yahoo candles: trend + momentum +        */
+/* structure + volume + news, cross-checked with the Vishwajeet model.  */
+/* Every signal carries a hard stop, a walk-forward backtest and an     */
+/* honest daily-loss limit. No system can guarantee profit or zero      */
+/* loss — the numbers here are measured, never promised.                */
+/* ==================================================================== */
+
+const STRATEGY_PROFILES = {
+  safe:       { label: 'Safe',       riskPct: 0.5, goalPct: 2.0, lossPct: 1.0, maxTrades: 2, maxLeverage: 1 },
+  balanced:   { label: 'Balanced',   riskPct: 1.0, goalPct: 3.0, lossPct: 1.5, maxTrades: 3, maxLeverage: 1 },
+  aggressive: { label: 'Aggressive', riskPct: 2.0, goalPct: 6.0, lossPct: 3.0, maxTrades: 3, maxLeverage: 2 }
+};
+
+/* Liquid large names the auto-scanner looks at. Custom lists can be passed. */
+const LARGE_SYMBOLS = ['RELIANCE', 'HDFCBANK', 'ICICIBANK', 'INFY', 'TCS', 'SBIN', 'AXISBANK', 'KOTAKBANK',
+  'LT', 'ITC', 'BHARTIARTL', 'TATAMOTORS', 'TATASTEEL', 'MARUTI', 'SUNPHARMA', 'BAJFINANCE',
+  'HINDALCO', 'ADANIENT', 'ONGC', 'NTPC', 'POWERGRID', 'WIPRO', 'HCLTECH', 'JSWSTEEL', 'TITAN',
+  'ULTRACEMCO', 'ASIANPAINT', 'NESTLEIND', 'TECHM', 'INDUSINDBK', 'BAJAJFINSV', 'ADANIPORTS',
+  'COALINDIA', 'DRREDDY', 'CIPLA', 'DIVISLAB', 'EICHERMOT', 'HEROMOTOCO', 'M&M', 'TATACONSUM',
+  'GRASIM', 'HINDUNILVR', 'BRITANNIA', 'APOLLOHOSP', 'BPCL', 'IOC', 'GAIL', 'VEDL', 'DLF', 'ZOMATO'];
+/* Liquid low-priced names (mostly under ₹200). These move more in a day,
+   so they are where a 7%+ intraday move is realistically possible. */
+const SMALL_SYMBOLS = ['YESBANK', 'IDEA', 'SUZLON', 'IRFC', 'NHPC', 'SJVN', 'IREDA', 'PNB', 'CANBK',
+  'BANKINDIA', 'IOB', 'CENTRALBK', 'UCOBANK', 'MAHABANK', 'PSB', 'BANDHANBNK', 'SAIL', 'NMDC',
+  'HUDCO', 'NBCC', 'IRCON', 'RCF', 'TRIDENT', 'GMRAIRPORT', 'INOXWIND', 'IOC', 'GAIL', 'TATASTEEL',
+  'ADANIPOWER', 'BAJAJHFL', 'NTPCGREEN', 'CESC', 'RENUKA', 'HCC', 'RTNPOWER', 'RPOWER', 'JPPOWER',
+  'GTLINFRA', 'MMTC', 'GSFC'];
+const SCAN_SYMBOLS = LARGE_SYMBOLS.concat(SMALL_SYMBOLS);
+
+const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function strategyFeatures(cs) {
+  const closes = cs.map(c => c.close);
+  const e9 = ema(closes, 9);
+  const e20 = ema(closes, 20), e50 = ema(closes, 50), e200 = ema(closes, 200);
+  const r14 = rsi(closes, 14), m = macd(closes), bb = bollinger(closes);
+  const st = supertrend(cs), ax = adx(cs), sto = stochastic(cs), ob = obv(cs), a14 = atr(cs, 14);
+  const volAvg = new Array(cs.length).fill(null);
+  let run = 0;
+  for (let i = 0; i < cs.length; i++) {
+    run += cs[i].volume || 0;
+    if (i >= 20) run -= cs[i - 20].volume || 0;
+    volAvg[i] = i >= 20 ? run / 20 : null;
+  }
+  const ret5 = new Array(cs.length).fill(null);
+  const ret20 = new Array(cs.length).fill(null);
+  for (let i = 0; i < cs.length; i++) {
+    if (i >= 5 && cs[i - 5].close) ret5[i] = ((cs[i].close - cs[i - 5].close) / cs[i - 5].close) * 100;
+    if (i >= 20 && cs[i - 20].close) ret20[i] = ((cs[i].close - cs[i - 20].close) / cs[i - 20].close) * 100;
+  }
+  return { closes, e9, e20, e50, e200, r14, m, bb, st, ax, sto, ob, a14, volAvg, ret5, ret20 };
+}
+
+function strategyRegime(f, i) {
+  const axV = f.ax[i] || 0;
+  const price = f.closes[i];
+  const up = f.e20[i] != null && f.e50[i] != null && f.e200[i] != null &&
+    price > f.e20[i] && f.e20[i] > f.e50[i] && f.e50[i] > f.e200[i];
+  const dn = f.e20[i] != null && f.e50[i] != null && f.e200[i] != null &&
+    price < f.e20[i] && f.e20[i] < f.e50[i] && f.e50[i] < f.e200[i];
+  if (up && axV >= 18) return 'UPTREND';
+  if (dn && axV >= 18) return 'DOWNTREND';
+  if (up) return 'UPTREND-WEAK';
+  if (dn) return 'DOWNTREND-WEAK';
+  return 'RANGE';
+}
+
+/* Composite AI score at bar i. Range -100..+100. */
+function strategyScoreAt(f, cs, i, newsScore, mktRet20) {
+  const price = f.closes[i];
+  const A = f.a14[i] || price * 0.02;
+  const atrPct = price ? (A / price) * 100 : 0;
+  const parts = [];
+  let score = 0;
+  const add = (name, pts, text) => { score += pts; parts.push({ name, pts: +pts.toFixed(1), text }); };
+  const trendUp = f.e20[i] != null ? price > f.e20[i] : true;
+
+  // 1) trend (±34)
+  if (f.e20[i] != null) add('EMA 20', price > f.e20[i] ? 10 : -10, price > f.e20[i] ? 'Price above EMA 20' : 'Price below EMA 20');
+  if (f.e20[i] != null && f.e50[i] != null) add('EMA 20/50', f.e20[i] > f.e50[i] ? 9 : -9, f.e20[i] > f.e50[i] ? 'EMA 20 above EMA 50' : 'EMA 20 below EMA 50');
+  if (f.e50[i] != null && f.e200[i] != null) add('EMA 50/200', f.e50[i] > f.e200[i] ? 7 : -7, f.e50[i] > f.e200[i] ? 'Long-term trend up' : 'Long-term trend down');
+  if (f.st.dir[i] != null) add('Supertrend', f.st.dir[i] > 0 ? 8 : -8, f.st.dir[i] > 0 ? 'Supertrend bullish' : 'Supertrend bearish');
+
+  // 2) momentum (±20)
+  if (f.m.hist[i] != null) {
+    const prev = f.m.hist[i - 1];
+    add('MACD histogram', f.m.hist[i] > 0 ? 7 : -7, f.m.hist[i] > 0 ? 'Positive' : 'Negative');
+    if (prev != null) {
+      const rising = f.m.hist[i] > prev;
+      add('MACD slope', f.m.hist[i] > 0 ? (rising ? 5 : 1) : (rising ? -1 : -5), rising ? 'Rising' : 'Falling');
+    }
+  }
+  if (f.r14[i] != null) {
+    const r = f.r14[i];
+    if (r <= 30) add('RSI 14', 8, 'Oversold ' + r.toFixed(1));
+    else if (r >= 80) add('RSI 14', -6, 'Very overbought ' + r.toFixed(1));
+    else if (r >= 70) add('RSI 14', trendUp ? 3 : -4, 'Strong momentum RSI ' + r.toFixed(1));
+    else add('RSI 14', (r - 50) * 0.24, 'RSI ' + r.toFixed(1));
+  }
+  if (f.sto.k[i] != null && f.sto.d[i] != null) {
+    if (f.sto.k[i] > f.sto.d[i] && f.sto.k[i] < 80) add('Stochastic', 4, 'Bullish cross');
+    else if (f.sto.k[i] < f.sto.d[i] && f.sto.k[i] > 20) add('Stochastic', -4, 'Bearish cross');
+  }
+  if (f.bb.upper[i] != null && f.bb.lower[i] != null) {
+    if (price > f.bb.upper[i]) add('Bollinger', -3, 'Above upper band (stretched)');
+    else if (price < f.bb.lower[i]) add('Bollinger', 3, 'Below lower band (stretched)');
+  }
+
+  // 3) structure (±14)
+  const window = cs.slice(Math.max(0, i - 20), i);
+  if (window.length >= 5) {
+    const hi20 = Math.max(...window.map(c => c.high));
+    const lo20 = Math.min(...window.map(c => c.low));
+    if (price > hi20) add('20-bar breakout', 10, 'New 20-bar high');
+    else if (price < lo20) add('20-bar breakdown', -10, 'New 20-bar low');
+    else add('Range position', price > (hi20 + lo20) / 2 ? 2 : -2, price > (hi20 + lo20) / 2 ? 'Upper half of range' : 'Lower half of range');
+    const hh = i >= 2 && cs[i].high > cs[i - 1].high && cs[i - 1].high > cs[i - 2].high;
+    const ll = i >= 2 && cs[i].low < cs[i - 1].low && cs[i - 1].low < cs[i - 2].low;
+    if (hh) add('Bar structure', 4, 'Higher highs');
+    else if (ll) add('Bar structure', -4, 'Lower lows');
+  }
+
+  // 4) volume + momentum burst + relative strength + 52-week + ADX
+  if (f.ob[i] != null && f.ob[i - 5] != null) add('OBV flow', f.ob[i] > f.ob[i - 5] ? 4 : -4, f.ob[i] > f.ob[i - 5] ? 'Rising' : 'Falling');
+  const va = f.volAvg[i];
+  const vr = (va && cs[i].volume) ? cs[i].volume / va : 0;
+  if (vr > 2) add('Volume surge', trendUp ? 8 : -8, vr.toFixed(1) + '× 20-bar average');
+  else if (vr > 1.5) add('Volume surge', trendUp ? 5 : -5, vr.toFixed(1) + '× 20-bar average');
+  else if (vr > 0 && vr < 0.6) add('Volume', -2, 'Low volume ' + vr.toFixed(1) + '×');
+  const ret5 = f.ret5 ? f.ret5[i] : null;
+  if (ret5 != null) {
+    if (ret5 > 5) add('5-day momentum', 6, '+' + ret5.toFixed(1) + '% in 5 days');
+    else if (ret5 < -5) add('5-day momentum', -6, ret5.toFixed(1) + '% in 5 days');
+  }
+  const dayRange = cs[i].high - cs[i].low;
+  if (dayRange > 0) {
+    const closePos = (cs[i].close - cs[i].low) / dayRange;
+    if (closePos > 0.75) add('Strong close', 4, 'Closed near day high');
+    else if (closePos < 0.25) add('Weak close', -4, 'Closed near day low');
+  }
+  if (i >= 1 && cs[i - 1].close) {
+    const gap = ((cs[i].open - cs[i - 1].close) / cs[i - 1].close) * 100;
+    if (gap > 1.5 && cs[i].close > cs[i].open) add('Gap & go', 4, 'Gap up ' + gap.toFixed(1) + '% held');
+    else if (gap < -1.5 && cs[i].close < cs[i].open) add('Gap down', -4, 'Gap down ' + gap.toFixed(1) + '% held');
+  }
+  const ret20 = f.ret20 ? f.ret20[i] : null;
+  if (ret20 != null && mktRet20 != null) {
+    const rs = ret20 - mktRet20;
+    if (rs > 5) add('Relative strength', 5, '+' + rs.toFixed(1) + '% vs NIFTY (20d)');
+    else if (rs < -5) add('Relative strength', -5, rs.toFixed(1) + '% vs NIFTY (20d)');
+  }
+  const look52 = cs.slice(Math.max(0, i - 250), i + 1);
+  if (look52.length >= 60) {
+    const hi52 = Math.max(...look52.map(c => c.high));
+    const lo52 = Math.min(...look52.map(c => c.low));
+    if (hi52 > 0 && price >= hi52 * 0.97) add('52-week high', 5, 'Near 52-week high');
+    else if (lo52 > 0 && price <= lo52 * 1.03) add('52-week low', -5, 'Near 52-week low');
+  }
+  const axV = f.ax[i] || 0;
+  if (axV >= 25) add('ADX', trendUp ? 5 : -5, 'Strong trend ADX ' + axV.toFixed(1));
+  else if (axV > 0 && axV < 15) add('ADX', -3, 'Choppy ADX ' + axV.toFixed(1));
+
+  // 5) volatility / range potential for a 7% move
+  if (atrPct > 8) add('Volatility', -4, 'Very high ATR ' + atrPct.toFixed(1) + '%');
+  else if (atrPct >= 3) add('Range potential', 3, 'ATR ' + atrPct.toFixed(1) + '% — enough room for 7%');
+  else if (atrPct > 0 && atrPct < 1) add('Range potential', -3, 'ATR ' + atrPct.toFixed(1) + '% — too slow for 7%');
+
+  // 6) news (±12)
+  if (newsScore) {
+    const ns = clampNum(newsScore * 0.5, -12, 12);
+    add('News sentiment', ns, newsScore > 0 ? 'Positive news flow' : 'Negative news flow');
+  }
+
+  score = clampNum(score, -100, 100);
+  return { score, parts, atr: A, atrPct: +atrPct.toFixed(2) };
+}
+
+/* AI + Vishwajeet must not fight each other. Strong AI alone can trade,
+   but only above 30 points; a direct opposite reading means no trade. */
+function strategyDecide(score, regime, vdir) {
+  const aiDir = score >= 26 ? 1 : score <= -26 ? -1 : 0;
+  let dir = aiDir, conflict = false;
+  if (vdir && dir && vdir !== dir) { conflict = true; dir = 0; }
+  if (vdir && !dir) dir = vdir;
+  if (!vdir && Math.abs(score) < 34) dir = 0;
+  if (regime === 'UPTREND' && dir < 0) dir = 0;
+  if (regime === 'DOWNTREND' && dir > 0) dir = 0;
+  return { dir, conflict, aiDir };
+}
+
+/* Entry / stop / three targets. Risk is capped at 6% so a gap can never
+   turn one trade into an account-ending event. */
+function strategyLevels(cs, i, dir, A) {
+  const price = cs[i].close;
+  const recent = cs.slice(Math.max(0, i - 5), i + 1);
+  const r2 = v => +Number(v).toFixed(2);
+  if (dir > 0) {
+    const swingLow = Math.min(...recent.map(c => c.low));
+    let stop = Math.min(swingLow - A * 0.2, price - A * 1.0);
+    stop = Math.max(stop, price * 0.94);
+    stop = Math.min(stop, price - A * 0.35);
+    const R = Math.max(price - stop, price * 0.003);
+    return {
+      entry: r2(price), stop: r2(stop), t1: r2(price + R), t2: r2(price + R * 1.8), t3: r2(price + R * 3.0),
+      rr: 1.8, riskPct: +((R / price) * 100).toFixed(2), atr: r2(A),
+      trailing: [
+        'Book 50% at Target 1 and move the stop to entry — the rest becomes a risk-free trade.',
+        'Book 25% at Target 2, then trail the last part ' + r2(A * 0.8) + ' below the highest price.',
+        'Exit the rest at Target 3, on the trailing stop, or by 3:15 PM IST.'
+      ]
+    };
+  }
+  const swingHigh = Math.max(...recent.map(c => c.high));
+  let stop = Math.max(swingHigh + A * 0.2, price + A * 1.0);
+  stop = Math.min(stop, price * 1.06);
+  stop = Math.max(stop, price + A * 0.35);
+  const R = Math.max(stop - price, price * 0.003);
+  return {
+    entry: r2(price), stop: r2(stop), t1: r2(price - R), t2: r2(price - R * 1.8), t3: r2(price - R * 3.0),
+    rr: 1.8, riskPct: +((R / price) * 100).toFixed(2), atr: r2(A),
+    trailing: [
+      'Book 50% at Target 1 and move the stop to entry — the rest becomes a risk-free trade.',
+      'Book 25% at Target 2, then trail the last part ' + r2(A * 0.8) + ' above the lowest price.',
+      'Exit the rest at Target 3, on the trailing stop, or by 3:15 PM IST.'
+    ]
+  };
+}
+
+/* Walk-forward test of the EXACT plan shown on screen:
+   50% booked at Target 1 + stop to entry, rest at Target 2, max 12 bars.
+   Stop is checked BEFORE target (conservative). */
+function strategyBacktest(cs, f) {
+  const maxBars = 12;
+  const list = [];
+  let k = Math.max(60, cs.length - 300);
+  while (k < cs.length - 2) {
+    const sc = strategyScoreAt(f, cs, k, 0).score;
+    const regime = strategyRegime(f, k);
+    let dir = sc >= 26 ? 1 : sc <= -26 ? -1 : 0;
+    if (regime === 'UPTREND' && dir < 0) dir = 0;
+    if (regime === 'DOWNTREND' && dir > 0) dir = 0;
+    if (!dir) { k++; continue; }
+    const A = f.a14[k] || cs[k].close * 0.02;
+    const lv = strategyLevels(cs, k, dir, A);
+    const entry = cs[k + 1].open || cs[k].close;
+    const R = Math.abs(lv.entry - lv.stop) || A;
+    let stop = lv.stop, half = false, pnlR = null, exitBar = k + 1;
+    for (let j = k + 1; j <= Math.min(cs.length - 1, k + maxBars); j++) {
+      const hi = cs[j].high, lo = cs[j].low;
+      if (dir > 0) {
+        if (lo <= stop) {
+          pnlR = half ? 0.5 + 0.5 * ((stop - entry) / R) : (stop - entry) / R;
+          exitBar = j; break;
+        }
+        if (!half && hi >= lv.t1) { half = true; stop = entry; }
+        if (half && hi >= lv.t2) { pnlR = 0.5 + 0.5 * ((lv.t2 - entry) / R); exitBar = j; break; }
+      } else {
+        if (hi >= stop) {
+          pnlR = half ? 0.5 + 0.5 * ((entry - stop) / R) : (entry - stop) / R;
+          exitBar = j; break;
+        }
+        if (!half && lo <= lv.t1) { half = true; stop = entry; }
+        if (half && lo <= lv.t2) { pnlR = 0.5 + 0.5 * ((entry - lv.t2) / R); exitBar = j; break; }
+      }
+    }
+    if (pnlR == null) {
+      const j = Math.min(cs.length - 1, k + maxBars);
+      const rNow = dir > 0 ? (cs[j].close - entry) / R : (entry - cs[j].close) / R;
+      pnlR = half ? 0.5 + 0.5 * rNow : rNow;
+      exitBar = j;
+    }
+    list.push({ score: Math.round(sc), pnlR: +pnlR.toFixed(2), bars: exitBar - k, side: dir > 0 ? 'LONG' : 'SHORT' });
+    k = Math.max(exitBar + 1, k + 1);
+  }
+
+  let wins = 0, sumWin = 0, sumLoss = 0, sum = 0, best = null, worst = null, bars = 0;
+  list.forEach(t => {
+    sum += t.pnlR; bars += t.bars;
+    if (t.pnlR > 0) { wins++; sumWin += t.pnlR; } else { sumLoss += t.pnlR; }
+    if (best == null || t.pnlR > best) best = t.pnlR;
+    if (worst == null || t.pnlR < worst) worst = t.pnlR;
+  });
+  let eq = 0, peak = 0, maxDD = 0;
+  list.forEach(t => { eq += t.pnlR; if (eq > peak) peak = eq; maxDD = Math.min(maxDD, eq - peak); });
+
+  const bucketDefs = [
+    { name: 'Strong bull (score ≥ 40)', min: 40, max: 101 },
+    { name: 'Bull (22 to 40)', min: 22, max: 40 },
+    { name: 'Strong bear (score ≤ -40)', min: -101, max: -40 },
+    { name: 'Bear (-40 to -22)', min: -40, max: -22 }
+  ];
+  const buckets = bucketDefs.map(b => {
+    const sub = list.filter(t => t.score >= b.min && t.score < b.max);
+    const w = sub.filter(t => t.pnlR > 0).length;
+    const sw = sub.reduce((a, t) => a + (t.pnlR > 0 ? t.pnlR : 0), 0);
+    const sl = sub.reduce((a, t) => a + (t.pnlR < 0 ? t.pnlR : 0), 0);
+    return {
+      name: b.name, min: b.min, max: b.max, trades: sub.length,
+      winRate: sub.length ? Math.round((w / sub.length) * 100) : null,
+      avgR: sub.length ? +(sub.reduce((a, t) => a + t.pnlR, 0) / sub.length).toFixed(2) : null,
+      profitFactor: sl ? +(sw / Math.abs(sl)).toFixed(2) : (sw ? 99 : null)
+    };
+  });
+
+  const n = list.length;
+  return {
+    trades: n,
+    wins,
+    winRate: n ? Math.round((wins / n) * 100) : null,
+    profitFactor: sumLoss ? +(sumWin / Math.abs(sumLoss)).toFixed(2) : (sumWin ? 99 : null),
+    expectancyR: n ? +(sum / n).toFixed(2) : null,
+    avgWinR: wins ? +(sumWin / wins).toFixed(2) : null,
+    avgLossR: (n - wins) ? +(sumLoss / (n - wins)).toFixed(2) : null,
+    maxDrawdownR: +maxDD.toFixed(2),
+    bestR: best, worstR: worst,
+    avgBars: n ? +(bars / n).toFixed(1) : null,
+    buckets,
+    note: 'Walk-forward test on the last ' + n + ' signals of this stock (daily candles, stop checked before target). Past results do not repeat automatically.'
+  };
+}
+
+async function strategyForSymbol(base, ex, opts = {}) {
+  const ySym = ex === 'BSE' ? base + '.BO' : base;
+  const hist = await baseData(ySym, '1d');
+  const cs = normalizeCandles(hist.candles);
+  const profileKey = STRATEGY_PROFILES[opts.profile] ? opts.profile : 'balanced';
+  const prof = STRATEGY_PROFILES[profileKey];
+  const capital = Math.max(1000, Math.min(1000000000, Number(opts.capital) || 100000));
+  if (cs.length < 80) {
+    // New listing / very short history: say so honestly instead of failing.
+    const px = +(Number(hist.price) || (cs.length ? cs[cs.length - 1].close : 0)).toFixed(2);
+    return {
+      ok: true, symbol: base, exchange: ex, name: hist.name || base,
+      price: px,
+      change: +(Number(hist.change) || 0).toFixed(2),
+      changePercent: +(Number(hist.changePercent) || 0).toFixed(2),
+      asOf: cs.length ? asOfStr(cs[cs.length - 1].ts) : '',
+      updated: Date.now(),
+      decision: 'WAIT', regime: 'LIMITED DATA', levels: null,
+      size: { capital, riskPct: prof.riskPct, riskAmount: +(capital * prof.riskPct / 100).toFixed(0), qty: 0, value: 0, riskPerShare: 0 },
+      ai: {
+        score: 0, confidence: 0, match: 'Not enough daily history for a signal', conflict: false,
+        factors: [], atrPct: 0,
+        vishwajeet: { signal: 'WAIT', score: 0, agreement: 0, strength: '—' },
+        similarSetups: null
+      },
+      backtest: {
+        trades: 0, wins: 0, winRate: null, profitFactor: null, expectancyR: null,
+        avgWinR: null, avgLossR: null, maxDrawdownR: 0, bestR: null, worstR: null,
+        avgBars: null, buckets: [], note: 'Not enough daily candles to test.'
+      },
+      goal: {
+        profile: profileKey, profileLabel: prof.label, dailyGoalPct: prof.goalPct,
+        dailyGoalAmount: +(capital * prof.goalPct / 100).toFixed(0),
+        dailyLossPct: prof.lossPct, dailyLossAmount: +(capital * prof.lossPct / 100).toFixed(0),
+        maxTrades: prof.maxTrades, avgWinR: 1.4, neededWinRate: 0, realisticDailyPct: 0,
+        note: 'This stock has fewer than 80 daily candles (new listing). The strategy needs more history before it gives a signal.'
+      },
+      news: { score: 0, label: 'NEUTRAL', summary: '' },
+      disclaimer: 'Analysis tool only. No guarantee of profit. Not SEBI-registered investment advice.'
+    };
+  }
+  const f = strategyFeatures(cs);
+  const i = cs.length - 1;
+  const news = opts.withNews === false ? [] : await cached('news:' + ySym, 60 * 1000, () => getNews(ySym, hist.name)).catch(() => []);
+  const sentiment = newsSentiment(news);
+  const patterns = detectPatterns(cs);
+  // Market (NIFTY 50) 20-day return for relative-strength scoring.
+  let mktRet20 = null;
+  try {
+    const nIdx = await cached('idx:^NSEI:1d', 10 * 60 * 1000, () => baseData('^NSEI', '1d'));
+    const ncs = normalizeCandles(nIdx.candles);
+    if (ncs.length > 21 && ncs[ncs.length - 21].close) {
+      mktRet20 = ((ncs[ncs.length - 1].close - ncs[ncs.length - 21].close) / ncs[ncs.length - 21].close) * 100;
+    }
+  } catch (e) { /* index data optional */ }
+  const vish = vishwajeetModel(cs, f.closes, {
+    e20: f.e20, e50: f.e50, e200: f.e200, r14: f.r14, m: f.m, bb: f.bb,
+    st: f.st, ax: f.ax, sto: f.sto, ob: f.ob, a14: f.a14, patterns, sentiment,
+    volAvg: f.volAvg, ret5: f.ret5, ret20: f.ret20, mktRet20
+  });
+  const scored = strategyScoreAt(f, cs, i, sentiment.score, mktRet20);
+  const regime = strategyRegime(f, i);
+  const vdir = vish.signal === 'BUY' ? 1 : vish.signal === 'SELL' ? -1 : 0;
+  const dec = strategyDecide(scored.score, regime, vdir);
+  const side = dec.dir > 0 ? 'LONG' : dec.dir < 0 ? 'SHORT' : 'WAIT';
+  const levels = side === 'WAIT' ? null : strategyLevels(cs, i, dec.dir, scored.atr);
+  const bt = strategyBacktest(cs, f);
+
+  // Sizing
+  const riskAmount = capital * prof.riskPct / 100;
+  let qty = 0, value = 0, riskPerShare = 0;
+  if (levels) {
+    riskPerShare = Math.abs(levels.entry - levels.stop);
+    qty = riskPerShare > 0 ? Math.floor(riskAmount / riskPerShare) : 0;
+    const maxQty = Math.floor((capital * prof.maxLeverage) / levels.entry);
+    qty = Math.max(0, Math.min(qty, maxQty));
+    value = +(qty * levels.entry).toFixed(2);
+  }
+
+  // Honest goal math: what win-rate is actually needed for the target?
+  // The screen plan averages ~1.4R per winner (50% at 1R + 50% at 1.8R).
+  const avgWinR = bt.avgWinR && bt.avgWinR > 0 ? bt.avgWinR : 1.4;
+  const blendWinR = 1.4;
+  const neededWinRate = Math.round(clampNum(
+    ((1 + prof.goalPct / (prof.maxTrades * prof.riskPct)) / (blendWinR + 1)) * 100, 0, 100));
+  const realisticDailyPct = +(prof.maxTrades * prof.riskPct * (bt.expectancyR || 0)).toFixed(2);
+
+  // Confidence: score strength + historical edge of similar setups, capped at 92.
+  const bucket = bt.buckets.find(b => scored.score >= b.min && scored.score < b.max) || null;
+  let conf = 50 + Math.abs(scored.score) * 0.45;
+  if (bucket && bucket.trades >= 8 && bucket.winRate != null) {
+    conf = conf * 0.65 + (50 + (bucket.winRate - 50) * 0.9) * 0.35;
+  }
+  if (dec.conflict) conf = Math.min(conf, 40);
+  if (!vdir && dec.dir) conf = Math.min(conf, 65);
+  if (bt.trades < 20 || (bt.profitFactor != null && bt.profitFactor < 1.1)) conf = Math.min(conf, 58);
+  conf = Math.round(clampNum(conf, 5, 92));
+
+  const match = dec.conflict
+    ? 'AI and Vishwajeet disagree — no trade'
+    : (dec.dir && vdir) ? 'AI + Vishwajeet agree'
+    : dec.dir ? 'AI signal, Vishwajeet still waiting'
+    : 'No clean setup — wait';
+
+  return {
+    ok: true,
+    symbol: base,
+    exchange: ex,
+    name: hist.name || base,
+    price: +Number(hist.price || cs[i].close).toFixed(2),
+    change: +(+hist.change || 0).toFixed(2),
+    changePercent: +(+(hist.changePercent || 0)).toFixed(2),
+    asOf: asOfStr(cs[i].ts),
+    updated: Date.now(),
+    decision: side,
+    regime,
+    levels,
+    size: { capital, riskPct: prof.riskPct, riskAmount: +riskAmount.toFixed(0), qty, value, riskPerShare: +riskPerShare.toFixed(2) },
+    ai: {
+      score: Math.round(scored.score),
+      confidence: conf,
+      match,
+      conflict: dec.conflict,
+      factors: scored.parts,
+      atrPct: scored.atrPct,
+      vishwajeet: { signal: vish.signal, score: vish.score, agreement: vish.agreement, strength: vish.strength },
+      similarSetups: bucket ? { label: bucket.name, winRate: bucket.winRate, trades: bucket.trades, avgR: bucket.avgR } : null
+    },
+    backtest: bt,
+    goal: {
+      profile: profileKey,
+      profileLabel: prof.label,
+      dailyGoalPct: prof.goalPct,
+      dailyGoalAmount: +(capital * prof.goalPct / 100).toFixed(0),
+      dailyLossPct: prof.lossPct,
+      dailyLossAmount: +(capital * prof.lossPct / 100).toFixed(0),
+      maxTrades: prof.maxTrades,
+      avgWinR: +avgWinR.toFixed(2),
+      neededWinRate,
+      realisticDailyPct,
+      note: 'A ' + prof.goalPct + '% day at ' + prof.riskPct + '% risk in ' + prof.maxTrades +
+        ' trades needs roughly ' + neededWinRate + '% wins. This stock\'s backtest shows ' +
+        (bt.winRate != null ? bt.winRate : '—') + '% wins and ' + (bt.expectancyR != null ? bt.expectancyR : '—') +
+        'R expectancy, which is about ' + realisticDailyPct + '% per day on average — good days can be bigger, losing days happen.'
+    },
+    news: { score: sentiment.score, label: sentiment.label, summary: sentiment.summary },
+    disclaimer: 'Analysis tool only. No indicator or AI can guarantee 99% profit or zero loss. Always use the stop-loss and the daily loss limit. Not SEBI-registered investment advice.'
+  };
+}
+
+async function buildAnalysis(sym, tf = '1d', opts = {}) {
+  const def = TFS[tf] || TFS['1d'];
+  const hist = await candlesForTf(sym, tf, opts);
+  const candles = hist.candles;
+  // tick timeframes aur bahut chhoti history — lite analysis (full backtest ka matlab nahi)
+  if (def.kind === 'tick' || def.kind === 'tickn' || (def.kind === 'month' && candles.length < 20)) {
+    return liteAnalysis(sym, tf, hist, def);
+  }
+  const minBars = def.minBars || 60;
+  if (candles.length < minBars) {
+    // New listing / short history: give the honest lite read instead of a 500.
+    const lite = liteAnalysis(sym, tf, hist, def);
+    lite.limitedData = true;
+    lite.reasons = ['Only ' + candles.length + ' ' + def.label + ' candles available — using the short-history model.']
+      .concat(lite.reasons || []);
+    return lite;
+  }
+
+  const closes = candles.map(c => c.close);
+  const e20 = ema(closes, 20), e50 = ema(closes, 50), e200 = ema(closes, 200);
+  const r14 = rsi(closes, 14);
+  const a14 = atr(candles, 14);
+  const patterns = detectPatterns(candles);
+  const last = candles[candles.length - 1];
+  const price = hist.price || last.close;
+
+  const news = await cached('news:' + sym, 60 * 1000, () => getNews(sym, hist.name)).catch(() => []);
+  const sentiment = newsSentiment(news);
+
+  const i = candles.length - 1;
+  const curE20 = e20[i], curE50 = e50[i], curE200 = e200[i];
+  const curRsi = r14[i] || 50;
+  const curAtr = a14[i] || price * 0.02;
+
+  const ret5Base = closes[Math.max(0, i - 5)];
+  const ret20Base = closes[Math.max(0, i - 20)];
+  const ret5 = ret5Base ? ((last.close - ret5Base) / ret5Base) * 100 : 0;
+  const ret20 = ret20Base ? ((last.close - ret20Base) / ret20Base) * 100 : 0;
+
+  let score = 0;
+  const reasons = [];
+
+  if (curE20 && price > curE20) { score += 15; reasons.push('Price above EMA 20'); }
+  else { score -= 15; reasons.push('Price below EMA 20'); }
+
+  if (curE50 && price > curE50) { score += 12; reasons.push('Price above EMA 50'); }
+  else { score -= 12; reasons.push('Price below EMA 50'); }
+
+  if (curE200 && price > curE200) { score += 8; reasons.push('Above EMA 200 (long-term up)'); }
+  else { score -= 8; reasons.push('Below EMA 200 (long-term weak)'); }
+
+  if (curE20 && curE50) {
+    if (curE20 > curE50) { score += 10; reasons.push('EMA 20 above EMA 50'); }
+    else { score -= 10; reasons.push('EMA 20 below EMA 50'); }
+  }
+
+  if (curRsi < 30) { score += 18; reasons.push('RSI oversold (' + curRsi.toFixed(1) + ')'); }
+  else if (curRsi > 70) { score -= 18; reasons.push('RSI overbought (' + curRsi.toFixed(1) + ')'); }
+  else if (curRsi < 45) { score += 6; reasons.push('RSI weak-neutral (' + curRsi.toFixed(1) + ')'); }
+  else if (curRsi > 55) { score -= 6; reasons.push('RSI strong-neutral (' + curRsi.toFixed(1) + ')'); }
+
+  patterns.forEach(p => {
+    if (p.bias === 'bullish') { score += 18; reasons.push('Candle: ' + p.name); }
+    else if (p.bias === 'bearish') { score -= 18; reasons.push('Candle: ' + p.name); }
+  });
+
+  score += sentiment.score;
+  if (sentiment.score !== 0) reasons.push('News sentiment ' + sentiment.label.toLowerCase());
+
+  if (ret5 > 2) { score += 6; reasons.push('5-day momentum +' + ret5.toFixed(1) + '%'); }
+  else if (ret5 < -2) { score -= 6; reasons.push('5-day momentum ' + ret5.toFixed(1) + '%'); }
+  if (ret20 > 8) { score += 5; reasons.push('20-day momentum +' + ret20.toFixed(1) + '%'); }
+  else if (ret20 < -8) { score -= 5; reasons.push('20-day momentum ' + ret20.toFixed(1) + '%'); }
+
+  score = Math.max(-100, Math.min(100, score));
+  const direction = score > 12 ? 'BULLISH' : score < -12 ? 'BEARISH' : 'NEUTRAL';
+
+  let target, stop;
+  if (direction === 'BULLISH') {
+    target = price + curAtr * 1.5;
+    stop = price - curAtr;
+  } else if (direction === 'BEARISH') {
+    target = price - curAtr * 1.5;
+    stop = price + curAtr;
+  } else {
+    target = price + curAtr * 0.7;
+    stop = price - curAtr * 0.7;
+  }
+  const targetPct = price ? ((target - price) / price) * 100 : 0;
+
+  const m = macd(closes), bb = bollinger(closes), st = supertrend(candles);
+  const ax = adx(candles), sto = stochastic(candles), ob = obv(candles), vw = vwap(candles);
+  const vish = vishwajeetModel(candles, closes, { e20, e50, e200, r14, m, bb, st, ax, sto, ob, a14, patterns, sentiment });
+  // Next-day plan always uses daily candles, even when the chart is on an intraday timeframe.
+  const daily = await baseData(sym, '1d').catch(() => null);
+  const planCandles = normalizeCandles((daily && daily.candles && daily.candles.length) ? daily.candles : candles);
+  const tradePlan = buildTradePlan(planCandles, price, sentiment, vish);
+
+  const signals = [];
+  const pushSignal = (name, bias, text) => signals.push({ name, bias, text });
+  if (curE20 && curE50) pushSignal('EMA 20/50', curE20 > curE50 ? 1 : -1, curE20 > curE50 ? 'EMA20 > EMA50' : 'EMA20 < EMA50');
+  if (curRsi < 30) pushSignal('RSI 14', 1, 'Oversold ' + curRsi.toFixed(1));
+  else if (curRsi > 70) pushSignal('RSI 14', -1, 'Overbought ' + curRsi.toFixed(1));
+  else pushSignal('RSI 14', curRsi < 50 ? 1 : -1, 'RSI ' + curRsi.toFixed(1));
+  if (m.hist[i] != null) pushSignal('MACD', m.hist[i] > 0 ? 1 : -1, 'Histogram ' + (m.hist[i] > 0 ? 'positive' : 'negative'));
+  if (st.dir[i] != null) pushSignal('Supertrend', st.dir[i] > 0 ? 1 : -1, st.dir[i] > 0 ? 'Bullish trend' : 'Bearish trend');
+  if (bb.upper[i] != null) {
+    if (last.close > bb.upper[i]) pushSignal('Bollinger', -1, 'Above upper band');
+    else if (last.close < bb.lower[i]) pushSignal('Bollinger', 1, 'Below lower band');
+    else pushSignal('Bollinger', 0, 'Inside bands');
+  }
+  if (sto.k[i] != null) pushSignal('Stochastic', sto.k[i] < 20 ? 1 : sto.k[i] > 80 ? -1 : 0, 'K ' + sto.k[i].toFixed(1));
+  if (ax[i] != null) pushSignal('ADX', 0, ax[i].toFixed(1) + (ax[i] > 25 ? ' · strong trend' : ' · weak trend'));
+  if (ob[i] != null && ob[Math.max(0, i - 5)] != null) pushSignal('OBV', ob[i] > ob[Math.max(0, i - 5)] ? 1 : -1, ob[i] > ob[Math.max(0, i - 5)] ? 'Rising' : 'Falling');
+  const directional = signals.filter(s => s.bias !== 0);
+  const confluence = directional.length
+    ? Math.round(directional.reduce((a, s) => a + s.bias, 0) / directional.length * 100)
+    : 0;
+
+  const start = Math.max(0, candles.length - 120);
+  const cc = candles.slice(start);
+  const line = arr => arr.slice(start).map((v, k) => ({
+    time: cc[k].ts,
+    value: v === null || v === undefined || !isFinite(v) ? null : +v.toFixed(2)
+  })).filter(p => p.value !== null);
+
+  return {
+    symbol: sym.replace(/\.(NS|BO)$/, ''),
+    exchange: /\.BO$/.test(sym) ? 'BSE' : 'NSE',
+    name: hist.name || sym,
+    timeframe: tf,
+    timeframeLabel: def.label,
+    asOf: last.display || last.time,
+    price,
+    change: hist.change,
+    changePercent: hist.changePercent,
+    marketState: hist.marketState,
+    currency: hist.currency,
+    score,
+    direction,
+    confidence: Math.min(95, Math.abs(score)),
+    target: +target.toFixed(2),
+    targetPct: +targetPct.toFixed(2),
+    stop: +stop.toFixed(2),
+    support: +(price - curAtr).toFixed(2),
+    resistance: +(price + curAtr).toFixed(2),
+    atr: +curAtr.toFixed(2),
+    ema20: curE20 ? +curE20.toFixed(2) : null,
+    ema50: curE50 ? +curE50.toFixed(2) : null,
+    ema200: curE200 ? +curE200.toFixed(2) : null,
+    rsi: +curRsi.toFixed(2),
+    patterns,
+    reasons,
+    returns: { d5: +ret5.toFixed(2), d20: +ret20.toFixed(2) },
+    sentiment,
+    news,
+    indicators: {
+      ema20: curE20 ? +curE20.toFixed(2) : null,
+      ema50: curE50 ? +curE50.toFixed(2) : null,
+      ema200: curE200 ? +curE200.toFixed(2) : null,
+      rsi: +curRsi.toFixed(2),
+      macd: m.macd[i] != null ? +m.macd[i].toFixed(2) : null,
+      macdSignal: m.signal[i] != null ? +m.signal[i].toFixed(2) : null,
+      macdHist: m.hist[i] != null ? +m.hist[i].toFixed(2) : null,
+      bbUpper: bb.upper[i] != null ? +bb.upper[i].toFixed(2) : null,
+      bbMid: bb.mid[i] != null ? +bb.mid[i].toFixed(2) : null,
+      bbLower: bb.lower[i] != null ? +bb.lower[i].toFixed(2) : null,
+      supertrend: st.line[i] != null ? +st.line[i].toFixed(2) : null,
+      supertrendDir: st.dir[i],
+      adx: ax[i] != null ? +ax[i].toFixed(2) : null,
+      stochK: sto.k[i] != null ? +sto.k[i].toFixed(2) : null,
+      stochD: sto.d[i] != null ? +sto.d[i].toFixed(2) : null,
+      obv: ob[i] != null ? Math.round(ob[i]) : null,
+      vwap: vw[i] != null ? +vw[i].toFixed(2) : null
+    },
+    indicatorSignals: signals,
+    confluence,
+    vishwajeet: vish,
+    tradePlan,
+    candleHistory: patternHistory(candles),
+    chart: {
+      candles: cc.map(c => ({ time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close })),
+      ema20: line(e20),
+      ema50: line(e50),
+      ema200: line(e200),
+      rsi: line(r14),
+      macd: line(m.macd),
+      macdSignal: line(m.signal),
+      macdHist: line(m.hist),
+      bbUpper: line(bb.upper),
+      bbLower: line(bb.lower),
+      supertrend: line(st.line),
+      adx: line(ax),
+      stochK: line(sto.k),
+      stochD: line(sto.d),
+      obv: line(ob),
+      vwap: line(vw)
+    },
+    disclaimer: 'Indicator-based estimate only. Not financial advice. Verify before trading.'
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Tick timeframe (1s / 5s / 10T ...) ka lite analysis                 */
+/* ------------------------------------------------------------------ */
+function liteAnalysis(sym, tf, hist, def) {
+  const candles = hist.candles;
+  const price = hist.price != null ? hist.price : (candles.length ? candles[candles.length - 1].close : 0);
+  const closes = candles.map(c => c.close);
+  const n = closes.length;
+  const e9 = n >= 3 ? ema(closes, Math.min(9, Math.max(2, Math.floor(n / 2)))) : [];
+  const e21 = n >= 5 ? ema(closes, Math.min(21, Math.max(3, Math.floor(n / 2)))) : [];
+  const e9v = e9.length ? e9[e9.length - 1] : null;
+  const e21v = e21.length ? e21[e21.length - 1] : null;
+  const hi = candles.length ? Math.max(...candles.map(c => c.high)) : price;
+  const lo = candles.length ? Math.min(...candles.map(c => c.low)) : price;
+  const range = Math.max(hi - lo, price * 0.0008, 0.01);
+
+  let score = 0;
+  const reasons = [];
+  if (e9v && e21v && n >= 5) {
+    if (e9v > e21v) { score += 30; reasons.push('EMA 9 above EMA 21 (buyers control)'); }
+    else { score -= 30; reasons.push('EMA 9 below EMA 21 (sellers control)'); }
+    if (price > e9v) score += 15; else score -= 15;
+  }
+  if (n >= 20) {
+    const base = closes[n - 20];
+    const mom = base ? ((price - base) / base) * 100 : 0;
+    if (mom > 0.05) { score += 20; reasons.push('Last 20 bars momentum +' + mom.toFixed(2) + '%'); }
+    else if (mom < -0.05) { score -= 20; reasons.push('Last 20 bars momentum ' + mom.toFixed(2) + '%'); }
+  }
+  const posInRange = hi > lo ? (price - lo) / (hi - lo) : 0.5;
+  if (posInRange > 0.8) { score += 10; reasons.push('Price is near the top of its range'); }
+  else if (posInRange < 0.2) { score -= 10; reasons.push('Price is near the bottom of its range'); }
+
+  score = Math.max(-100, Math.min(100, Math.round(score)));
+  const signal = score > 12 ? 'BUY' : score < -12 ? 'SELL' : 'WAIT';
+  const strength = Math.abs(score) >= 55 ? 'STRONG' : Math.abs(score) >= 25 ? 'MODERATE' : 'WEAK';
+  const dir = signal === 'BUY' ? 1 : signal === 'SELL' ? -1 : 0;
+  const entry = price;
+  const target = price + dir * range * 1.2;
+  const stop = price - dir * range * 0.8 || price - range * 0.8;
+  const risk = Math.abs(entry - stop) || range * 0.5;
+  const reward = Math.abs(target - entry);
+  const factors = [
+    { name: 'EMA 9 / 21', weight: 22, bias: e9v && e21v ? (e9v > e21v ? 1 : -1) : 0 },
+    { name: 'Momentum 20', weight: 14, bias: n >= 20 ? (closes[n - 1] >= closes[n - 20] ? 1 : -1) : 0 },
+    { name: 'Range position', weight: 8, bias: +(posInRange * 2 - 1).toFixed(2) },
+    { name: 'Live price vs open', weight: 10, bias: candles.length && price >= candles[0].open ? 1 : candles.length ? -1 : 0 }
+  ].map(f => ({ ...f, bias: +f.bias.toFixed(2) }));
+
+  return {
+    symbol: sym.replace(/\.(NS|BO)$/, ''),
+    exchange: /\.BO$/.test(sym) ? 'BSE' : 'NSE',
+    name: hist.name || sym,
+    timeframe: tf,
+    timeframeLabel: def.label,
+    asOf: asOfStr(hist.ts || (candles.length ? candles[candles.length - 1].ts : Math.floor(Date.now() / 1000))),
+    price,
+    change: hist.change || 0,
+    changePercent: hist.changePercent || 0,
+    marketState: hist.marketState || '',
+    currency: 'INR',
+    score, direction: signal === 'BUY' ? 'BULLISH' : signal === 'SELL' ? 'BEARISH' : 'NEUTRAL',
+    confidence: Math.min(90, Math.abs(score)),
+    target: +target.toFixed(2),
+    targetPct: price ? +(((target - price) / price) * 100).toFixed(2) : 0,
+    stop: +stop.toFixed(2),
+    support: +lo.toFixed(2),
+    resistance: +hi.toFixed(2),
+    atr: +range.toFixed(2),
+    ema20: e9v ? +e9v.toFixed(2) : null,
+    ema50: e21v ? +e21v.toFixed(2) : null,
+    ema200: null,
+    rsi: null,
+    patterns: [],
+    reasons,
+    returns: { d5: 0, d20: 0 },
+    sentiment: { score: 0, label: 'neutral', good: 0, bad: 0, danger: 0 },
+    news: [],
+    indicators: { ema20: e9v ? +e9v.toFixed(2) : null, ema50: e21v ? +e21v.toFixed(2) : null },
+    indicatorSignals: [],
+    confluence: score,
+    vishwajeet: {
+      signal, strength, score,
+      confidence: Math.min(90, Math.abs(score)),
+      agreement: candles.length >= 5 ? Math.min(95, 40 + candles.length) : 0,
+      entry: +entry.toFixed(2), target: +target.toFixed(2), stop: +stop.toFixed(2),
+      targetPct: price ? +(((target - price) / price) * 100).toFixed(2) : 0,
+      riskReward: risk ? +(reward / risk).toFixed(2) : 0,
+      factors,
+      summary: candles.length < 5
+        ? 'Live bars are forming — the ' + def.label + ' chart is filling in now. Please wait a moment.'
+        : signal + ' bias on the ' + def.label + ' chart. ' + (def.kind === 'tick' || def.kind === 'tickn' ? 'From live tick data' : 'From short history') + ' calculation.',
+      markers: [],
+      backtest: null,
+      disclaimer: 'Only ' + def.label + ' bars of data — history is limited. Estimate only, not a guarantee.'
+    },
+    candleHistory: [],
+    tradePlan: null,
+    chart: {
+      candles: candles.slice(-600).map(c => ({ time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close })),
+      ema20: [], ema50: [], ema200: [], rsi: [], macd: [], macdSignal: [], macdHist: [],
+      bbUpper: [], bbLower: [], supertrend: [], adx: [], stochK: [], stochD: [], obv: [], vwap: []
+    },
+    live: def.kind === 'tick' || def.kind === 'tickn',
+    disclaimer: 'Limited bar history. Estimate only, not financial advice.'
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Live tick engine — SSE, 1 second update                              */
+/* ------------------------------------------------------------------ */
+const TICK_MAX = 9000;            // ~2.5 ghante ka buffer
+const FEED_MAX = 30;              // ek waqt mein zyada se zyada 30 symbols ke live feeds
+const FEEDS = new Map();
+const POLL_MS = 1000;             // live poll (Yahoo freshness 1-2s)
+
+function symbolFor(base, ex) { return ex === 'BSE' ? base + '.BO' : base; }
+function feedFor(symbol) { return FEEDS.get(symbol) || null; }
+
+function feedPrune() {
+  const now = Date.now();
+  for (const [k, f] of FEEDS) {
+    const idle = now - (f.lastHit || 0);
+    if (!f.subs.size && !f.busy && idle > 5 * 60 * 1000) {
+      stopFeed(f);
+      FEEDS.delete(k);
+    }
+  }
+  if (FEEDS.size > FEED_MAX) {
+    const idle = [...FEEDS.entries()]
+      .filter(([, f]) => !f.subs.size && !f.busy)
+      .sort((a, b) => (a[1].lastHit || 0) - (b[1].lastHit || 0));
+    for (const [k, f] of idle) {
+      if (FEEDS.size <= FEED_MAX) break;
+      stopFeed(f);
+      FEEDS.delete(k);
+    }
+  }
+}
+setInterval(feedPrune, 60 * 1000).unref();
+
+function getFeed(symbol, base, ex) {
+  let f = FEEDS.get(symbol);
+  if (!f) {
+    // hard cap: purane idle feeds pehle nikaalo, phir naya banao
+    if (FEEDS.size >= FEED_MAX) {
+      for (const [k, g] of FEEDS) {
+        if (FEEDS.size < FEED_MAX) break;
+        if (!g.subs.size && !g.busy) { stopFeed(g); FEEDS.delete(k); }
+      }
+    }
+    f = {
+      symbol, base: base || symbol.replace(/\.(NS|BO)$/, ''), ex: ex || (/\.BO$/.test(symbol) ? 'BSE' : 'NSE'),
+      ticks: [], subs: new Set(), timer: null, busy: false,
+      price: null, prev: null, name: '', open: null, high: null, low: null,
+      volume: 0, ts: 0, state: '', day: '', fails: 0, lastErr: '',
+      buyQty: 0, sellQty: 0, srcTs: null, lastHit: 0
+    };
+    FEEDS.set(symbol, f);
+  }
+  return f;
+}
+
+/* Groww public live feed — NSE ka 1 second fresh LTP (Yahoo se tez) */
+async function growwQuote(base) {
+  const url = 'https://groww.in/v1/api/stocks_data/v1/tr_live_prices/exchange/NSE/segment/CASH/' +
+    encodeURIComponent(base) + '/latest?ts=' + Date.now();
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+  try {
+    const r = await fetchImpl(url, {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json', 'Referer': 'https://groww.in/' },
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    if (!r.ok) throw new Error('groww HTTP ' + r.status);
+    const j = await r.json();
+    if (j.ltp == null) throw new Error('groww: no ltp');
+    return j;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function marketLiveNow() {
+  const d = new Date(Date.now() + 19800 * 1000);
+  const day = d.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  return mins >= 555 && mins < 930; // 09:15 - 15:30 IST
+}
+
+function feedPayload(f) {
+  const price = f.price;
+  const prev = f.prev;
+  return {
+    type: 'tick',
+    symbol: f.base || f.symbol.replace(/\.(NS|BO)$/, ''),
+    ex: f.ex || (/\.BO$/.test(f.symbol) ? 'BSE' : 'NSE'),
+    price,
+    prev,
+    change: price != null && prev != null ? +(price - prev).toFixed(2) : 0,
+    changePercent: price != null && prev ? +(((price - prev) / prev) * 100).toFixed(2) : 0,
+    open: f.open, high: f.high, low: f.low, volume: f.volume,
+    buyQty: f.buyQty, sellQty: f.sellQty,
+    ts: f.ts || Math.floor(Date.now() / 1000),
+    srcTs: f.srcTs || null,
+    name: f.name, state: f.state,
+    tickCount: f.ticks.length,
+    error: f.lastErr || undefined
+  };
+}
+
+function broadcast(f, payload) {
+  const msg = 'data: ' + JSON.stringify(payload) + '\n\n';
+  for (const res of f.subs) {
+    try { res.write(msg); } catch (e) { f.subs.delete(res); }
+  }
+}
+
+async function pollFeed(f) {
+  if (f.busy) return;
+  f.busy = true;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    let price = null, prev = null, open = null, high = null, low = null, volume = 0;
+    let tickTs = now, buyQ = 0, sellQ = 0, alt = null;
+
+    // 1) Groww live feed (NSE) — sabse tez, 1 sec fresh
+    if (f.ex === 'NSE') {
+      try {
+        const g = await growwQuote(f.base);
+        alt = 'groww';
+        price = g.ltp;
+        prev = (typeof g.close === 'number' && isFinite(g.close)) ? g.close : f.prev;
+        open = g.open; high = g.high; low = g.low;
+        volume = g.volume || 0;
+        buyQ = g.cumulativeBuyQty || 0;
+        sellQ = g.cumulativeSellQty || 0;
+        tickTs = g.lastTradeTime || now;
+      } catch (e) { alt = null; }
+    }
+
+    // 2) Yahoo fallback (BSE / Groww fail)
+    if (alt !== 'groww') {
+      const json = await yahooFor(f.symbol, '1d', '1m');
+      const d = parseChart(json, true);
+      const today = istDate(now);
+      const todays = d.candles.filter(c => istDate(c.ts) === today);
+      price = d.price;
+      prev = d.previousClose;
+      open = todays.length ? todays[0].open : price;
+      high = todays.length ? Math.max(Math.max(...todays.map(c => c.high)), price) : price;
+      low = todays.length ? Math.min(Math.min(...todays.map(c => c.low)), price) : price;
+      volume = todays.reduce((a, c) => a + (c.volume || 0), 0);
+      if (d.name) f.name = d.name;
+      if (d.marketState) f.state = d.marketState;
+      tickTs = now;
+      alt = 'yahoo';
+    }
+
+    if (!f.name) f.name = (await UNIVERSE.nameOf(f.base).catch(() => '')) || f.base;
+
+    if (typeof price !== 'number' || !isFinite(price) || price <= 0) {
+      throw new Error('live price unavailable');
+    }
+
+    f.price = price;
+    f.prev = prev;
+    f.open = open; f.high = high; f.low = low; f.volume = volume;
+    f.buyQty = buyQ; f.sellQty = sellQ;
+    f.ts = now; f.srcTs = tickTs; f.src = alt;
+
+    // har second ka sample — sub-second charts continuous rehte hain
+    const last = f.ticks[f.ticks.length - 1];
+    if (!last || now - last.t >= 1) {
+      f.ticks.push({ t: now, p: price, v: volume });
+      if (f.ticks.length > TICK_MAX) f.ticks.splice(0, f.ticks.length - TICK_MAX);
+    }
+    f.fails = 0; f.lastErr = '';
+    broadcast(f, feedPayload(f));
+  } catch (e) {
+    f.fails++;
+    f.lastErr = e.message;
+    if (f.fails === 1) broadcast(f, { type: 'error', symbol: f.symbol, error: e.message });
+  } finally {
+    f.busy = false;
+  }
+}
+
+function startFeed(f) {
+  if (f.timer) return;
+  f.stopped = false;
+  const loop = async () => {
+    f.timer = null;
+    if (f.stopped) return;
+    // SSE subscribers ya recent fast-poll requests — dono feed ko zinda rakhte hain
+    if (!f.subs.size && Date.now() - (f.lastHit || 0) > 30000) return;
+    await pollFeed(f);
+    if (f.stopped) return;
+    const wait = f.fails > 2 ? 4000 : (marketLiveNow() ? POLL_MS : 5000);
+    f.timer = setTimeout(loop, wait);
+  };
+  f.timer = setTimeout(loop, 0);
+}
+
+function stopFeed(f) {
+  f.stopped = true;
+  if (f.timer) { clearTimeout(f.timer); f.timer = null; }
+}
+
+/* ------------------------------------------------------------------ */
+/* Routes                                                              */
+/* ------------------------------------------------------------------ */
+app.get('/api/stocks', (req, res) => {
+  res.json({ stocks: STOCKS, total: STOCKS.length });
+});
+
+/* NSE + BSE company search — har company ke dono listings alag rows mein */
+app.get('/api/search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').toUpperCase().trim();
+    if (q.length < 1) return res.json({ results: [], total: 0 });
+    const u = await UNIVERSE.universe();
+    const tokens = q.split(/[^A-Z0-9&]+/).filter(Boolean);
+    const score = s => {
+      const sym = s.symbol.toUpperCase(), name = String(s.name || '').toUpperCase();
+      const both = sym + ' ' + name;
+      if (sym === q) return 100;
+      if (sym.startsWith(q)) return 90;
+      if (name.startsWith(q)) return 80;
+      if (sym.includes(q)) return 70;
+      if (name.includes(q)) return 60;
+      // multi-word: "tata sons", "oil india", "hdfc bank" — sabhi words match hone chahiye
+      if (tokens.length > 1 && tokens.every(t => both.includes(t))) return 50;
+      return 0;
+    };
+    const matches = u.stocks
+      .map(s => ({ s, sc: score(s) }))
+      .filter(x => x.sc > 0)
+      .sort((a, b) => b.sc - a.sc || a.s.symbol.localeCompare(b.s.symbol))
+      .slice(0, 8)
+      .map(x => x.s);
+
+    const results = [];
+    const curated = new Map(STOCKS.map(s => [s.symbol, s.name]));
+    matches.forEach(s => {
+      const nm = curated.get(s.symbol) || s.name || s.symbol;
+      if (s.nse) results.push({ exchange: 'NSE', symbol: s.symbol, name: nm });
+      if (s.bse) results.push({ exchange: 'BSE', symbol: s.symbol, name: nm });
+    });
+    // Local list mein na mile to Yahoo se dhoondo (purane naam, naye listing, BSE-only)
+    if (!results.length) {
+      const alias = aliasOf(q.replace(/[^A-Z0-9&-]/g, '')) || aliasOf(q);
+      if (alias) {
+        const u = await UNIVERSE.universe();
+        const a = u.stocks.find(s => s.symbol.toUpperCase() === alias);
+        if (a) {
+          const nm = curated.get(a.symbol) || a.name || a.symbol;
+          if (a.nse) results.push({ exchange: 'NSE', symbol: a.symbol, name: nm });
+          if (a.bse) results.push({ exchange: 'BSE', symbol: a.symbol, name: nm });
+        }
+      }
+    }
+    if (!results.length) {
+      try {
+        const url = 'https://query1.finance.yahoo.com/v1/finance/search?q=' +
+          encodeURIComponent(req.query.q) + '&quotesCount=10&newsCount=0';
+        const j = await fetchJSON(url);
+        (j.quotes || []).forEach(x => {
+          if (!x.symbol) return;
+          const isNS = /\.NS$/.test(x.symbol), isBO = /\.BO$/.test(x.symbol);
+          if (!isNS && !isBO) return;
+          const sym = x.symbol.replace(/\.(NS|BO)$/, '');
+          results.push({
+            exchange: isNS ? 'NSE' : 'BSE',
+            symbol: sym,
+            name: x.longname || x.shortname || sym
+          });
+        });
+      } catch (e) { /* ignore */ }
+    }
+    res.json({ results: results.slice(0, 14), total: matches.length || results.length });
+  } catch (e) {
+    res.status(500).json({ error: e.message, results: [] });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* WORLD MARKETS + CRYPTO SEARCH (every country Yahoo has a market for) */
+/* ------------------------------------------------------------------ */
+/* Yahoo exchange code -> [country code, exchange label]. Country code
+   se naam aur flag milta hai (flag emoji Windows par code letters dikha
+   sakta hai, isliye code bhi saath bhejte hain). */
+const WORLD_EX = {
+  NMS: ['US', 'NASDAQ'], NYQ: ['US', 'NYSE'], ASE: ['US', 'NYSE American'], PCX: ['US', 'NYSE Arca'], BTS: ['US', 'BATS'], PNK: ['US', 'OTC'], OQX: ['US', 'OTC'], OQB: ['US', 'OTC'], OTC: ['US', 'OTC'], NGM: ['US', 'Nasdaq Global'], NCM: ['US', 'Nasdaq Capital'],
+  NSI: ['IN', 'NSE'], BSE: ['IN', 'BSE'],
+  LSE: ['GB', 'LSE'], IOE: ['GB', 'London IOB'], IOB: ['GB', 'London IOB'],
+  TYO: ['JP', 'Tokyo'], JPX: ['JP', 'JPX'], OSA: ['JP', 'Osaka'], NGO: ['JP', 'Nagoya'], FUK: ['JP', 'Fukuoka'], SAP: ['JP', 'Sapporo'],
+  SHH: ['CN', 'Shanghai'], SHE: ['CN', 'Shenzhen'],
+  HKG: ['HK', 'Hong Kong'],
+  KSC: ['KR', 'KOSPI'], KOE: ['KR', 'KOSDAQ'],
+  TAI: ['TW', 'TWSE'], TWO: ['TW', 'TPEx'],
+  SES: ['SG', 'SGX'], SGX: ['SG', 'SGX'],
+  KLS: ['MY', 'Bursa Malaysia'],
+  BKK: ['TH', 'SET'],
+  JKT: ['ID', 'IDX'],
+  PHS: ['PH', 'PSE'],
+  HCM: ['VN', 'HOSE'], HNX: ['VN', 'HNX'],
+  KAR: ['PK', 'PSX'],
+  COL: ['LK', 'CSE'],
+  ASX: ['AU', 'ASX'],
+  NZE: ['NZ', 'NZX'],
+  TOR: ['CA', 'TSX'], VAN: ['CA', 'TSX Venture'], CNQ: ['CA', 'CSE'],
+  MEX: ['MX', 'BMV'],
+  SAO: ['BR', 'B3'],
+  BUE: ['AR', 'BYMA'],
+  SGO: ['CL', 'Santiago'],
+  BOG: ['CO', 'BVC'],
+  LIM: ['PE', 'BVL'],
+  GER: ['DE', 'XETRA'], FRA: ['DE', 'Frankfurt'], BER: ['DE', 'Berlin'], HAM: ['DE', 'Hamburg'], MUN: ['DE', 'Munich'], STU: ['DE', 'Stuttgart'], DUS: ['DE', 'Düsseldorf'], HAN: ['DE', 'Hanover'],
+  PAR: ['FR', 'Euronext Paris'],
+  AMS: ['NL', 'Euronext Amsterdam'],
+  BRU: ['BE', 'Euronext Brussels'],
+  LIS: ['PT', 'Euronext Lisbon'],
+  MCE: ['ES', 'BME Madrid'],
+  MIL: ['IT', 'Borsa Italiana'],
+  SWX: ['CH', 'SIX'], VTX: ['CH', 'SIX'],
+  VIE: ['AT', 'Wiener Börse'],
+  STO: ['SE', 'Nasdaq Stockholm'],
+  OSL: ['NO', 'Oslo Børs'],
+  CPH: ['DK', 'Nasdaq Copenhagen'],
+  HEL: ['FI', 'Nasdaq Helsinki'],
+  ICE: ['IS', 'Nasdaq Iceland'],
+  ISE: ['IE', 'Euronext Dublin'],
+  WSE: ['PL', 'GPW Warsaw'],
+  PRG: ['CZ', 'Prague'],
+  BUD: ['HU', 'Budapest'],
+  ATH: ['GR', 'Athens'],
+  IST: ['TR', 'Borsa İstanbul'],
+  MOW: ['RU', 'Moscow'],
+  TLV: ['IL', 'Tel Aviv'],
+  ADX: ['AE', 'Abu Dhabi'], DFM: ['AE', 'Dubai'],
+  SAU: ['SA', 'Tadawul'],
+  DOH: ['QA', 'Qatar'],
+  KUW: ['KW', 'Boursa Kuwait'],
+  BAH: ['BH', 'Bahrain'],
+  MSM: ['OM', 'Muscat'],
+  CAI: ['EG', 'EGX'],
+  JNB: ['ZA', 'JSE'],
+  LAG: ['NG', 'NGX'],
+  NBO: ['KE', 'NSE Kenya'],
+  CAS: ['MA', 'Casablanca'],
+  LUX: ['LU', 'Luxembourg'],
+  CCC: ['XX', 'Crypto']
+};
+const COUNTRY = {
+  US: ['United States', '🇺🇸'], IN: ['India', '🇮🇳'], GB: ['United Kingdom', '🇬🇧'], JP: ['Japan', '🇯🇵'],
+  CN: ['China', '🇨🇳'], HK: ['Hong Kong', '🇭🇰'], KR: ['South Korea', '🇰🇷'], TW: ['Taiwan', '🇹🇼'],
+  SG: ['Singapore', '🇸🇬'], MY: ['Malaysia', '🇲🇾'], TH: ['Thailand', '🇹🇭'], ID: ['Indonesia', '🇮🇩'],
+  PH: ['Philippines', '🇵🇭'], VN: ['Vietnam', '🇻🇳'], PK: ['Pakistan', '🇵🇰'], LK: ['Sri Lanka', '🇱🇰'],
+  AU: ['Australia', '🇦🇺'], NZ: ['New Zealand', '🇳🇿'], CA: ['Canada', '🇨🇦'], MX: ['Mexico', '🇲🇽'],
+  BR: ['Brazil', '🇧🇷'], AR: ['Argentina', '🇦🇷'], CL: ['Chile', '🇨🇱'], CO: ['Colombia', '🇨🇴'],
+  PE: ['Peru', '🇵🇪'], DE: ['Germany', '🇩🇪'], FR: ['France', '🇫🇷'], NL: ['Netherlands', '🇳🇱'],
+  BE: ['Belgium', '🇧🇪'], PT: ['Portugal', '🇵🇹'], ES: ['Spain', '🇪🇸'], IT: ['Italy', '🇮🇹'],
+  CH: ['Switzerland', '🇨🇭'], AT: ['Austria', '🇦🇹'], SE: ['Sweden', '🇸🇪'], NO: ['Norway', '🇳🇴'],
+  DK: ['Denmark', '🇩🇰'], FI: ['Finland', '🇫🇮'], IS: ['Iceland', '🇮🇸'], IE: ['Ireland', '🇮🇪'],
+  PL: ['Poland', '🇵🇱'], CZ: ['Czechia', '🇨🇿'], HU: ['Hungary', '🇭🇺'], GR: ['Greece', '🇬🇷'],
+  TR: ['Türkiye', '🇹🇷'], RU: ['Russia', '🇷🇺'], IL: ['Israel', '🇮🇱'], AE: ['UAE', '🇦🇪'],
+  SA: ['Saudi Arabia', '🇸🇦'], QA: ['Qatar', '🇶🇦'], KW: ['Kuwait', '🇰🇼'], BH: ['Bahrain', '🇧🇭'],
+  OM: ['Oman', '🇴🇲'], EG: ['Egypt', '🇪🇬'], ZA: ['South Africa', '🇿🇦'], NG: ['Nigeria', '🇳🇬'],
+  KE: ['Kenya', '🇰🇪'], MA: ['Morocco', '🇲🇦'], LU: ['Luxembourg', '🇱🇺'], XX: ['Crypto · worldwide', '🌐']
+};
+function worldInfo(x) {
+  const ex = String(x.exchange || '').toUpperCase();
+  const hit = WORLD_EX[ex];
+  const isNS = /\.NS$/.test(x.symbol || ''), isBO = /\.BO$/.test(x.symbol || '');
+  if (isNS || isBO || ex === 'NSI' || ex === 'BSE') {
+    const exchange = isBO || ex === 'BSE' ? 'BSE' : 'NSE';
+    return { india: true, symbol: String(x.symbol || '').replace(/\.(NS|BO)$/, ''), exchange, countryCode: 'IN', country: COUNTRY.IN[0], flag: COUNTRY.IN[1], exchLabel: exchange };
+  }
+  const cc = hit ? hit[0] : '';
+  const c = COUNTRY[cc] || ['', '🌐'];
+  return {
+    india: false, symbol: x.symbol, exchange: hit ? hit[1] : ex,
+    countryCode: cc, country: c[0], flag: c[1], exchLabel: hit ? hit[1] : ex, crypto: ex === 'CCC' || x.quoteType === 'CRYPTOCURRENCY'
+  };
+}
+const TOP_COINS = ['BTC-USD', 'ETH-USD', 'BNB-USD', 'SOL-USD', 'XRP-USD', 'DOGE-USD', 'ADA-USD', 'TRX-USD', 'AVAX-USD', 'SHIB-USD', 'DOT-USD', 'LINK-USD', 'LTC-USD', 'BCH-USD', 'XLM-USD', 'ATOM-USD', 'UNI-USD', 'ICP-USD', 'FIL-USD', 'NEAR-USD', 'APT-USD', 'ARB-USD', 'OP-USD', 'SUI-USD', 'PEPE-USD', 'TON11419-USD', 'HBAR-USD', 'VET-USD', 'INJ-USD', 'SEI-USD', 'TIA-USD', 'STX-USD', 'IMX-USD', 'GRT-USD', 'SAND-USD', 'MANA-USD', 'AAVE-USD', 'MKR-USD', 'CRV-USD', 'COMP-USD', 'YFI-USD', 'ZEC-USD', 'DASH-USD', 'XMR-USD', 'NEO-USD', 'IOTA-USD', 'QTUM-USD', 'ZIL-USD', 'ONE-USD', 'KAVA-USD', 'ROSE-USD', 'CELO-USD', 'CHZ-USD', 'ENJ-USD', 'BAT-USD', 'ZRX-USD', 'ANKR-USD', 'LRC-USD', 'FET-USD', 'AKT-USD'];
+/* Country -> major listed stocks (Yahoo symbols). Chart search mein country
+   ka naam likhne par us desh ke bade stocks country flag + exchange ke saath. */
+const COUNTRY_STOCKS = {
+  US: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'BRK-B', 'JPM', 'V'],
+  IN: ['RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'INFY.NS', 'ICICIBANK.NS', 'SBIN.NS', 'ITC.NS', 'BHARTIARTL.NS', 'LT.NS', 'HINDUNILVR.NS'],
+  JP: ['7203.T', '6758.T', '9984.T', '8306.T', '6861.T', '7974.T', '9432.T', '6501.T', '8035.T', '4063.T'],
+  GB: ['HSBA.L', 'BP.L', 'SHEL.L', 'AZN.L', 'ULVR.L', 'GSK.L', 'RIO.L', 'BATS.L', 'LSEG.L', 'DGE.L'],
+  DE: ['SAP.DE', 'SIE.DE', 'ALV.DE', 'BMW.DE', 'MBG.DE', 'BAS.DE', 'BAYN.DE', 'VOW3.DE', 'DTE.DE', 'MUV2.DE'],
+  FR: ['MC.PA', 'TTE.PA', 'SAN.PA', 'AIR.PA', 'BNP.PA', 'OR.PA', 'SU.PA', 'AI.PA', 'DG.PA', 'RMS.PA'],
+  CN: ['600519.SS', '601318.SS', '600036.SS', '000858.SZ', '300750.SZ', '0700.HK', '9988.HK', '0939.HK', '3690.HK', '1810.HK'],
+  HK: ['0700.HK', '9988.HK', '0939.HK', '3690.HK', '1810.HK', '1299.HK', '0388.HK', '0005.HK', '0941.HK', '2318.HK'],
+  KR: ['005930.KS', '000660.KS', '373220.KS', '207940.KS', '005380.KS', '035420.KS', '051910.KS', '006400.KS', '035720.KS', '068270.KS'],
+  TW: ['2330.TW', '2317.TW', '2454.TW', '2308.TW', '2881.TW', '2882.TW', '2412.TW', '1301.TW', '2303.TW', '3711.TW'],
+  AU: ['BHP.AX', 'CBA.AX', 'CSL.AX', 'NAB.AX', 'WBC.AX', 'ANZ.AX', 'WES.AX', 'MQG.AX', 'TLS.AX', 'FMG.AX'],
+  CA: ['RY.TO', 'TD.TO', 'SHOP.TO', 'ENB.TO', 'BNS.TO', 'CNR.TO', 'BMO.TO', 'CP.TO', 'SU.TO', 'CSU.TO'],
+  CH: ['NESN.SW', 'ROG.SW', 'NOVN.SW', 'UBSG.SW', 'ZURN.SW', 'ABBN.SW', 'CFR.SW', 'HOLN.SW', 'SIKA.SW', 'GIVN.SW'],
+  NL: ['ASML.AS', 'SHELL.AS', 'INGA.AS', 'ADYEN.AS', 'PHIA.AS', 'HEIA.AS', 'WKL.AS', 'RAND.AS', 'KPN.AS', 'ABN.AS'],
+  ES: ['SAN.MC', 'ITX.MC', 'IBE.MC', 'BBVA.MC', 'TEF.MC', 'REP.MC', 'CABK.MC', 'AMS.MC', 'FER.MC', 'ACS.MC'],
+  IT: ['ENI.MI', 'RACE.MI', 'UCG.MI', 'ISP.MI', 'ENEL.MI', 'STLAM.MI', 'G.MI', 'TIT.MI', 'LDO.MI', 'MONC.MI'],
+  SE: ['VOLV-B.ST', 'ERIC-B.ST', 'ATCO-A.ST', 'HM-B.ST', 'SAND.ST', 'ESSITY-B.ST', 'SKF-B.ST', 'ALFA.ST', 'INVE-B.ST', 'SEB-A.ST'],
+  BR: ['PETR4.SA', 'VALE3.SA', 'ITUB4.SA', 'BBDC4.SA', 'ABEV3.SA', 'B3SA3.SA', 'WEGE3.SA', 'PETR3.SA', 'BBAS3.SA', 'SUZB3.SA'],
+  MX: ['AMXB.MX', 'WALMEX.MX', 'FEMSA.MX', 'CEMEXCPO.MX', 'GMEXICOB.MX', 'BIMBOA.MX', 'TLEVICPO.MX', 'KOFUBL.MX', 'GFNORTEO.MX', 'ASURB.MX'],
+  SG: ['D05.SI', 'O39.SI', 'U11.SI', 'Z74.SI', 'C6L.SI', 'A17U.SI', 'S68.SI', 'BS6.SI', 'G13.SI', 'C09.SI'],
+  MY: ['MAYBANK.KL', 'CIMB.KL', 'TENAGA.KL', 'PETDAG.KL', 'AXIATA.KL', 'IHH.KL', 'MISC.KL', 'SIME.KL', 'MAXIS.KL', 'HLBANK.KL'],
+  TH: ['PTT.BK', 'AOT.BK', 'CPALL.BK', 'SCB.BK', 'KBANK.BK', 'ADVANC.BK', 'PTTEP.BK', 'SCC.BK', 'BDMS.BK', 'TRUE.BK'],
+  ID: ['BBCA.JK', 'BBRI.JK', 'TLKM.JK', 'ASII.JK', 'BMRI.JK', 'BBNI.JK', 'UNVR.JK', 'ICBP.JK', 'GOTO.JK', 'ADRO.JK'],
+  PH: ['SM.PS', 'BDO.PS', 'ALI.PS', 'JFC.PS', 'AC.PS', 'BPI.PS', 'MBT.PS', 'GLO.PS', 'TEL.PS', 'URC.PS'],
+  VN: ['VNM.VN', 'VCB.VN', 'FPT.VN', 'HPG.VN', 'VIC.VN', 'VHM.VN', 'MSN.VN', 'MWG.VN', 'SSI.VN', 'GAS.VN'],
+  SA: ['2222.SR', '1120.SR', '2010.SR', '1180.SR', '1211.SR', '7010.SR', '4013.SR', '1150.SR', '2020.SR', '4001.SR'],
+  AE: ['EMAAR.AE', 'FAB.AE', 'ADCB.AE', 'EAND.AE', 'DIB.AE', 'ALDAR.AE', 'ADNOCDIST.AE', 'DEWA.AE', 'TALABAT.AE', 'SALIK.AE'],
+  IL: ['TEVA.TA', 'CHKP', 'NICE', 'WIX', 'MNDY', 'CYBR', 'GLBE', 'ESLT', 'LUMI.TA', 'POLI.TA'],
+  TR: ['THYAO.IS', 'ASELS.IS', 'GARAN.IS', 'BIMAS.IS', 'AKBNK.IS', 'EREGL.IS', 'KCHOL.IS', 'SISE.IS', 'TUPRS.IS', 'FROTO.IS'],
+  ZA: ['NPN.JO', 'FSR.JO', 'MTN.JO', 'SBK.JO', 'ABG.JO', 'SOL.JO', 'BID.JO', 'AGL.JO', 'SHP.JO', 'IMP.JO'],
+  RU: ['GAZP.ME', 'SBER.ME', 'LKOH.ME', 'GMKN.ME', 'NVTK.ME', 'ROSN.ME', 'TATN.ME', 'YNDX', 'OZON', 'MTSS.ME'],
+  NZ: ['FPH.NZ', 'AIR.NZ', 'ANZ.NZ', 'MEL.NZ', 'SPK.NZ', 'FBU.NZ', 'RYM.NZ', 'EBO.NZ', 'SKC.NZ', 'GMT.NZ'],
+  PT: ['GALP.LS', 'EDP.LS', 'JMT.LS', 'BCP.LS', 'NOS.LS', 'SON.LS', 'CORT.LS', 'SEM.LS', 'ALTR.LS', 'EGL.LS'],
+  BE: ['ABIB.BR', 'UCB.BR', 'KBC.BR', 'AGS.BR', 'SOLB.BR', 'PROX.BR', 'COLR.BR', 'GBLB.BR', 'ELI.BR', 'TITC.BR'],
+  AT: ['OMV.VI', 'VOE.VI', 'EBS.VI', 'ANDR.VI', 'WIE.VI', 'RBAG.VI', 'VER.VI', 'POST.VI', 'TKA.VI', 'LNZ.VI'],
+  NO: ['EQNR.OL', 'DNB.OL', 'NHY.OL', 'AKRBP.OL', 'TEL.OL', 'MOWI.OL', 'ORK.OL', 'YAR.OL', 'SUBC.OL', 'GJF.OL'],
+  DK: ['NOVO-B.CO', 'MAERSK-B.CO', 'ORSTED.CO', 'DSV.CO', 'VWS.CO', 'COLO-B.CO', 'PNDORA.CO', 'TRYG.CO', 'GEN.CO', 'DEMANT.CO'],
+  FI: ['NOKIA.HE', 'NESTE.HE', 'UPM.HE', 'SAMPO.HE', 'FORTUM.HE', 'STERV.HE', 'WRT1V.HE', 'KESKOB.HE', 'ELISA.HE', 'TYRES.HE'],
+  PL: ['PKO.WA', 'PKN.WA', 'PZU.WA', 'KGH.WA', 'DNP.WA', 'LPP.WA', 'ALEP.WA', 'SPL.WA', 'MBK.WA', 'PGE.WA'],
+  GR: ['OTE.AT', 'ALPHA.AT', 'NBG.AT', 'EUROB.AT', 'PPC.AT', 'OPAP.AT', 'AEGEAN.AT', 'MYTIL.AT', 'TITC.AT', 'HTO.AT'],
+  AR: ['YPFD.BA', 'GGAL.BA', 'PAMP.BA', 'BMA.BA', 'CEPU.BA', 'TGS.BA', 'SUPV.BA', 'CRESY.BA', 'EDN.BA', 'TGSU2.BA'],
+  CL: ['SQM', 'CMPC.SN', 'COPEC.SN', 'BCI.SN', 'BSANTANDER.SN', 'CHILE.SN', 'CENCOSUD.SN', 'FALABELLA.SN', 'PARAUCO.SN', 'VAPORES.SN'],
+  CO: ['ECOPETROL', 'BAP', 'CIH', 'BVC', 'PFBCOLOM', 'GRUPOAVAL', 'ISA', 'CELSIA', 'NUTRESA', 'TERPEL'],
+  PE: ['BAP', 'IFS', 'SCCO', 'BVN', 'CPAC', 'ALICORC1', 'FERREYC1', 'CREDITC1', 'BACKUSI1', 'LUSURC1'],
+  EG: ['COMI.CA', 'HRHO.CA', 'ETEL.CA', 'EAST.CA', 'SWDY.CA', 'ABUK.CA', 'MFPC.CA', 'ORAS.CA', 'JUFO.CA', 'SKPC.CA'],
+  NG: ['GTCO', 'ZENITHBANK', 'DANGCEM', 'MTNN', 'ACCESSCORP', 'UBA', 'FBNH', 'SEPLAT', 'BUACEMENT', 'NESTLE'],
+  KE: ['EQTY.NR', 'KCB.NR', 'SAFCOM.NR', 'EABL.NR', 'COOP.NR', 'ABSA.NR', 'SBIC.NR', 'BAMB.NR', 'KEGN.NR', 'NCBA.NR'],
+  PK: ['OGDC.KA', 'PSO.KA', 'LUCK.KA', 'MCB.KA', 'HBL.KA', 'ENGRO.KA', 'PPL.KA', 'UBL.KA', 'MEBL.KA', 'FFC.KA'],
+  LK: ['JKH.N0000', 'DIAL.N0000', 'COMB.N0000', 'HNB.N0000', 'SAMP.N0000', 'CARG.N0000', 'CTC.N0000', 'LOLC.N0000', 'AIA.N0000', 'SUN.N0000'],
+  QA: ['QNBK.QA', 'IQCD.QA', 'QIBK.QA', 'CBQK.QA', 'MARK.QA', 'ORDS.QA', 'BRES.QA', 'MPHC.QA', 'QEWS.QA', 'QGTS.QA'],
+  KW: ['NBK.KW', 'ZAIN.KW', 'KFH.KW', 'BOUBYAN.KW', 'GULF.KW', 'AGLTY.KW', 'MABANEE.KW', 'HUMANSOFT.KW', 'KIPCO.KW', 'BURG.KW'],
+  BH: ['ALBH.BH', 'BATELCO.BH', 'BEYON.BH', 'GFH.BH', 'INOVEST.BH', 'Ithmaar.BH', 'KHALEEJI.BH', 'SALAM.BH', 'SEEF.BH', 'TRAFCO.BH'],
+  OM: ['BKMB.OM', 'OMANTEL.OM', 'BANKMUSCAT.OM', 'OQGN.OM', 'ABOB.OM', 'NBOB.OM', 'HSBC.OM', 'Dhofar.OM', 'Raysut.OM', 'AlAnwar.OM'],
+  MA: ['ATW.CS', 'IAM.CS', 'BCP.CS', 'BOA.CS', 'CIH.CS', 'TMA.CS', 'MSA.CS', 'LBV.CS', 'HPS.CS', 'ADI.CS'],
+  LU: ['MT.LU', 'ARCAD.LU', 'SESG.LU', 'REIN.LU', 'FAGR.LU', 'LUPA.LU', 'BRAIN.LU', 'PROX.LU', 'TIGO.LU', 'ADOC.LU']
+};
+/* Symbol suffix -> country code (chart search country filter ke liye). */
+const SUFFIX_COUNTRY = {
+  NS: 'IN', BO: 'IN', T: 'JP', L: 'GB', IL: 'GB', DE: 'DE', PA: 'FR', AS: 'NL', MC: 'ES', MI: 'IT',
+  ST: 'SE', SA: 'BR', MX: 'MX', SI: 'SG', KL: 'MY', BK: 'TH', JK: 'ID', PS: 'PH', VN: 'VN',
+  SR: 'SA', AE: 'AE', TA: 'IL', IS: 'TR', JO: 'ZA', ME: 'RU', NZ: 'NZ', LS: 'PT', BR: 'BE',
+  VI: 'AT', OL: 'NO', CO: 'DK', HE: 'FI', WA: 'PL', AT: 'GR', BA: 'AR', SN: 'CL', CA: 'EG',
+  NR: 'KE', KA: 'PK', QA: 'QA', KW: 'KW', BH: 'BH', OM: 'OM', CS: 'MA', LU: 'LU', HK: 'HK',
+  TW: 'TW', TWO: 'TW', KS: 'KR', KQ: 'KR', SS: 'CN', SZ: 'CN', TO: 'CA', V: 'CA', CN: 'CA', AX: 'AU'
+};
+function worldInfoFromSymbol(sym) {
+  const s = String(sym || '').toUpperCase();
+  const m = /\.([A-Z0-9]+)$/.exec(s);
+  const suf = m ? m[1] : '';
+  const cc = suf ? (SUFFIX_COUNTRY[suf] || '') : 'US';
+  const c = COUNTRY[cc] || ['', '🌐'];
+  const exMap = { NS: 'NSE', BO: 'BSE', T: 'JPX', L: 'LSE', DE: 'XETRA', PA: 'Euronext Paris', AS: 'Euronext Amsterdam', MC: 'BME', MI: 'Borsa Italiana', ST: 'Nasdaq Stockholm', SA: 'B3', MX: 'BMV', SI: 'SGX', KL: 'Bursa Malaysia', BK: 'SET', JK: 'IDX', PS: 'PSE', VN: 'HOSE', SR: 'Tadawul', AE: 'DFM', TA: 'TASE', IS: 'Borsa Istanbul', JO: 'JSE', ME: 'MOEX', NZ: 'NZX', LS: 'Euronext Lisbon', BR: 'Euronext Brussels', VI: 'Wiener Börse', OL: 'Oslo Børs', CO: 'Nasdaq Copenhagen', HE: 'Nasdaq Helsinki', WA: 'GPW', AT: 'Athens', BA: 'BYMA', SN: 'BCS', CA: 'EGX', NR: 'NSE Kenya', KA: 'PSX', QA: 'QSE', KW: 'Boursa Kuwait', BH: 'Bahrain Bourse', OM: 'MSX', CS: 'Casablanca', LU: 'LuxSE', HK: 'HKEX', TW: 'TWSE', KS: 'KOSPI', KQ: 'KOSDAQ', SS: 'SSE', SZ: 'SZSE', TO: 'TSX', V: 'TSXV', CN: 'CSE', AX: 'ASX' };
+  return {
+    india: cc === 'IN', symbol: cc === 'IN' ? s.replace(/\.(NS|BO)$/, '') : s,
+    exchange: exMap[suf] || (suf ? suf : 'US'), countryCode: cc, country: c[0], flag: c[1],
+    exchLabel: exMap[suf] || (suf ? suf : 'US'), crypto: false, world: true
+  };
+}
+/* Major stock names (country search results ke liye). */
+const STOCK_NAMES = {
+  'AAPL': 'Apple', 'MSFT': 'Microsoft', 'NVDA': 'NVIDIA', 'AMZN': 'Amazon', 'GOOGL': 'Alphabet', 'META': 'Meta Platforms', 'TSLA': 'Tesla', 'BRK-B': 'Berkshire Hathaway', 'JPM': 'JPMorgan Chase', 'V': 'Visa',
+  'RELIANCE.NS': 'Reliance Industries', 'TCS.NS': 'Tata Consultancy Services', 'HDFCBANK.NS': 'HDFC Bank', 'INFY.NS': 'Infosys', 'ICICIBANK.NS': 'ICICI Bank', 'SBIN.NS': 'State Bank of India', 'ITC.NS': 'ITC', 'BHARTIARTL.NS': 'Bharti Airtel', 'LT.NS': 'Larsen & Toubro', 'HINDUNILVR.NS': 'Hindustan Unilever',
+  '7203.T': 'Toyota Motor', '6758.T': 'Sony Group', '9984.T': 'SoftBank Group', '8306.T': 'Mitsubishi UFJ', '6861.T': 'Keyence', '7974.T': 'Nintendo', '9432.T': 'NTT', '6501.T': 'Hitachi', '8035.T': 'Tokyo Electron', '4063.T': 'Shin-Etsu Chemical',
+  'HSBA.L': 'HSBC Holdings', 'BP.L': 'BP', 'SHEL.L': 'Shell', 'AZN.L': 'AstraZeneca', 'ULVR.L': 'Unilever', 'GSK.L': 'GSK', 'RIO.L': 'Rio Tinto', 'BATS.L': 'British American Tobacco', 'LSEG.L': 'London Stock Exchange', 'DGE.L': 'Diageo',
+  'SAP.DE': 'SAP', 'SIE.DE': 'Siemens', 'ALV.DE': 'Allianz', 'BMW.DE': 'BMW', 'MBG.DE': 'Mercedes-Benz', 'BAS.DE': 'BASF', 'BAYN.DE': 'Bayer', 'VOW3.DE': 'Volkswagen', 'DTE.DE': 'Deutsche Telekom', 'MUV2.DE': 'Munich Re',
+  'MC.PA': 'LVMH', 'TTE.PA': 'TotalEnergies', 'SAN.PA': 'Sanofi', 'AIR.PA': 'Airbus', 'BNP.PA': 'BNP Paribas', 'OR.PA': "L'Oreal", 'SU.PA': 'Schneider Electric', 'AI.PA': 'Air Liquide', 'DG.PA': 'Vinci', 'RMS.PA': 'Hermes',
+  '600519.SS': 'Kweichow Moutai', '601318.SS': 'Ping An Insurance', '600036.SS': 'China Merchants Bank', '000858.SZ': 'Wuliangye Yibin', '300750.SZ': 'CATL', '0700.HK': 'Tencent', '9988.HK': 'Alibaba', '0939.HK': 'China Construction Bank', '3690.HK': 'Meituan', '1810.HK': 'Xiaomi',
+  '1299.HK': 'AIA Group', '0388.HK': 'HKEX', '0005.HK': 'HSBC Holdings', '0941.HK': 'China Mobile', '2318.HK': 'Ping An Insurance',
+  '005930.KS': 'Samsung Electronics', '000660.KS': 'SK Hynix', '373220.KS': 'LG Energy Solution', '207940.KS': 'Samsung Biologics', '005380.KS': 'Hyundai Motor', '035420.KS': 'Naver', '051910.KS': 'LG Chem', '006400.KS': 'Samsung SDI', '035720.KS': 'Kakao', '068270.KS': 'Celltrion',
+  '2330.TW': 'TSMC', '2317.TW': 'Foxconn', '2454.TW': 'MediaTek', '2308.TW': 'Delta Electronics', '2881.TW': 'Fubon Financial', '2882.TW': 'Cathay Financial', '2412.TW': 'Chunghwa Telecom', '1301.TW': 'Formosa Plastics', '2303.TW': 'United Microelectronics', '3711.TW': 'ASE Technology',
+  'BHP.AX': 'BHP Group', 'CBA.AX': 'Commonwealth Bank', 'CSL.AX': 'CSL', 'NAB.AX': 'National Australia Bank', 'WBC.AX': 'Westpac', 'ANZ.AX': 'ANZ Group', 'WES.AX': 'Wesfarmers', 'MQG.AX': 'Macquarie Group', 'TLS.AX': 'Telstra', 'FMG.AX': 'Fortescue',
+  'RY.TO': 'Royal Bank of Canada', 'TD.TO': 'TD Bank', 'SHOP.TO': 'Shopify', 'ENB.TO': 'Enbridge', 'BNS.TO': 'Scotiabank', 'CNR.TO': 'Canadian National Railway', 'BMO.TO': 'Bank of Montreal', 'CP.TO': 'Canadian Pacific Kansas City', 'SU.TO': 'Suncor Energy', 'CSU.TO': 'Constellation Software',
+  'NESN.SW': 'Nestle', 'ROG.SW': 'Roche', 'NOVN.SW': 'Novartis', 'UBSG.SW': 'UBS Group', 'ZURN.SW': 'Zurich Insurance', 'ABBN.SW': 'ABB', 'CFR.SW': 'Richemont', 'HOLN.SW': 'Holcim', 'SIKA.SW': 'Sika', 'GIVN.SW': 'Givaudan',
+  'ASML.AS': 'ASML', 'SHELL.AS': 'Shell', 'INGA.AS': 'ING Group', 'ADYEN.AS': 'Adyen', 'PHIA.AS': 'Philips', 'HEIA.AS': 'Heineken', 'WKL.AS': 'Wolters Kluwer', 'RAND.AS': 'Randstad', 'KPN.AS': 'KPN', 'ABN.AS': 'ABN AMRO',
+  'SAN.MC': 'Banco Santander', 'ITX.MC': 'Inditex', 'IBE.MC': 'Iberdrola', 'BBVA.MC': 'BBVA', 'TEF.MC': 'Telefonica', 'REP.MC': 'Repsol', 'CABK.MC': 'CaixaBank', 'AMS.MC': 'Amadeus IT', 'FER.MC': 'Ferrovial', 'ACS.MC': 'ACS',
+  'ENI.MI': 'Eni', 'RACE.MI': 'Ferrari', 'UCG.MI': 'UniCredit', 'ISP.MI': 'Intesa Sanpaolo', 'ENEL.MI': 'Enel', 'STLAM.MI': 'Stellantis', 'G.MI': 'Assicurazioni Generali', 'TIT.MI': 'Telecom Italia', 'LDO.MI': 'Leonardo', 'MONC.MI': 'Moncler',
+  'VOLV-B.ST': 'Volvo', 'ERIC-B.ST': 'Ericsson', 'ATCO-A.ST': 'Atlas Copco', 'HM-B.ST': 'H&M', 'SAND.ST': 'Sandvik', 'ESSITY-B.ST': 'Essity', 'SKF-B.ST': 'SKF', 'ALFA.ST': 'Alfa Laval', 'INVE-B.ST': 'Investor AB', 'SEB-A.ST': 'SEB',
+  'PETR4.SA': 'Petrobras', 'VALE3.SA': 'Vale', 'ITUB4.SA': 'Itau Unibanco', 'BBDC4.SA': 'Bradesco', 'ABEV3.SA': 'Ambev', 'B3SA3.SA': 'B3', 'WEGE3.SA': 'WEG', 'PETR3.SA': 'Petrobras', 'BBAS3.SA': 'Banco do Brasil', 'SUZB3.SA': 'Suzano',
+  'AMXB.MX': 'America Movil', 'WALMEX.MX': 'Walmart de Mexico', 'FEMSA.MX': 'FEMSA', 'CEMEXCPO.MX': 'Cemex', 'GMEXICOB.MX': 'Grupo Mexico', 'BIMBOA.MX': 'Grupo Bimbo', 'TLEVICPO.MX': 'Televisa', 'KOFUBL.MX': 'Coca-Cola FEMSA', 'GFNORTEO.MX': 'Banorte', 'ASURB.MX': 'Grupo Aeroportuario del Sureste',
+  'D05.SI': 'DBS Group', 'O39.SI': 'OCBC', 'U11.SI': 'UOB', 'Z74.SI': 'Singtel', 'C6L.SI': 'Singapore Airlines', 'A17U.SI': 'CapitaLand Ascendas REIT', 'S68.SI': 'SGX', 'BS6.SI': 'Yangzijiang', 'G13.SI': 'Genting Singapore', 'C09.SI': 'City Developments',
+  'MAYBANK.KL': 'Maybank', 'CIMB.KL': 'CIMB Group', 'TENAGA.KL': 'Tenaga Nasional', 'PETDAG.KL': 'Petronas Dagangan', 'AXIATA.KL': 'Axiata', 'IHH.KL': 'IHH Healthcare', 'MISC.KL': 'MISC', 'SIME.KL': 'Sime Darby', 'MAXIS.KL': 'Maxis', 'HLBANK.KL': 'Hong Leong Bank',
+  'PTT.BK': 'PTT', 'AOT.BK': 'Airports of Thailand', 'CPALL.BK': 'CP All', 'SCB.BK': 'Siam Commercial Bank', 'KBANK.BK': 'Kasikornbank', 'ADVANC.BK': 'Advanced Info Service', 'PTTEP.BK': 'PTT Exploration', 'SCC.BK': 'Siam Cement', 'BDMS.BK': 'Bangkok Dusit Medical', 'TRUE.BK': 'True Corporation',
+  'BBCA.JK': 'Bank Central Asia', 'BBRI.JK': 'Bank Rakyat Indonesia', 'TLKM.JK': 'Telkom Indonesia', 'ASII.JK': 'Astra International', 'BMRI.JK': 'Bank Mandiri', 'BBNI.JK': 'Bank Negara Indonesia', 'UNVR.JK': 'Unilever Indonesia', 'ICBP.JK': 'Indofood CBP', 'GOTO.JK': 'GoTo Gojek Tokopedia', 'ADRO.JK': 'Adaro Energy',
+  'SM.PS': 'SM Investments', 'BDO.PS': 'BDO Unibank', 'ALI.PS': 'Ayala Land', 'JFC.PS': 'Jollibee Foods', 'AC.PS': 'Ayala Corporation', 'BPI.PS': 'Bank of the Philippine Islands', 'MBT.PS': 'Metropolitan Bank', 'GLO.PS': 'Globe Telecom', 'TEL.PS': 'PLDT', 'URC.PS': 'Universal Robina',
+  'VNM.VN': 'Vinamilk', 'VCB.VN': 'Vietcombank', 'FPT.VN': 'FPT Corporation', 'HPG.VN': 'Hoa Phat Group', 'VIC.VN': 'Vingroup', 'VHM.VN': 'Vinhomes', 'MSN.VN': 'Masan Group', 'MWG.VN': 'Mobile World', 'SSI.VN': 'SSI Securities', 'GAS.VN': 'PV Gas',
+  '2222.SR': 'Saudi Aramco', '1120.SR': 'Al Rajhi Bank', '2010.SR': 'SABIC', '1180.SR': 'Saudi National Bank', '1211.SR': 'Saudi Arabian Mining', '7010.SR': 'stc', '4013.SR': 'Dr Sulaiman Al Habib', '1150.SR': 'Alinma Bank', '2020.SR': 'SABIC Agri-Nutrients', '4001.SR': 'Abdullah Al Othaim',
+  'EMAAR.AE': 'Emaar Properties', 'FAB.AE': 'First Abu Dhabi Bank', 'ADCB.AE': 'Abu Dhabi Commercial Bank', 'EAND.AE': 'e&', 'DIB.AE': 'Dubai Islamic Bank', 'ALDAR.AE': 'Aldar Properties', 'ADNOCDIST.AE': 'ADNOC Distribution', 'DEWA.AE': 'DEWA', 'TALABAT.AE': 'Talabat', 'SALIK.AE': 'Salik',
+  'TEVA.TA': 'Teva Pharmaceutical', 'CHKP': 'Check Point Software', 'NICE': 'NICE', 'WIX': 'Wix.com', 'MNDY': 'monday.com', 'CYBR': 'CyberArk', 'GLBE': 'Global-e Online', 'ESLT': 'Elbit Systems', 'LUMI.TA': 'Bank Leumi', 'POLI.TA': 'Bank Hapoalim',
+  'THYAO.IS': 'Turkish Airlines', 'ASELS.IS': 'Aselsan', 'GARAN.IS': 'Garanti BBVA', 'BIMAS.IS': 'BIM Birlesik Magazalar', 'AKBNK.IS': 'Akbank', 'EREGL.IS': 'Eregli Demir Celik', 'KCHOL.IS': 'Koc Holding', 'SISE.IS': 'Sisecam', 'TUPRS.IS': 'Tupras', 'FROTO.IS': 'Ford Otosan',
+  'NPN.JO': 'Naspers', 'FSR.JO': 'FirstRand', 'MTN.JO': 'MTN Group', 'SBK.JO': 'Standard Bank', 'ABG.JO': 'Absa Group', 'SOL.JO': 'Sasol', 'BID.JO': 'Bid Corporation', 'AGL.JO': 'Anglo American Platinum', 'SHP.JO': 'Shoprite', 'IMP.JO': 'Impala Platinum',
+  'GAZP.ME': 'Gazprom', 'SBER.ME': 'Sberbank', 'LKOH.ME': 'Lukoil', 'GMKN.ME': 'Nornickel', 'NVTK.ME': 'Novatek', 'ROSN.ME': 'Rosneft', 'TATN.ME': 'Tatneft', 'YNDX': 'Yandex', 'OZON': 'Ozon', 'MTSS.ME': 'MTS',
+  'FPH.NZ': 'Fisher & Paykel Healthcare', 'AIR.NZ': 'Air New Zealand', 'ANZ.NZ': 'ANZ Group', 'MEL.NZ': 'Meridian Energy', 'SPK.NZ': 'Spark New Zealand', 'FBU.NZ': 'Fletcher Building', 'RYM.NZ': 'Ryman Healthcare', 'EBO.NZ': 'Ebos Group', 'SKC.NZ': 'SkyCity Entertainment', 'GMT.NZ': 'Goodman Property',
+  'GALP.LS': 'Galp Energia', 'EDP.LS': 'EDP', 'JMT.LS': 'Jerónimo Martins', 'BCP.LS': 'Banco Comercial Portugues', 'NOS.LS': 'NOS', 'SON.LS': 'Sonae', 'CORT.LS': 'Corticeira Amorim', 'SEM.LS': 'Semapa', 'ALTR.LS': 'Altri', 'EGL.LS': 'Mota-Engil',
+  'ABIB.BR': 'Anheuser-Busch InBev', 'UCB.BR': 'UCB', 'KBC.BR': 'KBC Group', 'AGS.BR': 'Ageas', 'SOLB.BR': 'Solvay', 'PROX.BR': 'Proximus', 'COLR.BR': 'Colruyt', 'GBLB.BR': 'Groupe Bruxelles Lambert', 'ELI.BR': 'Elia Group', 'TITC.BR': 'Titan Cement',
+  'OMV.VI': 'OMV', 'VOE.VI': 'voestalpine', 'EBS.VI': 'Erste Group', 'ANDR.VI': 'Andritz', 'WIE.VI': 'Wienerberger', 'RBAG.VI': 'Raiffeisen Bank', 'VER.VI': 'Verbund', 'POST.VI': 'Osterreichische Post', 'TKA.VI': 'Telekom Austria', 'LNZ.VI': 'Lenzing',
+  'EQNR.OL': 'Equinor', 'DNB.OL': 'DNB Bank', 'NHY.OL': 'Norsk Hydro', 'AKRBP.OL': 'Aker BP', 'TEL.OL': 'Telenor', 'MOWI.OL': 'Mowi', 'ORK.OL': 'Orkla', 'YAR.OL': 'Yara International', 'SUBC.OL': 'Subsea 7', 'GJF.OL': 'Gjensidige',
+  'NOVO-B.CO': 'Novo Nordisk', 'MAERSK-B.CO': 'A.P. Moller-Maersk', 'ORSTED.CO': 'Orsted', 'DSV.CO': 'DSV', 'VWS.CO': 'Vestas Wind Systems', 'COLO-B.CO': 'Coloplast', 'PNDORA.CO': 'Pandora', 'TRYG.CO': 'Tryg', 'GEN.CO': 'Genmab', 'DEMANT.CO': 'Demant',
+  'NOKIA.HE': 'Nokia', 'NESTE.HE': 'Neste', 'UPM.HE': 'UPM-Kymmene', 'SAMPO.HE': 'Sampo', 'FORTUM.HE': 'Fortum', 'STERV.HE': 'Stora Enso', 'WRT1V.HE': 'Wartsila', 'KESKOB.HE': 'Kesko', 'ELISA.HE': 'Elisa', 'TYRES.HE': 'Nokian Tyres',
+  'PKO.WA': 'PKO Bank Polski', 'PKN.WA': 'Orlen', 'PZU.WA': 'PZU', 'KGH.WA': 'KGHM', 'DNP.WA': 'Dino Polska', 'LPP.WA': 'LPP', 'ALEP.WA': 'Allegro', 'SPL.WA': 'Santander Bank Polska', 'MBK.WA': 'mBank', 'PGE.WA': 'PGE Polska Grupa',
+  'OTE.AT': 'OTE', 'ALPHA.AT': 'Alpha Services', 'NBG.AT': 'National Bank of Greece', 'EUROB.AT': 'Eurobank', 'PPC.AT': 'Public Power Corporation', 'OPAP.AT': 'OPAP', 'AEGEAN.AT': 'Aegean Airlines', 'MYTIL.AT': 'Mytilineos', 'TITC.AT': 'Titan Cement', 'HTO.AT': 'Hellenic Telecommunications',
+  'YPFD.BA': 'YPF', 'GGAL.BA': 'Grupo Financiero Galicia', 'PAMP.BA': 'Pampa Energia', 'BMA.BA': 'Banco Macro', 'CEPU.BA': 'Central Puerto', 'TGS.BA': 'Transportadora de Gas del Sur', 'SUPV.BA': 'Grupo Supervielle', 'CRESY.BA': 'Cresud', 'EDN.BA': 'Edenor', 'TGSU2.BA': 'Transportadora de Gas del Sur',
+  'SQM': 'SQM', 'CMPC.SN': 'Empresas CMPC', 'COPEC.SN': 'Empresas Copec', 'BCI.SN': 'Banco de Credito e Inversiones', 'BSANTANDER.SN': 'Banco Santander Chile', 'CHILE.SN': 'Banco de Chile', 'CENCOSUD.SN': 'Cencosud', 'FALABELLA.SN': 'Falabella', 'PARAUCO.SN': 'Parque Arauco', 'VAPORES.SN': 'Compania Sud Americana de Vapores',
+  'ECOPETROL': 'Ecopetrol', 'BAP': 'Credicorp', 'CIH': 'China Index Holdings', 'BVC': 'BVC', 'PFBCOLOM': 'Bancolombia', 'GRUPOAVAL': 'Grupo Aval', 'ISA': 'ISA', 'CELSIA': 'Celsia', 'NUTRESA': 'Grupo Nutresa', 'TERPEL': 'Organizacion Terpel',
+  'IFS': 'Intercorp Financial Services', 'SCCO': 'Southern Copper', 'BVN': 'Compania de Minas Buenaventura', 'CPAC': 'Cemento Pacasmayo', 'ALICORC1': 'Alicorp', 'FERREYC1': 'Ferreys', 'CREDITC1': 'Banco de Credito del Peru', 'BACKUSI1': 'Backus', 'LUSURC1': 'Luz del Sur',
+  'COMI.CA': 'Commercial International Bank', 'HRHO.CA': 'EFG Hermes', 'ETEL.CA': 'Telecom Egypt', 'EAST.CA': 'Eastern Company', 'SWDY.CA': 'Elsewedy Electric', 'ABUK.CA': 'Abu Qir Fertilizers', 'MFPC.CA': 'Misr Fertilizers', 'ORAS.CA': 'Orascom Construction', 'JUFO.CA': 'Juhayna Food', 'SKPC.CA': 'Sidi Kerir Petrochemicals',
+  'GTCO': 'Guaranty Trust Holding', 'ZENITHBANK': 'Zenith Bank', 'DANGCEM': 'Dangote Cement', 'MTNN': 'MTN Nigeria', 'ACCESSCORP': 'Access Holdings', 'UBA': 'United Bank for Africa', 'FBNH': 'FBN Holdings', 'SEPLAT': 'Seplat Energy', 'BUACEMENT': 'BUA Cement', 'NESTLE': 'Nestle Nigeria',
+  'EQTY.NR': 'Equity Group', 'KCB.NR': 'KCB Group', 'SAFCOM.NR': 'Safaricom', 'EABL.NR': 'East African Breweries', 'COOP.NR': 'Co-operative Bank', 'ABSA.NR': 'Absa Bank Kenya', 'SBIC.NR': 'Stanbic Holdings', 'BAMB.NR': 'Bamburi Cement', 'KEGN.NR': 'KenGen', 'NCBA.NR': 'NCBA Group',
+  'OGDC.KA': 'Oil & Gas Development', 'PSO.KA': 'Pakistan State Oil', 'LUCK.KA': 'Lucky Cement', 'MCB.KA': 'MCB Bank', 'HBL.KA': 'Habib Bank', 'ENGRO.KA': 'Engro Corporation', 'PPL.KA': 'Pakistan Petroleum', 'UBL.KA': 'United Bank', 'MEBL.KA': 'Meezan Bank', 'FFC.KA': 'Fauji Fertilizer',
+  'JKH.N0000': 'John Keells Holdings', 'DIAL.N0000': 'Dialog Axiata', 'COMB.N0000': 'Commercial Bank of Ceylon', 'HNB.N0000': 'Hatton National Bank', 'SAMP.N0000': 'Sampath Bank', 'CARG.N0000': 'Cargills Ceylon', 'CTC.N0000': 'Ceylon Tobacco', 'LOLC.N0000': 'LOLC Holdings', 'AIA.N0000': 'AIA Insurance Lanka', 'SUN.N0000': 'Sunshine Holdings',
+  'QNBK.QA': 'QNB Group', 'IQCD.QA': 'Industries Qatar', 'QIBK.QA': 'Qatar Islamic Bank', 'CBQK.QA': 'Commercial Bank of Qatar', 'MARK.QA': 'Masraf Al Rayan', 'ORDS.QA': 'Ooredoo', 'BRES.QA': 'Barwa Real Estate', 'MPHC.QA': 'Mesaieed Petrochemical', 'QEWS.QA': 'Qatar Electricity & Water', 'QGTS.QA': 'Nakilat',
+  'NBK.KW': 'National Bank of Kuwait', 'ZAIN.KW': 'Zain Group', 'KFH.KW': 'Kuwait Finance House', 'BOUBYAN.KW': 'Boubyan Bank', 'GULF.KW': 'Gulf Bank', 'AGLTY.KW': 'Agility', 'MABANEE.KW': 'Mabanee', 'HUMANSOFT.KW': 'Humansoft Holding', 'KIPCO.KW': 'KIPCO', 'BURG.KW': 'Burgan Bank',
+  'ALBH.BH': 'Aluminium Bahrain', 'BATELCO.BH': 'Batelco', 'BEYON.BH': 'Beyon', 'GFH.BH': 'GFH Financial', 'INOVEST.BH': 'Inovest', 'Ithmaar.BH': 'Ithmaar Holding', 'KHALEEJI.BH': 'Khaleeji Commercial Bank', 'SALAM.BH': 'Al Salam Bank', 'SEEF.BH': 'Seef Properties', 'TRAFCO.BH': 'Trafco Group',
+  'BKMB.OM': 'Bank Muscat', 'OMANTEL.OM': 'Oman Telecom', 'BANKMUSCAT.OM': 'Bank Muscat', 'OQGN.OM': 'OQ Gas Networks', 'ABOB.OM': 'Ahli Bank', 'NBOB.OM': 'National Bank of Oman', 'HSBC.OM': 'HSBC Bank Oman', 'Dhofar.OM': 'Dhofar International Development', 'Raysut.OM': 'Raysut Cement', 'AlAnwar.OM': 'Al Anwar Holdings',
+  'ATW.CS': 'Attijariwafa Bank', 'IAM.CS': 'Maroc Telecom', 'BCP.CS': 'Banque Centrale Populaire', 'BOA.CS': 'Bank of Africa', 'CIH.CS': 'CIH Bank', 'TMA.CS': 'Travaux Generaux de Construction', 'MSA.CS': 'Marsa Maroc', 'LBV.CS': 'Label Vie', 'HPS.CS': 'HPS', 'ADI.CS': 'ADIHolding',
+  'MT.LU': 'ArcelorMittal', 'ARCAD.LU': 'Arcadia', 'SESG.LU': 'SES', 'REIN.LU': 'Reinet Investments', 'FAGR.LU': 'Fagron', 'LUPA.LU': 'Lupus Alpha', 'BRAIN.LU': 'Brain', 'PROX.LU': 'Proximus', 'TIGO.LU': 'Millicom', 'ADOC.LU': 'Adocia'
+};
+/* Country name/code -> country code (for chart search). */
+const COUNTRY_ALIAS = {};
+for (const [cc, v] of Object.entries(COUNTRY)) {
+  COUNTRY_ALIAS[cc.toLowerCase()] = cc;
+  COUNTRY_ALIAS[v[0].toLowerCase()] = cc;
+}
+COUNTRY_ALIAS['usa'] = 'US'; COUNTRY_ALIAS['america'] = 'US'; COUNTRY_ALIAS['uk'] = 'GB'; COUNTRY_ALIAS['britain'] = 'GB';
+COUNTRY_ALIAS['england'] = 'GB'; COUNTRY_ALIAS['south korea'] = 'KR'; COUNTRY_ALIAS['korea'] = 'KR';
+COUNTRY_ALIAS['uae'] = 'AE'; COUNTRY_ALIAS['dubai'] = 'AE'; COUNTRY_ALIAS['saudi'] = 'SA'; COUNTRY_ALIAS['turkey'] = 'TR';
+COUNTRY_ALIAS['russia'] = 'RU'; COUNTRY_ALIAS['czech'] = 'CZ'; COUNTRY_ALIAS['czech republic'] = 'CZ';
+COUNTRY_ALIAS['hong kong'] = 'HK'; COUNTRY_ALIAS['taiwan'] = 'TW'; COUNTRY_ALIAS['vietnam'] = 'VN';
+COUNTRY_ALIAS['south africa'] = 'ZA'; COUNTRY_ALIAS['new zealand'] = 'NZ'; COUNTRY_ALIAS['saudi arabia'] = 'SA';
+COUNTRY_ALIAS['crypto'] = 'XX'; COUNTRY_ALIAS['cryptocurrency'] = 'XX'; COUNTRY_ALIAS['coins'] = 'XX';
+/* Chart/watchlist ke liye currency: Yahoo symbol ke suffix se. */
+const SUFFIX_CUR = {
+  NS: 'INR', BO: 'INR', TO: 'CAD', V: 'CAD', CN: 'CAD', L: 'GBp', IL: 'GBp', T: 'JPY',
+  DE: 'EUR', PA: 'EUR', AS: 'EUR', BR: 'EUR', LS: 'EUR', MC: 'EUR', MI: 'EUR', F: 'EUR',
+  SW: 'CHF', VI: 'EUR', ST: 'SEK', OL: 'NOK', CO: 'DKK', HE: 'EUR', KS: 'KRW', KQ: 'KRW',
+  TW: 'TWD', TWO: 'TWD', HK: 'HKD', SS: 'CNY', SZ: 'CNY', SI: 'SGD', KL: 'MYR', BK: 'THB',
+  JK: 'IDR', PS: 'PHP', AX: 'AUD', NZ: 'NZD', MX: 'MXN', SA: 'BRL', BA: 'ARS', SN: 'CLP',
+  SR: 'SAR', QA: 'QAR', AE: 'AED', TA: 'ILS', JO: 'ZAR', IS: 'TRY'
+};
+function worldCurrency(sym) {
+  const s = String(sym || '').toUpperCase();
+  const pair = /-(USD|INR|EUR|GBP|JPY|KRW|CAD|AUD)$/.exec(s);
+  if (pair) return pair[1];
+  const m = /\.([A-Z0-9]+)$/.exec(s);
+  if (m) return SUFFIX_CUR[m[1]] || 'USD';
+  return 'USD';
+}
+/* Watchlist ke world/crypto symbols ke live prices ek spark call mein. */
+app.get('/api/world/quotes', async (req, res) => {
+  const syms = String(req.query.symbols || '').split(',')
+    .map(s => s.trim().toUpperCase())
+    .filter(s => /^[A-Z0-9^.=\-]{1,32}$/.test(s)).slice(0, 30);
+  if (!syms.length) return res.json({ quotes: [] });
+  try {
+    const j = await cached('world-spark:' + syms.join(','), 5000, () => fetchJSON(
+      'https://query1.finance.yahoo.com/v8/finance/spark?symbols=' + encodeURIComponent(syms.join(',')) + '&range=1d&interval=1m'));
+    const quotes = syms.map(s => {
+      const v = j[s] || j[s.toUpperCase()] || {};
+      let p = Number(v.fulldayPrice);
+      const closes = Array.isArray(v.close) ? v.close : [];
+      if (!Number.isFinite(p) || p <= 0) {
+        for (let i = closes.length - 1; i >= 0; i--) { const x = Number(closes[i]); if (Number.isFinite(x) && x > 0) { p = x; break; } }
+      }
+      const prev = Number(v.previousClose);
+      if (!Number.isFinite(p) || p <= 0) return { s, p: null, pct: null, cur: worldCurrency(s) };
+      const pct = Number.isFinite(prev) && prev > 0 ? +((p - prev) / prev * 100).toFixed(2) : (Number(v.fulldayChangePercent) || null);
+      return { s, p, pct, cur: worldCurrency(s) };
+    });
+    res.json({ quotes });
+  } catch (e) {
+    res.status(502).json({ error: e.message, quotes: [] });
+  }
+});
+/* Search every market in the world. Empty query = popular crypto list. */
+app.get('/api/world/search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  try {
+    if (!q) {
+      return res.json({ results: TOP_COINS.map(s => ({ symbol: s, name: s.replace('-USD', '') + ' (crypto)', exchange: 'Crypto', countryCode: 'XX', country: COUNTRY.XX[0], flag: COUNTRY.XX[1], exchLabel: 'Crypto', crypto: true, world: true })), total: TOP_COINS.length });
+    }
+    // Country name/code (e.g. "Japan", "USA", "India", "crypto") -> us desh ke bade stocks.
+    const cc = COUNTRY_ALIAS[q.toLowerCase()];
+    if (cc) {
+      if (cc === 'XX') {
+        return res.json({ results: TOP_COINS.map(s => ({ symbol: s, name: s.replace('-USD', '') + ' (crypto)', exchange: 'Crypto', countryCode: 'XX', country: COUNTRY.XX[0], flag: COUNTRY.XX[1], exchLabel: 'Crypto', crypto: true, world: true })), total: TOP_COINS.length, country: 'Crypto' });
+      }
+      const list = COUNTRY_STOCKS[cc] || [];
+      const results = list.map(sym => {
+        const info = worldInfoFromSymbol(sym);
+        return { ...info, name: STOCK_NAMES[sym] || sym.replace(/\.(NS|BO|T|L|DE|PA|AS|MC|MI|ST|SA|MX|SI|KL|BK|JK|PS|VN|SR|AE|TA|IS|JO|ME|NZ|LS|BR|VI|OL|CO|HE|WA|AT|BA|SN|CA|NR|KA|QA|KW|BH|OM|CS|LU|HK|TW|KS|KQ|SS|SZ|TO|V|CN|AX)$/, ''), type: 'EQUITY', world: true };
+      });
+      return res.json({ results, total: results.length, country: COUNTRY[cc][0] });
+    }
+    const j = await swr('world-search:' + q.toUpperCase(), 5 * 60 * 1000, async () => {
+      const url = 'https://query1.finance.yahoo.com/v1/finance/search?q=' + encodeURIComponent(q) + '&quotesCount=30&newsCount=0';
+      return fetchJSON(url);
+    });
+    const out = [];
+    for (const x of (j.quotes || [])) {
+      if (!x.symbol) continue;
+      const type = String(x.quoteType || '').toUpperCase();
+      if (!['EQUITY', 'ETF', 'CRYPTOCURRENCY'].includes(type)) continue;
+      const info = worldInfo(x);
+      out.push({ ...info, name: x.longname || x.shortname || info.symbol, type, world: true });
+    }
+    res.json({ results: out.slice(0, 24), total: out.length });
+  } catch (e) {
+    res.json({ results: [], total: 0, error: e.message });
+  }
+});
+
+const MARKET_MEM = { at: 0, indices: null, busy: false };
+async function refreshMarketIndices() {
+  return cached('market', 900, async () => {
+      const defs = [
+        { label: 'NIFTY 50', symbol: '^NSEI' },
+        { label: 'BANK NIFTY', symbol: '^NSEBANK' },
+        { label: 'SENSEX', symbol: '^BSESN' },
+        { label: 'NIFTY IT', symbol: '^CNXIT' },
+        { label: 'BSE BANKEX', symbol: '^BSEBANKEX' },
+        { label: 'NIFTY FIN SERVICE', symbol: '^CNXFIN' },
+        { label: 'NIFTY MIDCAP 50', symbol: '^NSEMDCP50' },
+        { label: 'NIFTY NEXT 50', symbol: '^NSMIDCP' },
+        { label: 'NIFTY 100', symbol: '^CNX100' },
+        { label: 'NIFTY 500', symbol: '^CRSLDX' },
+        { label: 'NIFTY PSU BANK', symbol: '^CNXPSUBANK' },
+        { label: 'NIFTY AUTO', symbol: '^CNXAUTO' },
+        { label: 'NIFTY PHARMA', symbol: '^CNXPHARMA' },
+        { label: 'NIFTY FMCG', symbol: '^CNXFMCG' },
+        { label: 'NIFTY METAL', symbol: '^CNXMETAL' },
+        { label: 'NIFTY ENERGY', symbol: '^CNXENERGY' },
+        { label: 'NIFTY REALTY', symbol: '^CNXREALTY' },
+        { label: 'NIFTY MEDIA', symbol: '^CNXMEDIA' },
+        { label: 'NIFTY PSE', symbol: '^CNXPSE' },
+        { label: 'NIFTY SERVICE', symbol: '^CNXSERVICE' },
+        { label: 'NIFTY INFRA', symbol: '^CNXINFRA' },
+        { label: 'NIFTY CONSUMPTION', symbol: '^CNXCONSUM' }
+      ];
+      // NSE ke apne live feed se index values (Yahoo se tez + exact).
+      let nseMap = null;
+      try {
+        const rows = await cached('nse:idx', 1200, () => NSE.indices());
+        if (rows && rows.length) nseMap = new Map(rows.map(r => [String(r.name).toUpperCase(), r]));
+      } catch (e) { nseMap = null; }
+      const alias = {
+        'NIFTY 50': 'NIFTY 50', 'BANK NIFTY': 'NIFTY BANK',
+        'NIFTY FIN SERVICE': 'NIFTY FINANCIAL SERVICES',
+        'NIFTY NEXT 50': 'NIFTY NEXT 50', 'NIFTY PSU BANK': 'NIFTY PSU BANK',
+        'NIFTY SERVICE': 'NIFTY SERVICES SECTOR',
+        'NIFTY CONSUMPTION': 'NIFTY INDIA CONSUMPTION'
+      };
+      // Sirf top 4 indices ko Yahoo ke 1-second tick se overlay karte hain.
+      // Baaki 17 NSE snapshot se hi (ek hi request, ~300ms) — isse /api/market
+      // 8 second ki jagah 1 second ke andar jawab deta hai.
+      const PINNED = new Set(['^NSEI', '^NSEBANK', '^BSESN', '^BSEBANKEX']);
+      const ANCHOR = global.__idxAnchor || (global.__idxAnchor = new Map());
+      const withTimeout = (p, ms) => Promise.race([
+        Promise.resolve(p).catch(() => null),
+        new Promise(res => { const t = setTimeout(() => res(null), ms); if (t.unref) t.unref(); })
+      ]);
+      return Promise.all(defs.map(async d => {
+        const nseRow = nseMap && (nseMap.get(String(alias[d.label] || d.label).toUpperCase()) || nseMap.get(d.label));
+        if (nseRow && nseRow.last != null) {
+          let price = nseRow.last;
+          let src = 'NSE';
+          if (PINNED.has(d.symbol)) {
+            try {
+              const y = await withTimeout(cached('tick:' + d.symbol, 1000, async () =>
+                parseChart(await yahooFor(d.symbol, '5d', '1d'))), 1600);
+              if (y && y.price != null) {
+                const a = ANCHOR.get(d.symbol) || {};
+                if (a.nse !== nseRow.last || !Number.isFinite(a.diff)) {
+                  ANCHOR.set(d.symbol, { nse: nseRow.last, diff: nseRow.last - y.price });
+                }
+                const cand = y.price + (ANCHOR.get(d.symbol).diff || 0);
+                // anchor se 0.05% se zyada bhatke to NSE ka number hi rakho
+                if (Math.abs(cand - nseRow.last) / nseRow.last < 0.0005) {
+                  price = +cand.toFixed(2);
+                  src = 'NSE+live';
+                }
+              }
+            } catch (e) { /* NSE value hi rahegi */ }
+          }
+          const prev = nseRow.prevClose;
+          const chg = prev ? +(price - prev).toFixed(2) : nseRow.change;
+          const pct = prev ? +(((price - prev) / prev) * 100).toFixed(2) : nseRow.pct;
+          return {
+            label: d.label, symbol: d.symbol, price,
+            change: chg, changePercent: pct,
+            open: nseRow.open, high: nseRow.high, low: nseRow.low,
+            prevClose: prev, marketState: 'NSE', source: src
+          };
+        }
+        // BSE BANKEX sirf BSE ke apne feed par milta hai (Yahoo par nahi).
+        if (d.symbol === '^BSEBANKEX') {
+          try {
+            const q = await withTimeout(BSE.bankex(), 2200);
+            if (q && q.price) {
+              return { label: d.label, symbol: d.symbol, price: q.price, change: q.change, changePercent: q.pct, marketState: 'BSE', source: 'BSE' };
+            }
+          } catch (e) { /* neeche null */ }
+          return null;
+        }
+        try {
+          const parsed = await cached('q:' + d.symbol, d.symbol === '^BSESN' ? 1500 : 8 * 1000, async () => {
+            return parseChart(await yahooFor(d.symbol, '5d', '1d'));
+          });
+          return {
+            label: d.label, symbol: d.symbol, price: parsed.price,
+            change: parsed.change, changePercent: parsed.changePercent,
+            marketState: parsed.marketState, source: 'Yahoo'
+          };
+        } catch (e) {
+          // SENSEX: Yahoo na de to BSE ka apna quote try karo.
+          if (d.symbol === '^BSESN') {
+            try {
+              const q = await BSE.sensex();
+              if (q && q.price) {
+                return { label: d.label, symbol: d.symbol, price: q.price, change: q.change, changePercent: q.pct, marketState: 'BSE', source: 'BSE' };
+              }
+            } catch (e2) { /* ignore */ }
+          }
+          return { label: d.label, symbol: d.symbol, error: e.message };
+        }
+      })).then(list => list.filter(Boolean));
+    });
+}
+app.get('/api/market', async (req, res) => {
+  try {
+    const hit = MARKET_MEM.indices;
+    if (hit && Date.now() - MARKET_MEM.at < 900) return res.json({ indices: hit, time: Date.now() });
+    if (hit) {
+      // Stale-while-revalidate: purane number turant do, naya background mein banao.
+      if (!MARKET_MEM.busy) {
+        MARKET_MEM.busy = true;
+        refreshMarketIndices().then(v => { MARKET_MEM.indices = v; MARKET_MEM.at = Date.now(); })
+          .catch(() => {}).finally(() => { MARKET_MEM.busy = false; });
+      }
+      return res.json({ indices: hit, time: Date.now() });
+    }
+    const indices = await refreshMarketIndices();
+    MARKET_MEM.indices = indices; MARKET_MEM.at = Date.now();
+    res.json({ indices, time: Date.now() });
+  } catch (e) {
+    if (MARKET_MEM.indices) return res.json({ indices: MARKET_MEM.indices, time: Date.now(), stale: true });
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/quotes', async (req, res) => {
+  try {
+    const symbols = String(req.query.symbols || '')
+      .split(',').map(s => s.trim().toUpperCase()).filter(Boolean).slice(0, 40);
+    const quotes = await Promise.all(symbols.map(async symbol => {
+      try {
+        const d = await cached('q:' + symbol, 8 * 1000, async () => {
+          return parseChart(await yahooFor(symbol, '5d', '1d'));
+        });
+        return {
+          symbol, name: d.name, price: d.price, change: d.change,
+          changePercent: d.changePercent, marketState: d.marketState
+        };
+      } catch (e) {
+        return { symbol, error: e.message };
+      }
+    }));
+    res.json({ quotes, time: Date.now() });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/* fast live price — chart ke saath same time update (3-5s) */
+app.get('/api/live/:symbol', async (req, res) => {
+  const raw = cleanSym(req.params.symbol);
+  const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
+  try {
+    const base = await UNIVERSE.resolveSymbol(raw);
+    const symbol = ex === 'BSE' ? base + '.BO' : base;
+    const d = await cached('live:' + symbol, 4 * 1000, async () => {
+      return parseChart(await yahooFor(symbol, '1d', '1m'));
+    });
+    res.json({
+      symbol: raw, exchange: ex, price: d.price, change: d.change, changePercent: d.changePercent,
+      marketState: d.marketState, time: Date.now()
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message, symbol: raw, exchange: ex });
+  }
+});
+
+/* live tick stream (SSE) — chart 1 second mein update hota hai */
+app.get('/api/stream/:symbol', async (req, res) => {
+  const raw = cleanSym(req.params.symbol);
+  const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    'Connection': 'keep-alive',
+    'X-Accel-Buffering': 'no'
+  });
+  res.write('retry: 1500\n\n');
+
+  let base, symbol;
+  try { base = await UNIVERSE.resolveSymbol(raw); }
+  catch (e) { base = raw; }
+  symbol = symbolFor(base, ex);
+  const f = getFeed(symbol, base, ex);
+  // ek hi symbol par bahut saari streams mat rakho (browser/tunnel connection limit)
+  if (f.subs.size >= 40) {
+    try { res.write('data: {"type":"error","error":"too many live streams"}\n\n'); } catch (e) { /* gone */ }
+    try { res.end(); } catch (e) { /* gone */ }
+    return;
+  }
+  f.subs.add(res);
+  f.lastHit = Date.now();
+  startFeed(f);
+  if (f.price != null) {
+    try { res.write('data: ' + JSON.stringify(feedPayload(f)) + '\n\n'); } catch (e) { /* gone */ }
+  }
+  const ka = setInterval(() => { try { res.write(': ping\n\n'); } catch (e) { /* gone */ } }, 20000);
+  res.on('close', () => {
+    clearInterval(ka);
+    f.subs.delete(res);
+    if (!f.subs.size) stopFeed(f);
+  });
+});
+
+/* fast 1-second snapshot (SSE buffered ho jaye to browser yahi poll karta hai) */
+app.get('/api/live-fast/:symbol', async (req, res) => {
+  const raw = cleanSym(req.params.symbol);
+  const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
+  try {
+    let base;
+    try { base = await UNIVERSE.resolveSymbol(raw); } catch (e) { base = raw; }
+    const symbol = symbolFor(base, ex);
+    const f = getFeed(symbol, base, ex);
+    f.lastHit = Date.now();
+    startFeed(f);
+    if (f.price == null) return res.json({ pending: true, symbol: base, ex });
+    res.json(feedPayload(f));
+  } catch (e) {
+    res.status(500).json({ error: e.message, symbol: raw, ex });
+  }
+});
+
+async function analysisFor(symbol, base, ex, tf) {
+  try {
+    return await buildAnalysis(symbol, tf);
+  } catch (err) {
+    // BSE: Yahoo ke paas BSE daily history kam hoti hai — NSE candles + BSE live price
+    if (ex === 'BSE') {
+      const d = await buildAnalysis(base, tf);
+      d.exchange = 'BSE';
+      try {
+        const q = parseChart(await yahooFor(base + '.BO', '1d', '1m'));
+        if (q.price) { d.price = q.price; d.change = q.change; d.changePercent = q.changePercent; }
+      } catch (e2) { /* NSE price hi rahega */ }
+      d.note = 'BSE price · NSE candles (Yahoo BSE daily history limited)';
+      return d;
+    }
+    // NSE symbol badal gaya ho (TATAMOTORS split, HPCL vs HINDPETRO) — naam se dhoondo
+    const nm = (await UNIVERSE.nameOf(base).catch(() => '')) ||
+      ((STOCKS.find(s => s.symbol === base) || {}).name) || '';
+    const alt = nm ? await yahooSearchSymbol(nm).catch(() => null) : null;
+    if (alt && alt.toUpperCase() !== symbol) {
+      const d = await buildAnalysis(alt, tf);
+      d.resolvedFrom = symbol;
+      d.resolvedTo = alt;
+      return d;
+    }
+    throw err;
+  }
+}
+
+/* AI + Vishwajeet auto-scanner: ranks liquid names, returns only tradable setups. */
+app.get('/api/strategy/scan', async (req, res) => {
+  const profile = STRATEGY_PROFILES[String(req.query.profile || '')] ? String(req.query.profile) : 'balanced';
+  const capital = Number(req.query.capital) || 100000;
+  const raw = String(req.query.symbols || '').trim();
+  const list = (raw ? raw.split(',') : SCAN_SYMBOLS)
+    .map(s => s.trim().toUpperCase()).filter(Boolean).slice(0, 20);
+  const key = 'strategy-scan:' + profile + ':' + capital + ':' + list.join(',');
+  const payload = await cached(key, 60 * 1000, async () => {
+    const settled = await Promise.allSettled(list.map(async s => {
+      const base = await UNIVERSE.resolveSymbol(s).catch(() => s);
+      return strategyForSymbol(base, 'NSE', { profile, capital, withNews: false });
+    }));
+    const found = [];
+    settled.forEach(r => {
+      if (r.status === 'fulfilled' && r.value && r.value.decision !== 'WAIT' && r.value.levels) found.push(r.value);
+    });
+    found.sort((a, b) => b.ai.confidence - a.ai.confidence || Math.abs(b.ai.score) - Math.abs(a.ai.score));
+    return {
+      ok: true, scanned: list.length, picks: found.slice(0, 8), time: Date.now(),
+      note: 'Ranked by AI confidence from real daily candles. Empty list = no clean setup right now — that is a valid answer.',
+      disclaimer: 'Analysis tool. No guarantee of profit. Always use a stop-loss.'
+    };
+  });
+  res.json(payload);
+});
+
+/* Multi-AI consensus (optional): asks every AI that has a key configured.
+   Keys can be added by the owner inside the app (stored in data/ai.json). */
+app.get('/api/ai/providers', (req, res) => {
+  const list = AI.available();
+  const ready = list.filter(p => p.configured).length;
+  res.json({
+    ok: true, providers: list, ready,
+    note: ready
+      ? ready + ' AI' + (ready > 1 ? 's' : '') + ' connected. They are asked for an opinion — an opinion is not a guarantee.'
+      : 'No AI key saved yet. Paste a key below for any AI you have (OpenAI, Claude, Gemini, DeepSeek, Sarvam, Kisan).'
+  });
+});
+
+app.post('/api/ai/config', (req, res) => {
+  try {
+    const b = req.body || {};
+    const id = String(b.id || '').toLowerCase();
+    AI.saveConfig(id, b);
+    const list = AI.available();
+    res.json({ ok: true, providers: list, ready: list.filter(p => p.configured).length });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.get('/api/ai/consensus/:symbol', async (req, res) => {
+  try {
+    const raw = cleanSym(req.params.symbol);
+    if (!raw) return res.status(400).json({ error: 'symbol required' });
+    const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
+    const profile = STRATEGY_PROFILES[String(req.query.profile || '')] ? String(req.query.profile) : 'balanced';
+    const capital = Math.max(1000, Math.min(1000000000, Number(req.query.capital) || 10000));
+    const base = await UNIVERSE.resolveSymbol(raw);
+    const d = await cached('strategy:' + base + ':' + ex + ':' + profile + ':' + capital, 45 * 1000,
+      () => strategyForSymbol(base, ex, { profile, capital, withNews: true }));
+    const out = await AI.consensus({
+      symbol: d.symbol, exchange: d.exchange, price: d.price,
+      decision: d.decision, regime: d.regime,
+      score: d.ai && d.ai.score, confidence: d.ai && d.ai.confidence,
+      vish: d.ai && d.ai.vishwajeet ? d.ai.vishwajeet.signal + ' (' + d.ai.vishwajeet.score + ')' : 'n/a',
+      entry: d.levels && d.levels.entry, stop: d.levels && d.levels.stop, t1: d.levels && d.levels.t1,
+      winRate: d.backtest && d.backtest.winRate, pf: d.backtest && d.backtest.profitFactor
+    });
+    res.json(Object.assign({ ok: true, symbol: d.symbol, exchange: d.exchange, strategy: { decision: d.decision, confidence: d.ai && d.ai.confidence } }, out));
+  } catch (e) {
+    res.status(503).json({ error: 'AI consensus not available', detail: e && e.message });
+  }
+});
+
+app.get('/api/strategy/:symbol', async (req, res) => {
+  try {
+    const raw = cleanSym(req.params.symbol);
+    if (!raw) return res.status(400).json({ error: 'symbol required' });
+    const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
+    const profile = STRATEGY_PROFILES[String(req.query.profile || '')] ? String(req.query.profile) : 'balanced';
+    const capital = Math.max(1000, Math.min(1000000000, Number(req.query.capital) || 100000));
+    const base = await UNIVERSE.resolveSymbol(raw);
+    const data = await cached('strategy:' + base + ':' + ex + ':' + profile + ':' + capital, 45 * 1000,
+      () => strategyForSymbol(base, ex, { profile, capital, withNews: true }));
+    res.json(data);
+  } catch (e) {
+    res.status(503).json({ error: 'strategy data not available', detail: e && e.message });
+  }
+});
+
+/* ------------------------------------------------------------------
+   COMMODITY + CURRENCY RATES (live, free feeds)
+   ------------------------------------------------------------------
+   Gold/silver: COMEX futures (USD/oz) converted to INR with live USDINR.
+   Coal: ICE API2 futures USD/t. Iron ore: TSI 62% Fe USD/t.
+   Diamond: no free live feed exists - reported honestly as null.
+   ------------------------------------------------------------------ */
+async function yahooMeta(symbol) {
+  const j = await yahooChart(symbol, '1d', '5m');
+  const m = j && j.chart && j.chart.result && j.chart.result[0] && j.chart.result[0].meta;
+  if (!m || typeof m.regularMarketPrice !== 'number') throw new Error('No price for ' + symbol);
+  return m;
+}
+
+app.get('/api/commodities', async (req, res) => {
+  try {
+    const out = await cached('rates:comm', 60000, async () => {
+      const pick = async s => { try { return (await yahooMeta(s)).regularMarketPrice; } catch (e) { return null; } };
+      const [gold, silver, copper, usdinr, coal, iron] = await Promise.all(['GC=F', 'SI=F', 'HG=F', 'INR=X', 'MTF=F', 'TIO=F'].map(pick));
+      const OZ = 31.1035;
+      const fx = usdinr;
+      const items = [];
+      const k24 = gold != null && fx != null ? gold * fx / OZ * 10 : null;
+      if (k24 != null) {
+        items.push({ id: 'gold24', name: 'Gold 24K', unit: '₹ / 10 g', value: Math.round(k24), source: 'COMEX spot' });
+        items.push({ id: 'gold22', name: 'Gold 22K', unit: '₹ / 10 g', value: Math.round(k24 * 22 / 24), source: 'COMEX spot' });
+        items.push({ id: 'gold18', name: 'Gold 18K', unit: '₹ / 10 g', value: Math.round(k24 * 18 / 24), source: 'COMEX spot' });
+      }
+      if (silver != null && fx != null) items.push({ id: 'silver', name: 'Silver', unit: '₹ / kg', value: Math.round(silver * fx / OZ * 1000), source: 'COMEX spot' });
+      if (copper != null && fx != null) items.push({ id: 'copper', name: 'Copper', unit: '₹ / kg', value: Math.round(copper * fx / 0.45359237), source: 'COMEX spot' });
+      if (iron != null && fx != null) items.push({ id: 'iron', name: 'Iron ore 62%', unit: '₹ / tonne', value: Math.round(iron * fx), source: 'TSI' });
+      if (coal != null && fx != null) items.push({ id: 'coal', name: 'Coal API2', unit: '₹ / tonne', value: Math.round(coal * fx), source: 'ICE futures' });
+      items.push({ id: 'diamond', name: 'Diamond', unit: '', value: null, note: 'No free live price' });
+      return { ok: true, at: Date.now(), usdInr: fx, goldUsdOz: gold, silverUsdOz: silver, items };
+    });
+    res.json(out);
+  } catch (e) { res.status(502).json({ error: 'Rate feed failed: ' + e.message }); }
+});
+
+/* Every country and the currency it actually uses (shared currencies
+   like EUR / XOF repeat - that is how the world works). */
+const COUNTRY_CURRENCY = [
+  ['Afghanistan', 'AFN'], ['Albania', 'ALL'], ['Algeria', 'DZD'], ['Andorra', 'EUR'],
+  ['Angola', 'AOA'], ['Antigua and Barbuda', 'XCD'], ['Argentina', 'ARS'], ['Armenia', 'AMD'],
+  ['Australia', 'AUD'], ['Austria', 'EUR'], ['Azerbaijan', 'AZN'], ['Bahamas', 'BSD'],
+  ['Bahrain', 'BHD'], ['Bangladesh', 'BDT'], ['Barbados', 'BBD'], ['Belarus', 'BYN'],
+  ['Belgium', 'EUR'], ['Belize', 'BZD'], ['Benin', 'XOF'], ['Bhutan', 'BTN'],
+  ['Bolivia', 'BOB'], ['Bosnia and Herzegovina', 'BAM'], ['Botswana', 'BWP'], ['Brazil', 'BRL'],
+  ['Brunei', 'BND'], ['Bulgaria', 'BGN'], ['Burkina Faso', 'XOF'], ['Burundi', 'BIF'],
+  ['Cabo Verde', 'CVE'], ['Cambodia', 'KHR'], ['Cameroon', 'XAF'], ['Canada', 'CAD'],
+  ['Central African Republic', 'XAF'], ['Chad', 'XAF'], ['Chile', 'CLP'], ['China', 'CNY'],
+  ['Colombia', 'COP'], ['Comoros', 'KMF'], ['Congo (Republic)', 'XAF'], ['Congo (DRC)', 'CDF'],
+  ['Costa Rica', 'CRC'], ["Cote d'Ivoire", 'XOF'], ['Croatia', 'EUR'], ['Cuba', 'CUP'],
+  ['Cyprus', 'EUR'], ['Czechia', 'CZK'], ['Denmark', 'DKK'], ['Djibouti', 'DJF'],
+  ['Dominica', 'XCD'], ['Dominican Republic', 'DOP'], ['Ecuador', 'USD'], ['Egypt', 'EGP'],
+  ['El Salvador', 'USD'], ['Equatorial Guinea', 'XAF'], ['Eritrea', 'ERN'], ['Estonia', 'EUR'],
+  ['Eswatini', 'SZL'], ['Ethiopia', 'ETB'], ['Fiji', 'FJD'], ['Finland', 'EUR'],
+  ['France', 'EUR'], ['Gabon', 'XAF'], ['Gambia', 'GMD'], ['Georgia', 'GEL'],
+  ['Germany', 'EUR'], ['Ghana', 'GHS'], ['Greece', 'EUR'], ['Grenada', 'XCD'],
+  ['Guatemala', 'GTQ'], ['Guinea', 'GNF'], ['Guinea-Bissau', 'XOF'], ['Guyana', 'GYD'],
+  ['Haiti', 'HTG'], ['Honduras', 'HNL'], ['Hungary', 'HUF'], ['Iceland', 'ISK'],
+  ['India', 'INR'], ['Indonesia', 'IDR'], ['Iran', 'IRR'], ['Iraq', 'IQD'],
+  ['Ireland', 'EUR'], ['Israel', 'ILS'], ['Italy', 'EUR'], ['Jamaica', 'JMD'],
+  ['Japan', 'JPY'], ['Jordan', 'JOD'], ['Kazakhstan', 'KZT'], ['Kenya', 'KES'],
+  ['Kiribati', 'AUD'], ['Kuwait', 'KWD'], ['Kyrgyzstan', 'KGS'], ['Laos', 'LAK'],
+  ['Latvia', 'EUR'], ['Lebanon', 'LBP'], ['Lesotho', 'LSL'], ['Liberia', 'LRD'],
+  ['Libya', 'LYD'], ['Liechtenstein', 'CHF'], ['Lithuania', 'EUR'], ['Luxembourg', 'EUR'],
+  ['Madagascar', 'MAD'], ['Malawi', 'MWK'], ['Malaysia', 'MYR'], ['Maldives', 'MVR'],
+  ['Mali', 'XOF'], ['Malta', 'EUR'], ['Marshall Islands', 'USD'], ['Mauritania', 'MRU'],
+  ['Mauritius', 'MUR'], ['Mexico', 'MXN'], ['Micronesia', 'USD'], ['Moldova', 'MDL'],
+  ['Monaco', 'EUR'], ['Mongolia', 'MNT'], ['Montenegro', 'EUR'], ['Morocco', 'MAD'],
+  ['Mozambique', 'MZN'], ['Myanmar', 'MMK'], ['Namibia', 'NAD'], ['Nauru', 'AUD'],
+  ['Nepal', 'NPR'], ['Netherlands', 'EUR'], ['New Zealand', 'NZD'], ['Nicaragua', 'NIO'],
+  ['Niger', 'XOF'], ['Nigeria', 'NGN'], ['North Korea', 'KPW'], ['North Macedonia', 'MKD'],
+  ['Norway', 'NOK'], ['Oman', 'OMR'], ['Pakistan', 'PKR'], ['Palau', 'USD'],
+  ['Palestine', 'ILS'], ['Panama', 'USD'], ['Papua New Guinea', 'PGK'], ['Paraguay', 'PYG'],
+  ['Peru', 'PEN'], ['Philippines', 'PHP'], ['Poland', 'PLN'], ['Portugal', 'EUR'],
+  ['Qatar', 'QAR'], ['Romania', 'RON'], ['Russia', 'RUB'], ['Rwanda', 'RWF'],
+  ['Saint Kitts and Nevis', 'XCD'], ['Saint Lucia', 'XCD'], ['Saint Vincent and the Grenadines', 'XCD'],
+  ['Samoa', 'WST'], ['San Marino', 'EUR'], ['Sao Tome and Principe', 'STN'], ['Saudi Arabia', 'SAR'],
+  ['Senegal', 'XOF'], ['Serbia', 'RSD'], ['Seychelles', 'SCR'], ['Sierra Leone', 'SLE'],
+  ['Singapore', 'SGD'], ['Slovakia', 'EUR'], ['Slovenia', 'EUR'], ['Solomon Islands', 'SBD'],
+  ['Somalia', 'SOS'], ['South Africa', 'ZAR'], ['South Korea', 'KRW'], ['South Sudan', 'SSP'],
+  ['Spain', 'EUR'], ['Sri Lanka', 'LKR'], ['Sudan', 'SDG'], ['Suriname', 'SRD'],
+  ['Sweden', 'SEK'], ['Switzerland', 'CHF'], ['Syria', 'SYP'], ['Taiwan', 'TWD'],
+  ['Tajikistan', 'TJS'], ['Tanzania', 'TZS'], ['Thailand', 'THB'], ['Timor-Leste', 'USD'],
+  ['Togo', 'XOF'], ['Tonga', 'TOP'], ['Trinidad and Tobago', 'TTD'], ['Tunisia', 'TND'],
+  ['Turkey', 'TRY'], ['Turkmenistan', 'TMT'], ['Tuvalu', 'AUD'], ['Uganda', 'UGX'],
+  ['Ukraine', 'UAH'], ['United Arab Emirates', 'AED'], ['United Kingdom', 'GBP'],
+  ['United States', 'USD'], ['Uruguay', 'UYU'], ['Uzbekistan', 'UZS'], ['Vanuatu', 'VUV'],
+  ['Vatican City', 'EUR'], ['Venezuela', 'VES'], ['Vietnam', 'VND'], ['Yemen', 'YER'],
+  ['Zambia', 'ZMW'], ['Zimbabwe', 'USD']
+];
+
+app.get('/api/currencies', async (req, res) => {
+  try {
+    const out = await swr('rates:cur', 5 * 60 * 1000, async () => {
+      let usdInr = null;
+      try { usdInr = (await yahooMeta('INR=X')).regularMarketPrice; } catch (e) { /* none */ }
+      const codes = [...new Set(COUNTRY_CURRENCY.map(x => x[1]))].filter(c => c !== 'INR');
+      const rate = new Map([['INR', 1]]);
+      await Promise.all(codes.map(async code => {
+        try {
+          const m = await yahooMeta(code + 'INR=X');
+          rate.set(code, m.regularMarketPrice);
+          return;
+        } catch (e) { /* try per-USD form */ }
+        if (usdInr == null) return;
+        try {
+          const m = await yahooMeta(code + '=X'); // units per USD
+          rate.set(code, usdInr / m.regularMarketPrice);
+        } catch (e) { /* no feed */ }
+      }));
+      /* Official fixed pegs (government rate, not a guess):
+         Bhutan ngultrum = 1 INR at par; Bulgarian lev = 1.95583 per EUR. */
+      const PEG = { BTN: ['INR', 1], BGN: ['EUR', 1.95583] };
+      for (const [code, [base, factor]] of Object.entries(PEG)) {
+        if (!rate.has(code) && rate.has(base)) rate.set(code, rate.get(base) * factor);
+      }
+      const rows = COUNTRY_CURRENCY
+        .filter(([, code]) => rate.has(code))
+        .map(([country, code]) => ({ country, code, inr: rate.get(code) }))
+        .sort((a, b) => a.country.localeCompare(b.country));
+      const missing = COUNTRY_CURRENCY
+        .filter(([, code]) => !rate.has(code))
+        .map(([country, code]) => ({ country, code }));
+      return { ok: true, at: Date.now(), base: 'INR', usdInr, total: COUNTRY_CURRENCY.length, rows, missing };
+    });
+    res.json(out);
+  } catch (e) { res.status(502).json({ error: 'Currency feed failed: ' + e.message }); }
+});
+
+/* ------------------------------------------------------------------
+   FUEL PRICES (Petrol / Diesel / LPG / CNG) - India, state + city
+   Source: goodreturns.in daily price tables (OMC prices). Cached 30 min
+   because fuel prices are revised once a day at 6 AM.
+   ------------------------------------------------------------------ */
+function parseFuelRows(t) {
+  const out = [];
+  const re = /<td><a [^>]*title="([^"]+)"[^>]*>[^<]+<\/a><\/td>\s*<td>\s*(?:&#x20b9;|₹)\s*([\d.,]+)/g;
+  let m;
+  while ((m = re.exec(t))) {
+    const v = Number(m[2].replace(/,/g, ''));
+    if (isFinite(v)) out.push([m[1], v]);
+  }
+  return out;
+}
+function parseFuelTicker(t, label) {
+  const i = t.indexOf('gr-wealth-ticker-label">' + label);
+  if (i < 0) return null;
+  const m = t.slice(i, i + 300).match(/gr-wealth-ticker-value">(?:&#x20b9;|₹)?\s*([\d.,]+)/);
+  return m ? Number(m[1].replace(/,/g, '')) : null;
+}
+
+app.get('/api/fuel', async (req, res) => {
+  try {
+    const out = await swr('rates:fuel', 30 * 60 * 1000, async () => {
+      const UA2 = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+      const pages = {
+        petrol: ['https://www.goodreturns.in/petrol-price.html', 'Petrol'],
+        diesel: ['https://www.goodreturns.in/diesel-price.html', 'Diesel'],
+        lpg: ['https://www.goodreturns.in/lpg-price.html', 'LPG'],
+        cng: ['https://www.goodreturns.in/cng-price.html', 'CNG']
+      };
+      const main = {};
+      const places = new Map();
+      await Promise.all(Object.entries(pages).map(async ([key, [url, label]]) => {
+        try {
+          const r = await fetch(url, { headers: { 'User-Agent': UA2 }, signal: AbortSignal.timeout(25000) });
+          if (!r.ok) return;
+          const t = await r.text();
+          main[key] = parseFuelTicker(t, label);
+          parseFuelRows(t).forEach(([place, v]) => {
+            const o = places.get(place) || {};
+            if (o[key] == null) o[key] = v;
+            places.set(place, o);
+          });
+        } catch (e) { /* skip this fuel */ }
+      }));
+      const units = { petrol: '₹ / litre', diesel: '₹ / litre', lpg: '₹ / cylinder', cng: '₹ / kg' };
+      const delhi = places.get('New Delhi') || places.get('Delhi') || {};
+      const mains = {};
+      for (const k of ['petrol', 'diesel', 'lpg', 'cng']) {
+        mains[k] = delhi[k] != null ? delhi[k] : (main[k] != null ? main[k] : null);
+      }
+      const arr = [...places.entries()].map(([place, v]) => Object.assign({ place }, v))
+        .filter(x => x.petrol != null || x.diesel != null || x.lpg != null || x.cng != null)
+        .sort((a, b) => a.place.localeCompare(b.place));
+      const outObj = {
+        ok: true, at: Date.now(), main: mains, units,
+        places: arr,
+        source: 'goodreturns.in (OMC daily prices)'
+      };
+      // Adhoora scrape 30 min ke liye cache mat karo - warna "unavailable" chipak jata hai.
+      if (!arr.length || mains.petrol == null || mains.diesel == null) {
+        const e = new Error('partial fuel data');
+        e.partial = outObj;
+        throw e;
+      }
+      return outObj;
+    });
+    res.json(out);
+  } catch (e) {
+    if (e.partial) return res.json(e.partial);
+    res.status(502).json({ error: 'Fuel feed failed: ' + e.message });
+  }
+});
+
+/* World fuel prices for one country on demand (globalpetrolprices.com).
+   Cached per country for an hour. Nothing fake: missing = null. */
+app.get('/api/fuel/world', async (req, res) => {
+  const rawCountry = String(req.query.country || '').trim();
+  if (!rawCountry) return res.status(400).json({ error: 'country required' });
+  try {
+    const country = rawCountry.replace(/[^A-Za-z .'&-]/g, '').trim().slice(0, 60);
+    if (!country) return res.status(400).json({ error: 'country required' });
+    const out = await cached('fuel:w:' + country.toLowerCase(), 3600 * 1000, async () => {
+      const UA2 = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+      const kinds = { petrol: 'gasoline_prices', diesel: 'diesel_prices', lpg: 'lpg_prices', cng: 'CNG_prices' };
+      const FUEL_ALIAS = { 'united states': 'USA', 'usa': 'USA', 'us': 'USA', 'uae': 'United-Arab-Emirates', 'united arab emirates': 'United-Arab-Emirates', 'uk': 'United-Kingdom', 'south korea': 'South-Korea' };
+      const alias = FUEL_ALIAS[country.toLowerCase()] || '';
+      const cands = [...new Set([alias, country, country.replace(/\s+/g, '-')].filter(Boolean))];
+      let slug = null;
+      async function page(slugName, kind) {
+        try {
+          const r = await fetch('https://www.globalpetrolprices.com/' + encodeURIComponent(slugName) + '/' + kind + '/',
+            { headers: { 'User-Agent': UA2 }, signal: AbortSignal.timeout(20000) });
+          if (!r.ok) return null;
+          const t = await r.text();
+          const gi = t.indexOf('<div id="graphic">');
+          const seg = gi >= 0 ? t.slice(gi, gi + 6000) : t;
+          const h = seg.match(/Price \(([A-Z]{3})\/([A-Za-z]+)\)/);
+          const m = seg.match(/Current price<\/td>\s*<td[^>]*>\s*(?:&nbsp;)?([\d.,]+)/);
+          if (!h || !m) return null;
+          const v = Number(m[1].replace(/,/g, ''));
+          if (!(v > 0)) return null;
+          return { value: v, unit: h[1] + '/' + h[2] };
+        } catch (e) { return null; }
+      }
+      const items = {};
+      for (const [k, kind] of Object.entries(kinds)) {
+        const tries = slug ? [slug, ...cands.filter(c => c !== slug)] : cands;
+        for (const c of tries) {
+          const r = await page(c, kind);
+          if (r) { items[k] = r; slug = c; break; }
+        }
+      }
+      return { ok: true, country, at: Date.now(), items, source: 'globalpetrolprices.com' };
+    });
+    res.json(out);
+  } catch (e) { res.status(502).json({ error: 'World fuel feed failed: ' + e.message }); }
+});
+
+/* Index members - click a market card to see its stocks. */
+const INDEX_CSV = {
+  nifty50: ['https://archives.nseindia.com/content/indices/ind_nifty50list.csv', 'NIFTY 50'],
+  banknifty: ['https://archives.nseindia.com/content/indices/ind_niftybanklist.csv', 'BANK NIFTY'],
+  niftyit: ['https://archives.nseindia.com/content/indices/ind_niftyitlist.csv', 'NIFTY IT']
+};
+const SENSEX_STOCKS = ['ADANIPORTS', 'ASIANPAINT', 'AXISBANK', 'BAJFINANCE', 'BAJAJFINSV', 'BHARTIARTL', 'HCLTECH', 'HDFCBANK', 'HINDUNILVR', 'ICICIBANK', 'INDUSINDBK', 'INFY', 'ITC', 'JSWSTEEL', 'KOTAKBANK', 'LT', 'M&M', 'MARUTI', 'NESTLEIND', 'NTPC', 'POWERGRID', 'RELIANCE', 'SBIN', 'SUNPHARMA', 'TATAMOTORS', 'TATASTEEL', 'TCS', 'TECHM', 'TITAN', 'ULTRACEMCO'];
+
+function parseCsvLine(line) {
+  const out = [];
+  let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) {
+      if (c === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (c === '"') q = false;
+      else cur += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { out.push(cur); cur = ''; }
+    else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+
+app.get('/api/index/:name', async (req, res) => {
+  const name = String(req.params.name || '').toLowerCase();
+  try {
+    if (name === 'sensex') {
+      return res.json({ ok: true, name: 'SENSEX', source: 'BSE Sensex list', stocks: SENSEX_STOCKS.map(s => ({ symbol: s, name: s, industry: '' })) });
+    }
+    const def = INDEX_CSV[name];
+    if (!def) return res.status(404).json({ error: 'Unknown index' });
+    const out = await cached('idx:' + name, 24 * 3600 * 1000, async () => {
+      const r = await fetch(def[0], { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const t = await r.text();
+      const lines = t.split(/\r?\n/).filter(l => l.trim());
+      const head = parseCsvLine(lines.shift()).map(x => x.trim());
+      const iSym = head.indexOf('Symbol'), iName = head.indexOf('Company Name'), iInd = head.indexOf('Industry');
+      return lines.map(l => {
+        const c = parseCsvLine(l);
+        return { symbol: (c[iSym] || '').trim(), name: (c[iName] || '').trim(), industry: (c[iInd] || '').trim() };
+      }).filter(x => x.symbol);
+    });
+    res.json({ ok: true, name: def[1], source: 'NSE', stocks: out });
+  } catch (e) { res.status(502).json({ error: 'Index list failed: ' + e.message }); }
+});
+
+/* ------------------------------------------------------------------
+   NEWS READER - open an article inside the app (no external site).
+   SSRF-safe: only public http(s) hosts, private/local addresses are
+   refused, size and time are capped.
+   ------------------------------------------------------------------ */
+const dns = require('dns').promises;
+function privateIp(ip) {
+  const s = String(ip || '');
+  return /^(0\.|10\.|127\.|169\.254\.|192\.168\.)/.test(s) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(s) ||
+    s === '::1' || /^f[cd]/i.test(s) || /^fe80:/i.test(s) || s === '::';
+}
+async function safeArticleUrl(raw) {
+  const u = new URL(String(raw || ''));
+  if (!/^https?:$/.test(u.protocol)) throw new Error('Only http(s) links');
+  const host = u.hostname.toLowerCase();
+  if (host === 'localhost' || /\.local$/.test(host) || /\.internal$/.test(host)) throw new Error('Blocked host');
+  const addrs = await dns.lookup(host, { all: true }).catch(() => []);
+  if (!addrs.length) throw new Error('Host not found');
+  for (const a of addrs) if (privateIp(a.address)) throw new Error('Blocked private address');
+  return u.toString();
+}
+function htmlToText(html) {
+  let t = String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ');
+  const main = (t.match(/<article[\s\S]*?<\/article>/i) || t.match(/<main[\s\S]*?<\/main>/i) || [])[0] || t;
+  const paras = [...main.matchAll(/<(p|h2|h3|li)[^>]*>([\s\S]*?)<\/\1>/gi)]
+    .map(m => m[2].replace(/<[^>]+>/g, ' '))
+    .map(x => x.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&#x27;/g, "'").replace(/&[a-z#0-9]+;/gi, ' '))
+    .map(x => x.replace(/\s+/g, ' ').trim())
+    .filter(x => x.length > 40);
+  const seen = new Set();
+  return paras.filter(x => { if (seen.has(x)) return false; seen.add(x); return true; }).slice(0, 60);
+}
+
+app.get('/api/article', async (req, res) => {
+  try {
+    const url = await safeArticleUrl(req.query.url);
+    const out = await cached('art:' + url, 10 * 60 * 1000, async () => {
+      let cur = url;
+      let r = null;
+      for (let i = 0; i < 4; i++) {
+        try {
+          r = await fetch(cur, {
+            redirect: 'manual',
+            headers: { 'User-Agent': UA, 'Accept': 'text/html' },
+            signal: AbortSignal.timeout(15000)
+          });
+        } catch (e) { r = null; break; }
+        const loc = r.headers.get('location');
+        if (![301, 302, 303, 307, 308].includes(r.status) || !loc) break;
+        cur = await safeArticleUrl(new URL(loc, cur).toString());
+      }
+      let html = '';
+      if (r && r.ok) {
+        const ct = String(r.headers.get('content-type') || '');
+        if (/text\/html|text\/plain/i.test(ct)) {
+          const reader = r.body && r.body.getReader ? r.body.getReader() : null;
+          if (reader) {
+            const dec = new TextDecoder();
+            let total = 0;
+            while (total < 2 * 1024 * 1024) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              total += value.length;
+              html += dec.decode(value, { stream: true });
+            }
+            try { reader.cancel(); } catch (e) { /* ignore */ }
+          } else html = await r.text();
+        }
+      }
+      const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '';
+      const og = (html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)/i) || [])[1] || '';
+      let image = (html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)/i) || [])[1] || '';
+      if (image && !/^https?:/i.test(image)) {
+        try { image = new URL(image, cur).toString(); } catch (e) { image = ''; }
+      }
+      let paragraphs = html ? htmlToText(html) : [];
+      let jinaTitle = '';
+      if (!paragraphs.length) {
+        // Some publishers block the direct fetch - use the public text reader.
+        try {
+          const jr = await fetch('https://r.jina.ai/' + cur, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(25000) });
+          if (jr.ok) {
+            const md = await jr.text();
+            jinaTitle = ((md.match(/^Title:\s*(.+)$/m) || [])[1] || '').trim();
+            paragraphs = md.split(/\n{2,}/)
+              .map(x => x.replace(/^#+\s*/, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`>|]/g, '').replace(/\s+/g, ' ').trim())
+              .filter(x => x.length > 60 && !/^Title:|^URL Source:|^Published Time:|^Markdown Content:|Just a moment|checking your browser|Enable JavaScript/i.test(x))
+              .slice(0, 60);
+          }
+        } catch (e) { /* honest empty */ }
+      }
+      if (!paragraphs.length && !r) throw new Error('Article HTTP ?');
+      return {
+        ok: true, url: cur,
+        title: (og || title || jinaTitle).replace(/\s+/g, ' ').trim().slice(0, 200),
+        image: image.slice(0, 500),
+        paragraphs
+      };
+    });
+    res.json(out);
+  } catch (e) { res.status(400).json({ error: 'Article open nahi hua: ' + e.message }); }
+});
+
+/* ------------------------------------------------------------------
+   WORLD MARKET NEWS - share market / business / crypto news for the
+   whole world. Every country gets one Bing News RSS query, cached for
+   15 minutes and warmed in the background so the page never waits.
+   Every item keeps its source (TV channel / newspaper / website).
+   ------------------------------------------------------------------ */
+const WORLD_TTL = 15 * 60 * 1000;
+const WORLD = new Map(); // country -> { at, items }
+let worldBusy = false;
+
+async function fetchWorldOne(country) {
+  const q = country === 'Crypto'
+    ? 'cryptocurrency bitcoin ethereum altcoin market news'
+    : country + ' stock market';
+  const items = await UNIVERSE.bingQuery(q, 6, 'en').catch(() => []);
+  return items.map(n => Object.assign({}, n, { country }));
+}
+async function warmWorld() {
+  if (worldBusy) return;
+  worldBusy = true;
+  try {
+    const now = Date.now();
+    const names = ['Crypto', ...COUNTRY_CURRENCY.map(x => x[0])];
+    const todo = names.filter(c => {
+      const e = WORLD.get(c);
+      return !e || now - e.at > (c === 'Crypto' ? 5 * 60 * 1000 : WORLD_TTL);
+    }).slice(0, 24);
+    for (let i = 0; i < todo.length; i += 8) {
+      const batch = todo.slice(i, i + 8);
+      await Promise.allSettled(batch.map(async c => {
+        const items = await fetchWorldOne(c);
+        // empty result ko 15 min tak cache mat karo - 1 min baad dobara try
+        WORLD.set(c, { at: Date.now() - (items.length ? 0 : WORLD_TTL - 60 * 1000), items });
+      }));
+    }
+  } finally { worldBusy = false; }
+}
+
+let worldNewsMemo = { at: 0, items: [] };
+app.get('/api/world-news', (req, res) => {
+  warmWorld().catch(() => {});
+  const now = Date.now();
+  if (now - worldNewsMemo.at > 10000) {
+    const seen = new Set();
+    const items = [];
+    const norm = s => String(s || '').toLowerCase()
+      .replace(/\s+-\s+[^-]{2,40}$/, '')
+      .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ').trim().slice(0, 90);
+    for (const [country, e] of WORLD) {
+      for (const n of e.items) {
+        const k = norm(n.title);
+        if (!k || seen.has(k)) continue;
+        if (/msn\.com|news\.google\.com/i.test(n.link || '')) continue;
+        seen.add(k);
+        items.push(n);
+      }
+    }
+    items.sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0));
+    worldNewsMemo = { at: now, items };
+  }
+  const wantCountry = String(req.query.country || '');
+  const filtered = wantCountry && wantCountry !== 'ALL' ? worldNewsMemo.items.filter(x => x.country === wantCountry) : worldNewsMemo.items;
+  res.json({
+    ok: true, at: now,
+    totalCountries: COUNTRY_CURRENCY.length + 1,
+    countries: ['Crypto', ...COUNTRY_CURRENCY.map(x => x[0])],
+    warmed: WORLD.size,
+    items: filtered.slice(0, 40)
+  });
+});
+
+/* ==================================================================
+   TRADING — combined NSE+BSE scan, AI check, signal auto-pilot
+   ------------------------------------------------------------------
+   This app is not a brokerage. No order can leave it, and money is
+   never held here. The auto-pilot writes honest SIGNALs until a
+   SEBI-registered broker account is connected by the owner.
+   No profit guarantee is made anywhere.
+   ================================================================== */
+const TRADE_LOG = [];
+function tradeLog(kind, text, extra) {
+  const row = Object.assign({ at: Date.now(), kind, text }, extra || {});
+  TRADE_LOG.push(row);
+  while (TRADE_LOG.length > 200) TRADE_LOG.shift();
+  return row;
+}
+
+/* No broker is connected and none can be invented. This endpoint only
+   tells the truth about that, so the screen never pretends an order can
+   be placed. */
+app.get('/api/execution/status', (req, res) => res.json(EXEC.status()));
+
+/* ------------------------------------------------------------------
+   ZERODHA KITE — the owner's own broker account.
+   The app never holds money. It only sends orders the owner asked for.
+   Login happens on Kite's own page; this app only receives a one-time
+   request token back, so the Zerodha password/TOTP is never stored here.
+   ------------------------------------------------------------------ */
+function reqOrigin(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0];
+  return proto + '://' + (req.headers['x-forwarded-host'] || req.headers.host);
+}
+
+app.get('/api/kite/status', (req, res) => res.json({ ok: true, upstox: UPX.status() }));
+
+app.get('/api/kite/login', (req, res) => {
+  try { res.json({ ok: true, url: UPX.loginUrl(reqOrigin(req)), redirect: UPX.status().redirectUrl }); }
+  catch (e) { res.status(400).json({ error: e.message, code: e.code || 'KITE_LOGIN_FAILED' }); }
+});
+
+app.get('/api/kite/callback', async (req, res) => {
+  const rt = String(req.query.request_token || '');
+  if (!rt) {
+    const why = req.query.error_description || req.query.error || req.query.status || 'missing request token';
+    return res.redirect('/?kite=fail&why=' + encodeURIComponent(String(why)).slice(0, 120) + '#trade');
+  }
+  try {
+    const st = await UPX.handleCallback(rt, reqOrigin(req));
+    tradeLog('KITE', 'Kite connected for the owner' + (st.userId ? ' (' + st.userId + ')' : ''));
+    res.redirect('/?kite=ok#trade');
+  } catch (e) {
+    tradeLog('KITE', 'Kite login failed: ' + e.message);
+    res.redirect('/?kite=fail&why=' + encodeURIComponent(e.message).slice(0, 120) + '#trade');
+  }
+});
+
+app.post('/api/kite/config', (req, res) => {
+  try {
+    res.json({ ok: true, upstox: UPX.setConfig(req.body || {}) });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+/* Paste today's access token instead of the redirect flow.
+   The token is checked against the profile before saving. */
+app.post('/api/kite/token', async (req, res) => {
+  try {
+    UPX.setToken(String((req.body || {}).accessToken || ''));
+    const info = await UPX.profile();
+    UPX.setIdentity(info.user_id, info.user_name, info.email);
+    tradeLog('KITE', 'Access token accepted' + (info.user_id ? ' (' + info.user_id + ')' : ''));
+    res.json({ ok: true, upstox: UPX.status() });
+  } catch (e) {
+    UPX.logout();
+    res.status(400).json({ error: e.message, code: e.code || 'KITE_TOKEN' });
+  }
+});
+
+app.post('/api/kite/logout', (req, res) => {
+  res.json({ ok: true, upstox: UPX.logout() });
+});
+
+app.get('/api/kite/funds', async (req, res) => {
+  try {
+    const m = await UPX.margins();
+    res.json({ ok: true, funds: UPX.fundsSummary(m) });
+  } catch (e) { res.status(400).json({ error: e.message, code: e.code || 'KITE_FUNDS' }); }
+});
+app.get('/api/kite/holdings', async (req, res) => {
+  try { res.json({ ok: true, holdings: await UPX.holdings() }); }
+  catch (e) { res.status(400).json({ error: e.message, code: e.code || 'KITE_HOLDINGS' }); }
+});
+app.get('/api/kite/positions', async (req, res) => {
+  try { res.json({ ok: true, positions: await UPX.positions() }); }
+  catch (e) { res.status(400).json({ error: e.message, code: e.code || 'KITE_POSITIONS' }); }
+});
+app.get('/api/kite/orders', async (req, res) => {
+  try { res.json({ ok: true, orders: await UPX.orders() }); }
+  catch (e) { res.status(400).json({ error: e.message, code: e.code || 'KITE_ORDERS' }); }
+});
+app.post('/api/kite/order', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const r = await EXEC.placeOrder({
+      symbol: b.symbol, exchange: b.exchange, side: b.side, qty: b.qty,
+      orderType: b.orderType, product: b.product, price: b.price, triggerPrice: b.triggerPrice
+    }, 'kite');
+    tradeLog('KITE', 'Manual order sent: ' + (b.side || '') + ' ' + (b.symbol || '') + ' qty ' + (b.qty || ''));
+    res.json({ ok: true, order: r });
+  } catch (e) {
+    res.status(400).json({ error: e.message, code: e.code || 'KITE_ORDER' });
+  }
+});
+app.post('/api/kite/cancel', async (req, res) => {
+  try {
+    const id = String((req.body || {}).orderId || '');
+    if (!id) return res.status(400).json({ error: 'orderId required' });
+    res.json({ ok: true, result: await EXEC.cancelOrder(id, 'kite') });
+  } catch (e) {
+    res.status(400).json({ error: e.message, code: e.code || 'KITE_CANCEL' });
+  }
+});
+app.get('/api/kite/instruments', async (req, res) => {
+  try {
+    await UPX.refreshInstruments(String(req.query.force || '') === '1');
+    res.json({ ok: true, instruments: UPX.status().instruments });
+  } catch (e) {
+    res.status(400).json({ error: e.message, code: 'KITE_INSTRUMENTS' });
+  }
+});
+
+/* ------------------------------------------------------------------
+   UPSTOX — second real broker (fallback if Kite is unavailable).
+   Same rules: the owner's own account, money stays with Upstox, login
+   happens on Upstox's own page, this app never sees the password/PIN.
+   ------------------------------------------------------------------ */
+app.get('/api/upstox/status', (req, res) => res.json({ ok: true, upstox: UPSTOX.status() }));
+
+app.get('/api/upstox/login', (req, res) => {
+  try { res.json({ ok: true, url: UPSTOX.loginUrl(reqOrigin(req)), redirect: UPSTOX.status().redirectUrl }); }
+  catch (e) { res.status(400).json({ error: e.message, code: e.code || 'UPSTOX_LOGIN_FAILED' }); }
+});
+
+app.get('/api/upstox/callback', async (req, res) => {
+  const code = String(req.query.code || '');
+  if (!code) {
+    const why = req.query.error_description || req.query.error || req.query.status || 'missing authorization code';
+    return res.redirect('/?upstox=fail&why=' + encodeURIComponent(String(why)).slice(0, 120) + '#trade');
+  }
+  try {
+    const st = await UPSTOX.handleCallback(code, reqOrigin(req));
+    tradeLog('UPSTOX', 'Upstox connected for the owner' + (st.userId ? ' (' + st.userId + ')' : ''));
+    res.redirect('/?upstox=ok#trade');
+  } catch (e) {
+    tradeLog('UPSTOX', 'Upstox login failed: ' + e.message);
+    res.redirect('/?upstox=fail&why=' + encodeURIComponent(e.message).slice(0, 120) + '#trade');
+  }
+});
+
+app.post('/api/upstox/config', (req, res) => {
+  try {
+    res.json({ ok: true, upstox: UPSTOX.setConfig(req.body || {}) });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post('/api/upstox/token', async (req, res) => {
+  try {
+    UPSTOX.setToken(String((req.body || {}).accessToken || ''));
+    const info = await UPSTOX.profile();
+    UPSTOX.setIdentity(info.user_id, info.user_name, info.email);
+    tradeLog('UPSTOX', 'Access token accepted' + (info.user_id ? ' (' + info.user_id + ')' : ''));
+    res.json({ ok: true, upstox: UPSTOX.status() });
+  } catch (e) {
+    UPSTOX.logout();
+    res.status(400).json({ error: e.message, code: e.code || 'UPSTOX_TOKEN' });
+  }
+});
+
+app.post('/api/upstox/logout', (req, res) => {
+  res.json({ ok: true, upstox: UPSTOX.logout() });
+});
+
+app.get('/api/upstox/funds', async (req, res) => {
+  try {
+    const m = await UPSTOX.margins();
+    res.json({ ok: true, funds: UPSTOX.fundsSummary(m) });
+  } catch (e) { res.status(400).json({ error: e.message, code: e.code || 'UPSTOX_FUNDS' }); }
+});
+app.get('/api/upstox/holdings', async (req, res) => {
+  try { res.json({ ok: true, holdings: await UPSTOX.holdings() }); }
+  catch (e) { res.status(400).json({ error: e.message, code: e.code || 'UPSTOX_HOLDINGS' }); }
+});
+app.get('/api/upstox/positions', async (req, res) => {
+  try { res.json({ ok: true, positions: await UPSTOX.positions() }); }
+  catch (e) { res.status(400).json({ error: e.message, code: e.code || 'UPSTOX_POSITIONS' }); }
+});
+app.get('/api/upstox/orders', async (req, res) => {
+  try { res.json({ ok: true, orders: await UPSTOX.orders() }); }
+  catch (e) { res.status(400).json({ error: e.message, code: e.code || 'UPSTOX_ORDERS' }); }
+});
+app.post('/api/upstox/order', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const r = await EXEC.placeOrder({
+      symbol: b.symbol, exchange: b.exchange, side: b.side, qty: b.qty,
+      orderType: b.orderType, product: b.product, price: b.price, triggerPrice: b.triggerPrice
+    }, 'upstox');
+    tradeLog('UPSTOX', 'Manual order sent: ' + (b.side || '') + ' ' + (b.symbol || '') + ' qty ' + (b.qty || ''));
+    res.json({ ok: true, order: r });
+  } catch (e) {
+    res.status(400).json({ error: e.message, code: e.code || 'UPSTOX_ORDER' });
+  }
+});
+app.post('/api/upstox/cancel', async (req, res) => {
+  try {
+    const id = String((req.body || {}).orderId || '');
+    if (!id) return res.status(400).json({ error: 'orderId required' });
+    res.json({ ok: true, result: await EXEC.cancelOrder(id, 'upstox') });
+  } catch (e) {
+    res.status(400).json({ error: e.message, code: e.code || 'UPSTOX_CANCEL' });
+  }
+});
+app.get('/api/upstox/instruments', async (req, res) => {
+  try {
+    await UPSTOX.refreshInstruments(String(req.query.force || '') === '1');
+    res.json({ ok: true, instruments: UPSTOX.status().instruments });
+  } catch (e) {
+    res.status(400).json({ error: e.message, code: 'UPSTOX_INSTRUMENTS' });
+  }
+});
+
+/* Which connected broker receives the AI engine's real orders. */
+app.post('/api/broker/active', (req, res) => {
+  try {
+    const name = String((req.body || {}).broker || '').toLowerCase();
+    const st = EXEC.setActive(name);
+    tradeLog('BROKER', 'Active broker set to ' + (st.brokerLabel || name));
+    res.json(st);
+  } catch (e) {
+    res.status(400).json({ error: e.message, code: e.code || 'BROKER_ACTIVE' });
+  }
+});
+
+/* ------------------------------------------------------------------
+   BROKER ORDER DESK — the active broker's own account (Kite / Upstox).
+   - overview: funds, positions, holdings and orders of the active broker
+   - search: real instrument master (NSE / BSE equities + NFO / BFO options)
+   - ltp: live price of the chosen contract from the connected broker
+   - order: MARKET / LIMIT / SL / SL-M in intraday (MIS), delivery/DP
+     (CNC on Kite, D on Upstox) or F&O carry (NRML on Kite, D on Upstox)
+   - cancel: cancel a pending order
+   Money stays with the broker. The MAX_ORDER_VALUE safety cap applies.
+   ------------------------------------------------------------------ */
+app.get('/api/broker/overview', async (req, res) => {
+  try {
+    const st = EXEC.status();
+    const out = { ok: true, status: st, funds: null, positions: [], holdings: [], orders: [], at: Date.now() };
+    if (!st.connected) return res.json(out);
+    const [f, p, h, o] = await Promise.allSettled([EXEC.funds(), EXEC.positions(), EXEC.holdings(), EXEC.orders()]);
+    if (f.status === 'fulfilled') out.funds = f.value;
+    if (p.status === 'fulfilled') out.positions = (Array.isArray(p.value) ? p.value : []).slice(0, 40);
+    if (h.status === 'fulfilled') out.holdings = (Array.isArray(h.value) ? h.value : []).slice(0, 40);
+    if (o.status === 'fulfilled') out.orders = (Array.isArray(o.value) ? o.value : []).slice(0, 40);
+    res.json(out);
+  } catch (e) { res.status(400).json({ ok: false, error: e.message, code: e.code || 'BROKER_OVERVIEW' }); }
+});
+
+app.get('/api/broker/search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const exchange = String(req.query.exchange || '').trim().toUpperCase();
+    if (!q) return res.json({ ok: true, results: [] });
+    let results = UPX.searchInstruments(q, exchange, 24);
+    if (!results.length) {
+      try { await UPX.refreshInstruments(false); results = UPX.searchInstruments(q, exchange, 24); } catch (e) { /* offline cache */ }
+    }
+    res.json({ ok: true, results });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message, results: [] }); }
+});
+
+app.get('/api/broker/ltp', async (req, res) => {
+  try {
+    const exchange = String(req.query.exchange || 'NSE').trim().toUpperCase();
+    const symbol = String(req.query.symbol || '').trim().toUpperCase();
+    if (!symbol) return res.status(400).json({ ok: false, error: 'symbol required' });
+    if (!EXEC.connected()) return res.json({ ok: true, ltp: null, note: 'No broker connected' });
+    const l = await EXEC.ltp(exchange, symbol);
+    res.json({ ok: true, ltp: l, broker: EXEC.brokerLabel() });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message, ltp: null }); }
+});
+
+app.post('/api/broker/order', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const st = EXEC.status();
+    if (!st.connected) return res.status(400).json({ ok: false, error: 'No broker connected. Connect Zerodha Kite or Upstox first.', code: 'NO_BROKER' });
+    const exchange = String(b.exchange || 'NSE').trim().toUpperCase();
+    const symbol = String(b.symbol || '').trim().toUpperCase();
+    const orderType = String(b.orderType || 'MARKET').trim().toUpperCase();
+    const product = String(b.product || '').trim().toUpperCase();
+    const side = String(b.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+    const payload = {
+      symbol, exchange, side, qty: b.qty,
+      orderType, product: product || undefined, price: b.price, triggerPrice: b.triggerPrice
+    };
+    if (orderType === 'MARKET') {
+      try { const l = await EXEC.ltp(exchange, symbol); if (l > 0) payload.refPrice = l; } catch (e) { /* cap falls back to the broker */ }
+    }
+    const r = await EXEC.placeOrder(payload, EXEC.activeName());
+    const label = EXEC.brokerLabel();
+    tradeLog(label.toUpperCase(), 'Manual ' + side + ' ' + symbol + ' · qty ' + payload.qty + ' · ' + orderType + (product ? ' · ' + product : '') + ' sent');
+    let fill = null;
+    if (r && r.orderId) {
+      try { fill = await EXEC.waitFill(r.orderId, orderType === 'MARKET' ? 6000 : 1500); } catch (e) { fill = null; }
+    }
+    if (fill && fill.status) {
+      tradeLog(label.toUpperCase(), 'Manual order ' + r.orderId + ' → ' + fill.status + (fill.average ? ' @ ₹' + fill.average : '') + (fill.message ? ' · ' + fill.message : ''));
+    }
+    res.json({ ok: true, broker: EXEC.activeName(), brokerLabel: label, order: r, fill });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message, code: e.code || 'BROKER_ORDER' });
+  }
+});
+
+app.post('/api/broker/cancel', async (req, res) => {
+  try {
+    const id = String((req.body || {}).orderId || '').trim();
+    if (!id) return res.status(400).json({ ok: false, error: 'orderId required' });
+    if (!EXEC.connected()) return res.status(400).json({ ok: false, error: 'No broker connected.', code: 'NO_BROKER' });
+    const r = await EXEC.cancelOrder(id, EXEC.activeName());
+    tradeLog(EXEC.brokerLabel().toUpperCase(), 'Manual cancel sent for order ' + id);
+    res.json({ ok: true, result: r });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message, code: e.code || 'BROKER_CANCEL' }); }
+});
+
+/* ------------------------------------------------------------------
+   CAPITAL RECORD (not a bank, not a wallet)
+   The owner can write down the capital he trades with so position size
+   is calculated sensibly. No money is transferred, received or held
+   here — it is a notebook, nothing else.
+   ------------------------------------------------------------------ */
+const LEDGER_PATH = path.join(__dirname, 'data', 'ledger.json');
+const LEDGER = { capital: 0, entries: [] };
+function loadLedger() {
+  try {
+    const j = JSON.parse(fs.readFileSync(LEDGER_PATH, 'utf8'));
+    if (j && typeof j === 'object') {
+      LEDGER.capital = Math.max(0, Number(j.capital) || 0);
+      if (Array.isArray(j.entries)) LEDGER.entries = j.entries.slice(-100);
+    }
+  } catch (e) { /* first run */ }
+}
+function saveLedger() {
+  try {
+    fs.mkdirSync(path.dirname(LEDGER_PATH), { recursive: true });
+    fs.writeFileSync(LEDGER_PATH, JSON.stringify({
+      capital: LEDGER.capital, entries: LEDGER.entries.slice(-100)
+    }, null, 2), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+loadLedger();
+
+app.get('/api/ledger', (req, res) => res.json({
+  ok: true, capital: LEDGER.capital, currency: 'INR',
+  entries: LEDGER.entries.slice(-40).reverse(),
+  note: 'Record only. This app cannot receive or hold money. Deposit/withdraw must happen in your own bank or broker account.'
+}));
+
+app.post('/api/ledger', (req, res) => {
+  const b = req.body || {};
+  const action = String(b.action || '').toLowerCase();
+  if (!['deposit', 'withdraw', 'set'].includes(action)) {
+    return res.status(400).json({ error: 'action must be deposit / withdraw / set' });
+  }
+  const amount = Math.round((Number(b.amount) || 0) * 100) / 100;
+  if (!(amount > 0) || amount > 1000000000) {
+    return res.status(400).json({ error: 'amount must be greater than 0' });
+  }
+  if (action === 'set') LEDGER.capital = amount;
+  else if (action === 'deposit') LEDGER.capital = Math.round((LEDGER.capital + amount) * 100) / 100;
+  else {
+    if (amount > LEDGER.capital) return res.status(400).json({ error: 'Withdraw is larger than the recorded capital.' });
+    LEDGER.capital = Math.round((LEDGER.capital - amount) * 100) / 100;
+  }
+  LEDGER.entries.push({ at: Date.now(), action, amount, capitalAfter: LEDGER.capital });
+  saveLedger();
+  // Keep the auto-pilot sizing in step with the record (deposit / withdraw / set).
+  try { AUTO.capital = LEDGER.capital; saveAuto(); } catch (e) { /* auto not loaded yet */ }
+  res.json({
+    ok: true, capital: LEDGER.capital, action, amount,
+    note: 'Recorded. No money moved — this app is not a bank or a broker.'
+  });
+});
+
+app.get('/api/trade/log', (req, res) => res.json({ ok: true, items: TRADE_LOG.slice(-80) }));
+
+/* Combined NSE + BSE scan: keeps the stronger setup when both list it.
+   Default list = 12 large + 18 low-priced names (30 symbols × 2 exchanges).
+   Low-priced stocks get a ranking bonus because they can realistically
+   move 7%+ in a day; the 7%+ target bonus is the biggest factor. */
+function scanList(symbols) {
+  if (Array.isArray(symbols) && symbols.length) return symbols.slice(0, 30);
+  return LARGE_SYMBOLS.slice(0, 12).concat(SMALL_SYMBOLS.slice(0, 18));
+}
+/* Stage-2 intraday confirmation: 15-minute trend + VWAP and 60-minute
+   trend must agree with the daily signal. */
+async function intradayConfirm(ySym, decision) {
+  try {
+    const [d15, d60] = await Promise.all([
+      baseData(ySym, '15m').catch(() => null),
+      baseData(ySym, '60m').catch(() => null)
+    ]);
+    const want = decision === 'LONG' ? 1 : -1;
+    let score = 0, bias = 0, note = '15m data limited', vwap = null, e9v = null, e20v = null;
+    if (d15) {
+      const cs = normalizeCandles(d15.candles);
+      if (cs.length >= 25) {
+        const closes = cs.map(c => c.close);
+        const e9 = ema(closes, 9), e20 = ema(closes, 20);
+        const i = cs.length - 1;
+        const price = closes[i];
+        let pv = 0, vv = 0;
+        for (let k = Math.max(0, i - 24); k <= i; k++) {
+          const tp = (cs[k].high + cs[k].low + cs[k].close) / 3;
+          const vol = cs[k].volume || 0;
+          pv += tp * vol; vv += vol;
+        }
+        vwap = vv > 0 ? pv / vv : price;
+        const up = price > e20[i] && e9[i] > e20[i] && price > vwap;
+        const dn = price < e20[i] && e9[i] < e20[i] && price < vwap;
+        bias = up ? 1 : dn ? -1 : 0;
+        score += bias === 0 ? 0 : (bias === want ? 8 : -8);
+        note = up ? '15m trend up, above VWAP' : dn ? '15m trend down, below VWAP' : '15m mixed';
+        e9v = +e9[i].toFixed(2); e20v = +e20[i].toFixed(2);
+      }
+    }
+    let bias60 = 0;
+    if (d60) {
+      const cs60 = normalizeCandles(d60.candles);
+      if (cs60.length >= 55) {
+        const closes60 = cs60.map(c => c.close);
+        const e20_60 = ema(closes60, 20), e50_60 = ema(closes60, 50);
+        const j = cs60.length - 1;
+        const p60 = closes60[j];
+        const up60 = p60 > e20_60[j] && e20_60[j] > e50_60[j];
+        const dn60 = p60 < e20_60[j] && e20_60[j] < e50_60[j];
+        bias60 = up60 ? 1 : dn60 ? -1 : 0;
+        score += bias60 === 0 ? 0 : (bias60 === want ? 4 : -4);
+        if (bias60 !== 0) note += (up60 ? ' · 60m up' : ' · 60m down');
+      }
+    }
+    return {
+      bias, bias60, score, note,
+      vwap: vwap == null ? null : +vwap.toFixed(2),
+      ema9: e9v, ema20: e20v
+    };
+  } catch (e) { return { bias: 0, bias60: 0, score: 0, note: 'intraday data unavailable' }; }
+}
+
+/* Sector momentum: average % move of the stock's sector today. */
+async function sectorStrengthMap() {
+  try {
+    const tree = await sectorTree();
+    const map = new Map();
+    for (const sec of (tree.sectors || [])) {
+      const vals = (sec.stocks || []).map(s => Number(s.pct)).filter(x => Number.isFinite(x));
+      if (!vals.length) continue;
+      const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+      for (const s of (sec.stocks || [])) map.set(String(s.symbol).toUpperCase(), { sector: sec.sector, avg: +avg.toFixed(2) });
+    }
+    return map;
+  } catch (e) { return new Map(); }
+}
+
+/* Market regime: NIFTY 50 daily trend (above/below EMA 20 + 5-day move). */
+async function marketRegime() {
+  try {
+    const d = await cached('idx:^NSEI:1d', 10 * 60 * 1000, () => baseData('^NSEI', '1d'));
+    const cs = normalizeCandles(d.candles);
+    if (cs.length < 25) return { bias: 0, note: 'NIFTY data limited' };
+    const closes = cs.map(c => c.close);
+    const e20 = ema(closes, 20);
+    const i = cs.length - 1;
+    const p = closes[i];
+    const r5 = i >= 5 && closes[i - 5] ? ((p - closes[i - 5]) / closes[i - 5]) * 100 : 0;
+    const up = p > e20[i] && r5 > 0;
+    const dn = p < e20[i] && r5 < 0;
+    return {
+      bias: up ? 1 : dn ? -1 : 0,
+      note: up ? 'NIFTY uptrend' : dn ? 'NIFTY downtrend' : 'NIFTY sideways',
+      r5: +r5.toFixed(2)
+    };
+  } catch (e) { return { bias: 0, note: 'NIFTY data unavailable' }; }
+}
+async function tradePicks(profile, capital, symbols) {
+  const list = scanList(symbols);
+  const key = 'trade-scan:' + profile + ':' + capital + ':' + list.join(',');
+  return cached(key, 90 * 1000, async () => {
+    const jobs = [];
+    for (const s of list) {
+      const base = await UNIVERSE.resolveSymbol(s).catch(() => s);
+      jobs.push(strategyForSymbol(base, 'NSE', { profile, capital, withNews: false }).catch(() => null));
+      jobs.push(strategyForSymbol(base, 'BSE', { profile, capital, withNews: false }).catch(() => null));
+    }
+    const settled = await Promise.allSettled(jobs);
+    const map = new Map();
+    const counts = { NSE: 0, BSE: 0 };
+    settled.forEach(r => {
+      const v = r.status === 'fulfilled' ? r.value : null;
+      if (!v || v.decision === 'WAIT' || !v.levels || !v.ai) return;
+      if (v.exchange === 'NSE' || v.exchange === 'BSE') counts[v.exchange]++;
+      const pf = v.backtest && v.backtest.profitFactor ? Math.min(10, (v.backtest.profitFactor - 1) * 10) : 0;
+      // Prefer setups whose t2 target can reach 7%+ (the user's daily goal).
+      const t2pct = v.levels ? Math.abs((v.levels.t2 - v.levels.entry) / v.levels.entry) * 100 : 0;
+      const pot7 = t2pct >= 7 ? 20 : t2pct >= 5 ? 10 : 0;
+      const small = v.price > 0 && v.price < 200 ? 8 : 0;
+      // In CE/PE mode, prefer stocks that actually have an option contract.
+      let optBonus = 0;
+      try {
+        if (typeof AUTO !== 'undefined' && AUTO.opt && OPTIONS.pick(v.symbol, v.decision, v.levels.entry)) optBonus = 12;
+      } catch (e) { /* option list not ready */ }
+      const learn = learnFactorBonus(v.ai.factors);
+      const rank = v.ai.confidence + pf + pot7 + small + optBonus + learn;
+      const prev = map.get(v.symbol);
+      if (!prev || rank > prev._rank) { v._rank = rank; map.set(v.symbol, v); }
+    });
+    // Stage 2: intraday 15m/60m confirmation + news sentiment + sector
+    // strength + market regime + extended-move guard for the top 10 daily
+    // candidates only (keeps the scan fast).
+    const top = Array.from(map.values()).sort((a, b) => b._rank - a._rank).slice(0, 10);
+    const [sectorMap, mkt] = await Promise.all([sectorStrengthMap(), marketRegime()]);
+    await Promise.all(top.map(async v => {
+      const ySym = v.exchange === 'BSE' ? v.symbol + '.BO' : v.symbol;
+      const [ic, news] = await Promise.all([
+        intradayConfirm(ySym, v.decision),
+        cached('news:' + ySym, 60 * 1000, () => getNews(ySym, v.name)).catch(() => [])
+      ]);
+      const sent = newsSentiment(news || []);
+      const ns = Number(sent.score) || 0;
+      const newsAdj = v.decision === 'LONG' ? clampNum(ns * 0.3, -6, 6) : clampNum(-ns * 0.3, -6, 6);
+      const chg = Math.abs(Number(v.changePercent) || 0);
+      const extAdj = chg > 7 ? -6 : (chg >= 1.5 && chg <= 5 ? 3 : 0);
+      // Sector momentum: LONG likes a strong sector, SHORT likes a weak one.
+      const sec = sectorMap.get(String(v.symbol).toUpperCase()) || null;
+      let sectorAdj = 0;
+      if (sec) {
+        const s = clampNum(sec.avg * 1.5, -4, 4);
+        sectorAdj = v.decision === 'LONG' ? s : -s;
+      }
+      // Market regime: trade with NIFTY's daily trend.
+      let marketAdj = 0;
+      if (mkt && mkt.bias) {
+        const want = v.decision === 'LONG' ? 1 : -1;
+        marketAdj = mkt.bias === want ? 4 : -4;
+      }
+      v._rank += ic.score + newsAdj + extAdj + sectorAdj + marketAdj;
+      v.intraday = ic;
+      v.news = { score: ns, label: sent.label || 'NEUTRAL' };
+      v.sector = sec ? { name: sec.sector, avgPct: sec.avg } : null;
+      v.market = { bias: mkt ? mkt.bias : 0, note: mkt ? mkt.note : '' };
+    }));
+    const picks = top.sort((a, b) => b._rank - a._rank).slice(0, 8);
+    picks.forEach(p => { delete p._rank; });
+    return {
+      ok: true, scanned: list.length * 2, exchanges: ['NSE', 'BSE'], counts, picks, time: Date.now(),
+      note: 'Both NSE and BSE daily candles were checked (large + low-priced stocks), then the top 10 were confirmed on 15m/60m trend + VWAP, news, sector strength and NIFTY market regime. Same stock on both exchanges → the stronger setup is kept. Empty list means no clean setup right now.',
+      disclaimer: 'Analysis only. No guarantee of profit — real orders are your own responsibility.'
+    };
+  });
+}
+
+app.get('/api/trade/scan', async (req, res) => {
+  const profile = STRATEGY_PROFILES[String(req.query.profile || '')] ? String(req.query.profile) : 'balanced';
+  const capital = Math.max(1000, Math.min(1000000000, Number(req.query.capital) || 10000));
+  const raw = String(req.query.symbols || '').trim();
+  const symbols = raw ? raw.split(',').map(s => s.trim().toUpperCase()).filter(Boolean) : null;
+  try { res.json(await tradePicks(profile, capital, symbols)); }
+  catch (e) { res.status(503).json({ error: 'scan unavailable', detail: e.message }); }
+});
+
+/* ---------------- auto-pilot (server-side, SIGNAL mode) ----------------
+   Honest behaviour: with no licensed broker connected, no real order can
+   be placed. The auto-pilot still does the full work — NSE+BSE scan, AI
+   check, entry / stop / target levels — and writes each decision to the
+   on-screen log as a SIGNAL. No fake balance, no fake fill, no fake P&L.
+   ------------------------------------------------------------------ */
+const AUTO_PATH = path.join(__dirname, 'data', 'autopilot.json');
+const AUTO = {
+  on: false, profile: 'balanced', capital: 10000, maxTrades: 4, dailyLossPct: 2,
+  dailyTargetPct: 7, realizedPct: 0, tradesClosed: 0, opt: false,
+  basket: false, maxOpen: 1, positions: [],
+  dayKey: '', signalsToday: 0, openSignal: null, lastClosed: null, lastScan: null,
+  recentPicks: [], preMarket: null,
+  log: [], halted: false, haltReason: '', busy: false, lastRun: 0, lastNote: 0
+};
+function istDay() { return new Date(Date.now() + 19800000).toISOString().slice(0, 10); }
+function istMinute() { const d = new Date(Date.now() + 19800000); return d.getUTCHours() * 60 + d.getUTCMinutes(); }
+/* Same-day only: no position is carried overnight. Exit is forced before
+   Kite's own MIS square-off so no penalty or overnight risk remains. */
+const SAME_DAY_CUTOFF = 15 * 60 + 8;
+function loadAuto() {
+  try {
+    const j = JSON.parse(fs.readFileSync(AUTO_PATH, 'utf8'));
+    if (j && typeof j === 'object') {
+      ['on', 'profile', 'capital', 'maxTrades', 'dailyLossPct', 'dailyTargetPct', 'realizedPct', 'tradesClosed', 'dayKey', 'signalsToday', 'openSignal', 'lastClosed', 'lastScan', 'halted', 'haltReason', 'opt', 'basket', 'maxOpen', 'recentPicks', 'preMarket']
+        .forEach(k => { if (j[k] !== undefined) AUTO[k] = j[k]; });
+      if (Array.isArray(j.positions)) AUTO.positions = j.positions.filter(p => p && p.symbol);
+      else if (j.openSignal && j.openSignal.symbol) AUTO.positions = [j.openSignal];
+      if (Array.isArray(j.log)) AUTO.log = j.log.slice(-60);
+    }
+  } catch (e) { /* first run */ }
+  if (!Array.isArray(AUTO.positions)) AUTO.positions = [];
+  AUTO.maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 3)) : 1;
+  AUTO.openSignal = AUTO.positions[0] || null;
+  autoResetDay();
+}
+function saveAuto() {
+  try {
+    AUTO.openSignal = AUTO.positions[0] || null;
+    const j = {
+      on: AUTO.on, profile: AUTO.profile, capital: AUTO.capital, maxTrades: AUTO.maxTrades,
+      dailyLossPct: AUTO.dailyLossPct, dailyTargetPct: AUTO.dailyTargetPct,
+      realizedPct: AUTO.realizedPct, tradesClosed: AUTO.tradesClosed,
+      dayKey: AUTO.dayKey, signalsToday: AUTO.signalsToday,
+      openSignal: AUTO.openSignal, positions: AUTO.positions,
+      lastClosed: AUTO.lastClosed, lastScan: AUTO.lastScan, log: AUTO.log.slice(-60),
+      halted: AUTO.halted, haltReason: AUTO.haltReason, opt: AUTO.opt,
+      basket: AUTO.basket, maxOpen: AUTO.maxOpen,
+      recentPicks: (AUTO.recentPicks || []).slice(-40), preMarket: AUTO.preMarket || null
+    };
+    fs.mkdirSync(path.dirname(AUTO_PATH), { recursive: true });
+    fs.writeFileSync(AUTO_PATH, JSON.stringify(j, null, 2), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+function autoResetDay() {
+  const d = istDay();
+  if (AUTO.dayKey !== d) {
+    AUTO.dayKey = d;
+    AUTO.signalsToday = 0;
+    AUTO.realizedPct = 0;
+    AUTO.tradesClosed = 0;
+    AUTO.halted = false;
+    AUTO.haltReason = '';
+  }
+}
+function autoLog(text) {
+  AUTO.log.push({ at: Date.now(), text: String(text).slice(0, 240) });
+  while (AUTO.log.length > 60) AUTO.log.shift();
+  tradeLog('AUTO', text);
+}
+
+/* ---------------- AI learning from its own closed trades ----------------
+   Every closed trade is saved with the factors that produced it. The
+   engine then gives a small ranking bonus/penalty to factors that have
+   historically won/lost. This is real feedback learning from outcomes,
+   not magic — it only starts adjusting after 10 closed trades. */
+const LEARN_PATH = path.join(__dirname, 'data', 'learning.json');
+const LEARN = { trades: [], stats: { n: 0, wins: 0, winRate: 0, avgWin: 0, avgLoss: 0, factorWin: {} } };
+function loadLearn() {
+  try {
+    const j = JSON.parse(fs.readFileSync(LEARN_PATH, 'utf8'));
+    if (j && typeof j === 'object') {
+      if (Array.isArray(j.trades)) LEARN.trades = j.trades.slice(-200);
+      if (j.stats && typeof j.stats === 'object') LEARN.stats = Object.assign(LEARN.stats, j.stats);
+      if (!LEARN.stats.factorWin || typeof LEARN.stats.factorWin !== 'object') LEARN.stats.factorWin = {};
+    }
+  } catch (e) { /* first run */ }
+}
+function saveLearn() {
+  try {
+    fs.mkdirSync(path.dirname(LEARN_PATH), { recursive: true });
+    fs.writeFileSync(LEARN_PATH, JSON.stringify({ trades: LEARN.trades.slice(-200), stats: LEARN.stats }, null, 2), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+function learnRecord(sig, pct) {
+  if (!sig || !isFinite(pct)) return;
+  const win = pct > 0;
+  const factors = Array.isArray(sig.factors) ? sig.factors : [];
+  LEARN.trades.push({
+    at: Date.now(), symbol: sig.symbol, side: sig.side, pnlPct: +Number(pct).toFixed(2),
+    conf: sig.conf == null ? null : sig.conf, opt: !!(sig.real && sig.real.opt),
+    factors: factors.map(f => ({ name: f.name, pts: f.pts }))
+  });
+  if (LEARN.trades.length > 200) LEARN.trades = LEARN.trades.slice(-200);
+  const st = LEARN.stats;
+  st.n = (st.n || 0) + 1;
+  if (win) st.wins = (st.wins || 0) + 1;
+  st.winRate = st.n ? Math.round((st.wins / st.n) * 100) : 0;
+  const wins = LEARN.trades.filter(t => t.pnlPct > 0).map(t => t.pnlPct);
+  const losses = LEARN.trades.filter(t => t.pnlPct <= 0).map(t => t.pnlPct);
+  st.avgWin = wins.length ? +(wins.reduce((a, b) => a + b, 0) / wins.length).toFixed(2) : 0;
+  st.avgLoss = losses.length ? +(losses.reduce((a, b) => a + b, 0) / losses.length).toFixed(2) : 0;
+  if (!st.factorWin) st.factorWin = {};
+  factors.forEach(f => {
+    if (!f || !f.name) return;
+    const row = st.factorWin[f.name] || { n: 0, wins: 0 };
+    row.n++; if (win) row.wins++;
+    st.factorWin[f.name] = row;
+  });
+  saveLearn();
+}
+function learnFactorBonus(factors) {
+  const st = LEARN.stats;
+  if (!st || (st.n || 0) < 10 || !Array.isArray(factors) || !factors.length) return 0;
+  let bonus = 0;
+  factors.forEach(f => {
+    if (!f || !f.name) return;
+    const row = st.factorWin && st.factorWin[f.name];
+    if (!row || row.n < 5) return;
+    const wr = row.wins / row.n;
+    // A factor that has won 70%+ of the time adds a little; 30%- subtracts.
+    bonus += (wr - 0.5) * 6 * (f.pts >= 0 ? 1 : -1);
+  });
+  return Math.max(-6, Math.min(6, bonus));
+}
+loadLearn();
+function autoStage(st) {
+  if (!AUTO.on) {
+    return AUTO.halted
+      ? { key: 'halted', text: 'Stopped: ' + (AUTO.haltReason || 'limit hit') }
+      : { key: 'off', text: 'Switch is OFF. Press AI TRADE ON and I run everything myself.' };
+  }
+  if (!st.marketOpen) return { key: 'wait', text: 'Market closed (09:15–15:30 IST, Mon–Fri). I am waiting, nothing is forced.' };
+  const sig = AUTO.openSignal;
+  if (sig) {
+    const pct = sig.pnlPct == null ? 0 : sig.pnlPct;
+    const n = AUTO.positions.length;
+    return {
+      key: 'track', symbol: sig.symbol, side: sig.side,
+      text: (n > 1 ? 'Watching ' + n + ' positions — ' : 'Watching ') + sig.symbol + ' ' + sig.side + ' — last ₹' + (sig.last || sig.entry) +
+        ' (' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%), stop ₹' + sig.stop + ', target ₹' + sig.t2 + '. I exit by myself on target, stop, or trend turn.'
+    };
+  }
+  return { key: 'scan', text: 'Scanning NSE + BSE (large + low-priced stocks), then every AI + Vishwajeet indicator. Looking for the next clean entry.' };
+}
+function autoStatus() {
+  const st = EXEC.status();
+  return {
+    ok: true, on: AUTO.on, halted: AUTO.halted, haltReason: AUTO.haltReason,
+    stage: autoStage(st), opt: AUTO.opt, basket: AUTO.basket, maxOpen: AUTO.maxOpen,
+    profile: AUTO.profile, capital: AUTO.capital, maxTrades: AUTO.maxTrades,
+    dailyLossPct: AUTO.dailyLossPct,
+    dailyTargetPct: AUTO.dailyTargetPct, realizedPct: AUTO.realizedPct, tradesClosed: AUTO.tradesClosed,
+    signalsToday: AUTO.signalsToday,
+    openSignal: AUTO.openSignal, positions: AUTO.positions, lastScan: AUTO.lastScan, log: AUTO.log.slice(-30),
+    recentPicks: (AUTO.recentPicks || []).slice(-10), preMarket: AUTO.preMarket || null,
+    lastRun: AUTO.lastRun,
+    mode: st.mode,
+    liveEnabled: st.liveEnabled,
+    brokerConnected: st.connected,
+    marketOpen: st.marketOpen,
+    maxOrderValue: Math.min(st.maxOrderValue, AUTO.capital || st.maxOrderValue),
+    broker: st.broker,
+    brokerLabel: st.brokerLabel,
+    learning: {
+      n: LEARN.stats.n || 0, wins: LEARN.stats.wins || 0, winRate: LEARN.stats.winRate || 0,
+      avgWin: LEARN.stats.avgWin || 0, avgLoss: LEARN.stats.avgLoss || 0
+    },
+    note: st.connected
+      ? 'LIVE: ' + st.brokerLabel + ' connected. Orders go to your own ' + st.brokerLabel + ' account. This app never holds your money.'
+      : 'Signal mode: the full scan and AI check run, but no order can be placed until you connect Zerodha Kite or Upstox. This app is not a brokerage and never holds money.'
+  };
+}
+loadAuto();
+
+app.get('/api/autopilot', (req, res) => res.json(autoStatus()));
+
+app.post('/api/autopilot', async (req, res) => {
+  const b = req.body || {};
+  const action = String(b.action || '').toLowerCase();
+  if (action === 'off' || action === 'panic') {
+    AUTO.on = false;
+    autoLog(action === 'panic' ? 'STOP ALL pressed — auto-pilot off. No positions exist in this app.' : 'Auto-pilot switched OFF by user');
+    saveAuto();
+    return res.json(autoStatus());
+  }
+  if (action === 'opt') {
+    AUTO.opt = !!b.opt;
+    autoLog(AUTO.opt
+      ? 'CE/PE mode ON: up move buys CE, down move buys PE (buying options only, max loss is the premium).'
+      : 'CE/PE mode OFF: entries use the stock itself.');
+    saveAuto();
+    return res.json(autoStatus());
+  }
+  if (action === 'basket') {
+    AUTO.basket = !!b.basket;
+    AUTO.maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(b.maxOpen) || 3)) : 1;
+    autoLog(AUTO.basket
+      ? 'BASKET mode ON: up to ' + AUTO.maxOpen + ' stocks at once, capital split equally. Each one has its own stop, target and BOOK PROFIT button.'
+      : 'BASKET mode OFF: one position at a time.');
+    saveAuto();
+    return res.json(autoStatus());
+  }
+  if (action !== 'on') return res.status(400).json({ error: 'action must be on / off / panic / opt / basket' });
+  if (b.profile && STRATEGY_PROFILES[b.profile]) AUTO.profile = b.profile;
+  AUTO.capital = Math.max(500, Math.min(1000000000, Number(b.capital) || AUTO.capital));
+  AUTO.maxTrades = Math.max(1, Math.min(5, Number(b.maxTrades) || AUTO.maxTrades));
+  AUTO.dailyLossPct = Math.max(0.5, Math.min(10, Number(b.dailyLossPct) || AUTO.dailyLossPct));
+  AUTO.dailyTargetPct = Math.max(1, Math.min(50, Number(b.dailyTargetPct) || AUTO.dailyTargetPct));
+  // When a broker is connected the real money in the account is the capital,
+  // so the engine sizes trades from what is actually there.
+  if (EXEC.connected()) {
+    try {
+      const f = await EXEC.funds();
+      if (f && f.cash > 0) {
+        AUTO.capital = Math.min(1000000000, Math.round(f.cash * 100) / 100);
+        autoLog(EXEC.brokerLabel().toUpperCase() + ' FUNDS: ₹' + AUTO.capital + ' available in your account is used as capital.');
+      }
+    } catch (e) { autoLog('Could not read ' + EXEC.brokerLabel() + ' funds: ' + e.message); }
+  }
+  autoResetDay();
+  AUTO.on = true;
+  AUTO.halted = false;
+  AUTO.haltReason = '';
+  // The engine and the written record must start from the same amount.
+  try { LEDGER.capital = AUTO.capital; saveLedger(); } catch (e) { /* ledger not ready */ }
+  autoLog('AUTO ON · ' + AUTO.profile + ' · ₹' + AUTO.capital + ' · max ' + AUTO.maxTrades + '/day · loss cap ' + AUTO.dailyLossPct + '% · day target ' + AUTO.dailyTargetPct + '%');
+  autoLog(EXEC.connected()
+    ? 'LIVE MODE: ' + EXEC.brokerLabel() + ' connected. Real orders will go to your own account. This app never holds your money.'
+    : 'SIGNAL MODE: no broker connected, so no real order will be sent. Connect Zerodha Kite or Upstox to trade live.');
+  saveAuto();
+  setTimeout(() => { autoTick().catch(() => {}); }, 300);
+  res.json(autoStatus());
+});
+
+/* Manual BOOK PROFIT / EXIT NOW: cancels the broker stop order and sends a
+   market exit for that position (or closes the signal in signal mode).
+   This is the button shown in front of every open stock/option. */
+app.post('/api/autopilot/exit', async (req, res) => {
+  const b = req.body || {};
+  const sym = String(b.symbol || '').toUpperCase();
+  const list = AUTO.positions.filter(p => !sym || p.symbol === sym);
+  if (!list.length) return res.status(400).json({ error: 'No open position to exit.' });
+  let exited = 0, failed = 0;
+  for (const sig of list) {
+    let px = null;
+    if (sig.real) { try { px = await EXEC.ltp(sig.exchange, sig.symbol); } catch (e) { px = null; } }
+    if (!(px > 0)) px = await signalPrice(sig).catch(() => null);
+    if (!(px > 0)) px = Number(sig.last) || Number(sig.entry);
+    const long = sig.side === 'LONG';
+    const base = (sig.real && sig.real.opt) ? (sig.uEntry || sig.entry) : sig.entry;
+    const pct = long ? ((px - base) / base) * 100 : ((base - px) / base) * 100;
+    const ok = await autoClose(sig, pct, 'MANUAL EXIT ' + sig.symbol + ' @ ₹' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '% — you booked it.');
+    if (ok) exited++; else failed++;
+  }
+  saveAuto();
+  res.json(Object.assign({ ok: true, exited, failed }, autoStatus()));
+});
+
+async function autoOpenSignal(pick, slotCapital) {
+  const lv = pick.levels;
+  if (!lv) return;
+  const slotCap = Math.max(100, Number(slotCapital) || AUTO.capital);
+  // optional multi-AI gate: only blocks when the AIs clearly disagree
+  try {
+    const gate = await AI.tradeGate(pick);
+    if (!gate.ok) { autoLog('AI BLOCKED ' + pick.symbol + ': ' + gate.note); if (gate.detail) autoLog('AI votes — ' + gate.detail); return; }
+    if (gate.note && gate.note !== 'no AI keys') autoLog('AI check ' + pick.symbol + ': ' + gate.note);
+    if (gate.detail) autoLog('AI votes — ' + gate.detail);
+  } catch (e) { /* AI is optional — never block on an AI error */ }
+  // CE/PE contract from the real NSE F&O list when options mode is on.
+  let opt = null;
+  if (AUTO.opt) {
+    try { await OPTIONS.refresh(false); } catch (e) { autoLog('CE/PE: instrument list unavailable (' + e.message + ').'); }
+    opt = OPTIONS.pick(pick.symbol, pick.decision, lv.entry);
+    if (opt) {
+      autoLog('CE/PE CONTRACT: ' + opt.underlying + ' ' + opt.strike + ' ' + opt.type +
+        ' · expiry ' + opt.expiry + ' · lot ' + opt.lotSize + ' · ' + opt.tradingsymbol);
+    } else {
+      // Stock has no option contract (not in F&O) — use NIFTY index option in the same direction.
+      const spot = await indexSpot('NIFTY');
+      if (spot > 0) opt = OPTIONS.pick('NIFTY', pick.decision, spot);
+      if (opt) autoLog('CE/PE: ' + pick.symbol + ' has no option contract — using ' + opt.tradingsymbol + ' (NIFTY ' + opt.type + ') instead.');
+      else autoLog('CE/PE: no option contract for ' + pick.symbol + ' and NIFTY option list is not ready.');
+      if (!opt && EXEC.connected()) return; // never send an order we did not choose
+    }
+  }
+
+  let qty = Math.max(1, Math.floor(Math.min(
+    (pick.size && pick.size.qty) || 0,
+    slotCap / lv.entry
+  )));
+  if (EXEC.connected()) {
+    qty = Math.max(1, Math.min(qty, Math.floor(EXEC.MAX_ORDER_VALUE / lv.entry)));
+  }
+
+  let real = null;
+  if (EXEC.connected() && opt) {
+    /* Real option entry: buy CE for an up view, PE for a down view.
+       Options are bought, never sold short, so the most that can be lost
+       is the premium paid. */
+    try {
+      let prem = Number(await EXEC.ltp('NFO', opt.tradingsymbol));
+      if (!(prem > 0)) { autoLog('CE/PE: no premium quote for ' + opt.tradingsymbol + '. No order sent.'); return; }
+      const budget = Math.min(slotCap, EXEC.MAX_ORDER_VALUE);
+      let lots = Math.floor(budget / (prem * opt.lotSize));
+      // If the stock contract is too costly for this slot, try NIFTY index option.
+      if (lots < 1) {
+        const spot = await indexSpot('NIFTY');
+        const alt = spot > 0 ? OPTIONS.pick('NIFTY', pick.decision, spot) : null;
+        if (alt && alt.tradingsymbol !== opt.tradingsymbol) {
+          const prem2 = Number(await EXEC.ltp('NFO', alt.tradingsymbol));
+          const lots2 = prem2 > 0 ? Math.floor(budget / (prem2 * alt.lotSize)) : 0;
+          if (lots2 >= 1) {
+            autoLog('CE/PE: 1 lot of ' + opt.tradingsymbol + ' costs ₹' + Math.round(prem * opt.lotSize) +
+              ' — switching to ' + alt.tradingsymbol + ' (1 lot ≈ ₹' + Math.round(prem2 * alt.lotSize) + ').');
+            opt = alt; prem = prem2; lots = lots2;
+          }
+        }
+      }
+      if (lots < 1) {
+        autoLog('CE/PE: 1 lot of ' + opt.tradingsymbol + ' costs about ₹' + Math.round(prem * opt.lotSize) +
+          ' (premium ₹' + prem + ' × ' + opt.lotSize + '). Slot capital ₹' + Math.round(budget) +
+          ' is not enough. No order sent.');
+        return;
+      }
+      qty = lots * opt.lotSize;
+      const ord = await EXEC.placeOrder({
+        symbol: opt.tradingsymbol, exchange: 'NFO', side: 'BUY', qty, orderType: 'MARKET', product: 'MIS',
+        instrumentKey: opt.instrumentKey
+      });
+      const fill = await EXEC.waitFill(ord.orderId, 8000);
+      if (!fill || fill.status !== 'COMPLETE' || !(fill.average > 0)) {
+        autoLog('CE/PE ORDER NOT FILLED (' + ((fill && fill.status) || 'no reply') + ') — no position opened.');
+        return;
+      }
+      real = {
+        opt: true, tradingsymbol: opt.tradingsymbol, contract: opt,
+        entryOrderId: ord.orderId, qty: fill.filled || qty,
+        entry: +fill.average, lotSize: opt.lotSize, lots, product: 'MIS',
+        upKey: ord.instrumentKey || null
+      };
+      qty = real.qty;
+      autoLog('REAL BUY ' + opt.tradingsymbol + ' × ' + qty + ' @ ₹' + real.entry +
+        ' · ' + EXEC.brokerLabel() + ' order ' + ord.orderId + ' · intraday (MIS)');
+      const trig = Math.max(0.05, Math.round(real.entry * 0.75 * 20) / 20);
+      try {
+        const sl = await EXEC.placeOrder({
+          symbol: opt.tradingsymbol, exchange: 'NFO', side: 'SELL',
+          qty, orderType: 'SL-M', triggerPrice: trig, product: 'MIS',
+          instrumentKey: opt.instrumentKey
+        });
+        real.slOrderId = sl.orderId;
+        real.slTrigger = trig;
+        autoLog('BROKER DISASTER STOP PLACED @ ₹' + trig + ' · ' + EXEC.brokerLabel() + ' order ' + sl.orderId);
+      } catch (e) {
+        autoLog('BROKER STOP FAILED: ' + e.message + ' — engine exit is still active.');
+      }
+    } catch (e) {
+      autoLog('CE/PE ORDER FAILED: ' + e.message + ' — no position opened.');
+      return;
+    }
+  } else if (EXEC.connected()) {
+    const side = pick.decision === 'LONG' ? 'BUY' : 'SELL';
+    try {
+      const ord = await EXEC.placeOrder({
+        symbol: pick.symbol, exchange: pick.exchange, side, qty, orderType: 'MARKET', product: 'MIS'
+      });
+      const fill = await EXEC.waitFill(ord.orderId, 8000);
+      if (!fill || fill.status !== 'COMPLETE' || !(fill.average > 0)) {
+        autoLog('REAL ORDER NOT FILLED (' + ((fill && fill.status) || 'no reply') + ') — no position opened, trying next setup.');
+        return;
+      }
+      real = {
+        entryOrderId: ord.orderId,
+        qty: fill.filled || qty,
+        entry: +fill.average,
+        product: 'MIS',
+        upKey: ord.instrumentKey || null
+      };
+      qty = real.qty;
+      autoLog('REAL ' + side + ' FILLED · ' + pick.symbol + ' (' + pick.exchange + ') qty ' + qty +
+        ' @ ₹' + real.entry + ' · ' + EXEC.brokerLabel() + ' order ' + ord.orderId + ' · intraday (MIS)');
+      // Broker-side protection: if this app dies, the stop still exists at the broker.
+      try {
+        const sl = await EXEC.placeOrder({
+          symbol: pick.symbol, exchange: pick.exchange,
+          side: side === 'BUY' ? 'SELL' : 'BUY',
+          qty, orderType: 'SL-M', triggerPrice: +lv.stop.toFixed(2), product: 'MIS'
+        });
+        real.slOrderId = sl.orderId;
+        autoLog('BROKER STOP PLACED @ ₹' + lv.stop + ' · ' + EXEC.brokerLabel() + ' order ' + sl.orderId);
+      } catch (e) {
+        autoLog('BROKER STOP FAILED: ' + e.message + ' — engine stop is still active, exits will be sent from here.');
+      }
+    } catch (e) {
+      autoLog('REAL ORDER FAILED: ' + e.message + ' — no position opened.');
+      return;
+    }
+  }
+
+  const sig = {
+    symbol: pick.symbol, exchange: pick.exchange, side: pick.decision, qty,
+    entry: real ? +real.entry.toFixed(2) : +lv.entry.toFixed(2),
+    uEntry: +lv.entry.toFixed(2),
+    stop: +lv.stop.toFixed(2),
+    t1: +lv.t1.toFixed(2), t2: +lv.t2.toFixed(2),
+    invested: Math.round(qty * (real ? real.entry : lv.entry) * 100) / 100,
+    conf: pick.ai ? pick.ai.confidence : null, at: Date.now(),
+    dayKey: istDay(),
+    factors: pick.ai && Array.isArray(pick.ai.factors) ? pick.ai.factors.map(f => ({ name: f.name, pts: f.pts })) : [],
+    opt: opt || null,
+    real: real || null
+  };
+  AUTO.positions.push(sig);
+  AUTO.openSignal = AUTO.positions[0] || null;
+  AUTO.signalsToday++;
+  autoLog((real ? 'POSITION OPEN ' : 'SIGNAL ') + pick.decision + ' ' + pick.symbol + ' (' + pick.exchange + ') entry ₹' +
+    (real ? real.entry : lv.entry) + ' · stop ₹' + lv.stop + ' · target ₹' + lv.t2 +
+    ' · conf ' + (pick.ai ? pick.ai.confidence : '—') + '%' +
+    (pick.intraday && pick.intraday.note ? ' · ' + pick.intraday.note : '') +
+    (pick.sector ? ' · sector ' + pick.sector.name + ' ' + (pick.sector.avgPct >= 0 ? '+' : '') + pick.sector.avgPct + '%' : '') +
+    (pick.market && pick.market.note ? ' · ' + pick.market.note : ''));
+  if (!real) {
+    autoLog('NO ORDER SENT — no broker connected. This is analysis, not a trade.');
+  }
+  autoLog('Honest limit: even a perfect-looking setup can fail. A 7%-every-day or loss-free promise is mathematically impossible.');
+  saveAuto();
+}
+
+/* Index spot for the NIFTY option fallback. */
+async function indexSpot(name) {
+  const sym = name === 'BANKNIFTY' ? '^NSEBANK' : '^NSEI';
+  try {
+    const q = parseChart(await yahooFor(sym, '1d', '1m'));
+    if (q && q.price) return +q.price;
+  } catch (e) { /* fall through */ }
+  try {
+    const g = await growwQuote(name === 'BANKNIFTY' ? 'NIFTY BANK' : 'NIFTY 50');
+    if (g && g.ltp) return +g.ltp;
+  } catch (e) { /* ignore */ }
+  return 0;
+}
+
+async function signalPrice(sig) {
+  try {
+    if (sig.exchange === 'NSE') {
+      try {
+        const g = await growwQuote(sig.symbol);
+        if (g && g.ltp) return +g.ltp;
+      } catch (e) { /* Groww down -> fall through to Yahoo */ }
+    }
+    const sym = symbolFor(sig.symbol, sig.exchange);
+    const q = parseChart(await yahooFor(sym, '1d', '1m'));
+    return q && q.price ? +q.price : null;
+  } catch (e) { return null; }
+}
+
+async function netPosition(symbol, exchange, upKey) {
+  try {
+    const ps = await EXEC.positions();
+    let net = 0, found = false;
+    const want = String(symbol || '').toUpperCase();
+    const wantKey = String(upKey || '');
+    (ps || []).forEach(p => {
+      // Upstox positions carry instrument_token (e.g. NSE_FO|58626); match
+      // that first so option positions are found even when the broker's
+      // trading_symbol format differs from the Kite symbol.
+      const tok = String(p.instrument_token || '');
+      if (wantKey && tok && tok === wantKey) {
+        net += Number(p.quantity) || 0;
+        found = true;
+        return;
+      }
+      // Kite returns trading_symbol; option names include the expiry, so a
+      // plain symbol match is enough and cannot collide with an equity.
+      const sym = String(p.trading_symbol || p.tradingsymbol || '').toUpperCase();
+      if (sym !== want) return;
+      net += Number(p.quantity) || 0;
+      found = true;
+    });
+    return found ? net : 0;
+  } catch (e) { return null; }
+}
+
+async function autoClose(sig, pct, text) {
+  let realExit = '';
+  if (sig.real) {
+    const net = await netPosition(
+      sig.real && sig.real.opt ? sig.real.tradingsymbol : sig.symbol,
+      sig.real && sig.real.opt ? 'NFO' : sig.exchange,
+      sig.real.upKey
+    );
+    if (net === null) {
+      autoLog('EXIT CHECK FAILED — could not read the ' + EXEC.brokerLabel() + ' position. Retrying next tick, no blind order sent.');
+      return false;
+    }
+    const stopId = sig.real.slOrderId || null;
+    if (stopId) {
+      try { await EXEC.cancelOrder(stopId); }
+      catch (e) { /* stop may already be triggered — fine */ }
+      sig.real.slOrderId = null;
+    }
+    if (net === 0) {
+      // Broker-side stop or manual square-off already closed it.
+      let px = 0, how = '';
+      if (sig.real.opt) {
+        if (stopId) {
+          try {
+            const o = await EXEC.order(stopId);
+            if (o && Number(o.average_price) > 0) { px = Number(o.average_price); how = 'from the ' + EXEC.brokerLabel() + ' stop order'; }
+          } catch (e) { /* order history not readable */ }
+        }
+        if (!(px > 0)) {
+          px = Number(sig.real.lastPremium) || Number(sig.real.slTrigger) || 0;
+          if (px > 0) how = 'approximate premium';
+        }
+        if (px > 0) pct = ((px - sig.real.entry) / sig.real.entry) * 100;
+      }
+      if (!(px > 0)) {
+        px = Number(sig.last) > 0 ? Number(sig.last) : Number(sig.stop);
+        const long = sig.side === 'LONG';
+        pct = long ? ((px - sig.real.entry) / sig.real.entry) * 100 : ((sig.real.entry - px) / sig.real.entry) * 100;
+      }
+      pct = Math.round(pct * 100) / 100;
+      realExit = 'POSITION ALREADY FLAT AT ' + EXEC.brokerLabel().toUpperCase() + ' · ' + (sig.real.opt ? sig.real.tradingsymbol : sig.symbol) +
+        ' @ ₹' + px + (how ? ' (' + how + ')' : '') + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%.';
+      autoLog(realExit);
+    } else {
+      const side = net > 0 ? 'SELL' : 'BUY';
+      try {
+        const ord = await EXEC.placeOrder({
+          symbol: sig.real.opt ? sig.real.tradingsymbol : sig.symbol,
+          exchange: sig.real.opt ? 'NFO' : sig.exchange,
+          side, qty: Math.abs(net), orderType: 'MARKET', product: 'MIS',
+          instrumentKey: (sig.real.contract && sig.real.contract.instrumentKey) || null
+        });
+        const fill = await EXEC.waitFill(ord.orderId, 8000);
+        if (!fill || fill.status !== 'COMPLETE' || !(fill.average > 0)) {
+          autoLog('REAL EXIT NOT FILLED (' + ((fill && fill.status) || 'no reply') + ') — retrying next tick.');
+          return false;
+        }
+        const exitPx = +fill.average;
+        if (sig.real.opt) {
+          pct = ((exitPx - sig.real.entry) / sig.real.entry) * 100;
+        } else {
+          const long = sig.side === 'LONG';
+          pct = long ? ((exitPx - sig.real.entry) / sig.real.entry) * 100 : ((sig.real.entry - exitPx) / sig.real.entry) * 100;
+        }
+        pct = Math.round(pct * 100) / 100;
+        realExit = 'REAL EXIT FILLED · ' + (sig.real.opt ? sig.real.tradingsymbol : sig.symbol) + ' @ ₹' + exitPx +
+          ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '% · ' + EXEC.brokerLabel() + ' order ' + ord.orderId + '.';
+        autoLog(realExit);
+      } catch (e) {
+        autoLog('REAL EXIT FAILED: ' + e.message + ' — retrying next tick.');
+        return false;
+      }
+    }
+  } else {
+    autoLog(text);
+  }
+
+  // Learn from this closed trade (factor win/loss feedback).
+  learnRecord(sig, pct);
+
+  // Compounding: the profit (or loss) of this signal is added to the recorded
+  // capital, so the next signal is sized with the new amount.
+  const invested = sig.invested > 0 ? sig.invested : (sig.qty || 0) * (sig.entry || 0);
+  const pnl = Math.round(invested * pct / 100 * 100) / 100;
+  if (isFinite(pnl) && pnl !== 0) {
+    LEDGER.capital = Math.max(0, Math.round((LEDGER.capital + pnl) * 100) / 100);
+    LEDGER.entries.push({
+      at: Date.now(), action: pnl >= 0 ? 'profit' : 'loss',
+      amount: Math.abs(pnl), capitalAfter: LEDGER.capital
+    });
+    saveLedger();
+    AUTO.capital = LEDGER.capital;
+    autoLog((pnl >= 0 ? 'PROFIT BOOKED ₹' : 'LOSS BOOKED ₹') + Math.abs(pnl).toFixed(2) +
+      ' — recorded capital now ₹' + LEDGER.capital.toFixed(2) +
+      (sig.real ? ' (the real money is in your ' + EXEC.brokerLabel() + ' account).' : ' (auto-compounded). No money moved.'));
+  }
+  AUTO.lastClosed = { key: sig.symbol + ':' + sig.side, at: Date.now() };
+  AUTO.realizedPct = Math.round((AUTO.realizedPct + pct) * 100) / 100;
+  AUTO.tradesClosed++;
+  AUTO.positions = (AUTO.positions || []).filter(p => p !== sig);
+  AUTO.openSignal = AUTO.positions[0] || null;
+  if (AUTO.realizedPct >= AUTO.dailyTargetPct) {
+    AUTO.halted = true;
+    AUTO.haltReason = 'Daily target reached (+' + AUTO.realizedPct.toFixed(2) + '%) - stopped for today.';
+    autoLog('DAILY TARGET REACHED +' + AUTO.realizedPct.toFixed(2) + '% - auto-pilot stopped for today.' +
+      (sig.real ? '' : ' No money moved.'));
+  }
+  saveAuto();
+  return true;
+}
+
+async function autoTrackSignal(sig) {
+  if (!sig) return;
+  let px = null;
+  if (sig.real) {
+    try { px = await EXEC.ltp(sig.exchange, sig.symbol); } catch (e) { px = null; }
+  }
+  if (!(px > 0)) px = await signalPrice(sig).catch(() => null);
+  if (!(px > 0)) return;
+  const long = sig.side === 'LONG';
+  const base = (sig.real && sig.real.opt) ? (sig.uEntry || sig.entry) : sig.entry;
+  const pct = long ? ((px - base) / base) * 100 : ((base - px) / base) * 100;
+  sig.last = +px.toFixed(2);
+  sig.pnlPct = +pct.toFixed(2);
+  sig.checkedAt = Date.now();
+  if (sig.real && sig.real.opt) {
+    try {
+      const prem = Number(await EXEC.ltp('NFO', sig.real.tradingsymbol));
+      if (prem > 0) {
+        sig.real.lastPremium = +prem.toFixed(2);
+        sig.optPct = +(((prem - sig.real.entry) / sig.real.entry) * 100).toFixed(2);
+      }
+    } catch (e) { /* premium quote is best effort */ }
+  }
+  // Track the best point of the move: profit is locked when the trend turns.
+  if (!(sig.peak > 0) || (long ? px > sig.peak : px < sig.peak)) sig.peak = +px.toFixed(2);
+  const peakPct = long ? ((sig.peak - base) / base) * 100 : ((base - sig.peak) / base) * 100;
+  sig.peakPct = +peakPct.toFixed(2);
+  const giveBack = peakPct - pct;
+  // Trailing exit: let profit run, exit when it starts coming down.
+  // Once the trade is up 3.5%+, trail tighter (25% give-back) so a 7%+
+  // move is locked before it fades; before that 35% give-back, min 0.25%.
+  const lockAt = Math.max(0.25, peakPct * (peakPct >= 3.5 ? 0.25 : 0.35));
+  const trendTurnExit = peakPct >= 0.5 && giveBack >= lockAt && pct > 0;
+  // Target: t2 (1.8R) so a 7%+ move can be captured when the setup allows it.
+  const target = sig.t2 || sig.t1;
+  const hitTarget = long ? px >= target : px <= target;
+  const hitStop = long ? px <= sig.stop : px >= sig.stop;
+  let closed = false;
+  if (hitTarget) {
+    closed = await autoClose(sig, pct, 'SIGNAL TARGET HIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% — would exit here. No money moved.');
+  } else if (hitStop) {
+    closed = await autoClose(sig, pct, 'SIGNAL STOP HIT ' + sig.symbol + ' @ ₹' + px + ' · ' + pct.toFixed(2) + '% — loss capped, would exit here. No money moved.');
+  } else if (trendTurnExit) {
+    closed = await autoClose(sig, pct, 'SIGNAL TREND TURN EXIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%) — profit locked, would exit here. No money moved.');
+  }
+  if (!closed) saveAuto();
+}
+
+async function sameDayExit(sig, why) {
+  autoLog('SAME-DAY RULE: exiting ' + sig.symbol + ' (' + why + ') — nothing is carried overnight.');
+  let px = null;
+  if (sig.real) { try { px = await EXEC.ltp(sig.exchange, sig.symbol); } catch (e) { px = null; } }
+  if (!(px > 0)) px = await signalPrice(sig).catch(() => null);
+  if (!(px > 0)) { autoLog('Same-day exit is waiting for a price. Retrying next tick.'); return; }
+  const long = sig.side === 'LONG';
+  const base = (sig.real && sig.real.opt) ? (sig.uEntry || sig.entry) : sig.entry;
+  const pct = long ? ((px - base) / base) * 100 : ((base - px) / base) * 100;
+  await autoClose(sig, pct, 'SAME-DAY EXIT ' + sig.symbol + ' @ ₹' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%');
+}
+
+async function autoTick() {
+  if (!AUTO.on || AUTO.busy) return;
+  const mins = istMinute();
+  const wd = new Date(Date.now() + 19800000).getUTCDay();
+  const weekday = wd >= 1 && wd <= 5;
+  // Pre-market scan: 8:00–9:15 IST. Analysis ready before the bell.
+  if (weekday && mins >= 480 && mins < 555) {
+    if (!AUTO.preMarket || AUTO.preMarket.dayKey !== istDay()) {
+      AUTO.busy = true;
+      try {
+        autoResetDay();
+        const scan = await tradePicks(AUTO.profile, SCAN_CAP, null).catch(() => null);
+        if (scan && scan.picks && scan.picks.length) {
+          AUTO.preMarket = {
+            dayKey: istDay(), at: Date.now(),
+            picks: scan.picks.slice(0, 5).map(p => ({
+              symbol: p.symbol, exchange: p.exchange, decision: p.decision, price: p.price,
+              targetPct: p.levels ? +(((p.levels.t2 - p.levels.entry) / p.levels.entry) * 100).toFixed(2) : null
+            }))
+          };
+          autoLog('PRE-MARKET SCAN (before open): ' + AUTO.preMarket.picks.map(p => p.symbol + ' ' + p.decision).join(', '));
+          saveAuto();
+        }
+      } catch (e) { /* ignore */ }
+      finally { AUTO.busy = false; }
+    }
+    return;
+  }
+  if (!EXEC.marketOpen()) {
+    if (Date.now() - AUTO.lastNote > 10 * 60 * 1000) {
+      AUTO.lastNote = Date.now();
+      autoLog(AUTO.openSignal
+        ? 'Market closed. The open position is exited in the next session (same-day rule).'
+        : 'Market closed (NSE/BSE 09:15–15:30 IST, Mon–Fri). Waiting.');
+    }
+    return;
+  }
+  AUTO.busy = true;
+  try {
+    autoResetDay();
+    // Track every open position (basket mode can hold up to 5 at once).
+    for (const sig of (AUTO.positions || []).slice()) {
+      const stale = !!(sig.dayKey && sig.dayKey !== istDay());
+      const late = istMinute() >= SAME_DAY_CUTOFF;
+      if (stale || late) {
+        await sameDayExit(sig, stale ? 'left from an earlier day' : 'market closing');
+        continue;
+      }
+      await autoTrackSignal(sig);
+    }
+    if (AUTO.halted) return;
+    if (istMinute() >= SAME_DAY_CUTOFF) {
+      if (Date.now() - AUTO.lastNote > 5 * 60 * 1000) {
+        AUTO.lastNote = Date.now();
+        autoLog('Same-day rule: no new entry after 15:08 IST. Every day starts fresh.');
+      }
+      return;
+    }
+    const maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 3)) : 1;
+    if ((AUTO.positions || []).length >= maxOpen) return;
+    const closed = AUTO.lastClosed;
+    const cooling = closed && Date.now() - closed.at < 30 * 60 * 1000 ? closed.key : '';
+    // Recently picked symbols (last 24h) are skipped so the same stock is not repeated.
+    const now = Date.now();
+    AUTO.recentPicks = (AUTO.recentPicks || []).filter(x => now - x.at < 24 * 60 * 60 * 1000);
+    const recentSet = new Set(AUTO.recentPicks.map(x => x.symbol));
+    const openSet = new Set((AUTO.positions || []).map(p => p.symbol));
+    if (AUTO.signalsToday < AUTO.maxTrades) {
+      const scan = await tradePicks(AUTO.profile, SCAN_CAP, null).catch(() => null);
+      const picks = (scan && scan.picks) || [];
+      let opened = 0, firstPick = null;
+      for (const pick of picks) {
+        if ((AUTO.positions || []).length >= maxOpen) break;
+        if (AUTO.signalsToday >= AUTO.maxTrades) break;
+        if (pick.symbol + ':' + pick.decision === cooling) continue;
+        if (recentSet.has(pick.symbol) || openSet.has(pick.symbol)) continue;
+        if (!firstPick) firstPick = pick;
+        AUTO.recentPicks.push({ symbol: pick.symbol, at: Date.now() });
+        openSet.add(pick.symbol);
+        const slotCap = AUTO.basket ? Math.max(100, AUTO.capital / maxOpen) : AUTO.capital;
+        await autoOpenSignal(pick, slotCap);
+        opened++;
+        if (!AUTO.basket) break;
+      }
+      if (scan) {
+        AUTO.lastScan = {
+          at: Date.now(),
+          scanned: scan.scanned || 0,
+          nse: (scan.counts && scan.counts.NSE) || 0,
+          bse: (scan.counts && scan.counts.BSE) || 0,
+          best: firstPick ? firstPick.symbol + ' · ' + firstPick.exchange + ' · ' + firstPick.decision : ''
+        };
+      }
+      if (!opened && Date.now() - AUTO.lastNote > 5 * 60 * 1000) {
+        AUTO.lastNote = Date.now();
+        autoLog('Scan complete: no fresh clean setup right now — waiting (no forced trade, no repeat stock).');
+      }
+    } else if (Date.now() - AUTO.lastNote > 15 * 60 * 1000) {
+      AUTO.lastNote = Date.now();
+      autoLog('Daily signal limit reached (' + AUTO.maxTrades + '). Waiting for tomorrow.');
+    }
+  } catch (e) {
+    autoLog('Auto error: ' + e.message);
+  } finally {
+    AUTO.busy = false; AUTO.lastRun = Date.now(); saveAuto();
+  }
+}
+/* Scan cache is keyed by a fixed scan capital so changing the trading
+   capital never invalidates it. The scan is pre-warmed every 45 seconds
+   during pre-market and market hours, so pressing AI TRADE ON at 9:00
+   gets the picks instantly instead of waiting for a fresh scan. */
+const SCAN_CAP = 100000;
+let scanWarmBusy = false;
+async function prewarmScan() {
+  if (scanWarmBusy) return;
+  const mins = istMinute();
+  const wd = new Date(Date.now() + 19800000).getUTCDay();
+  const weekday = wd >= 1 && wd <= 5;
+  const active = weekday && mins >= 480 && mins <= 930;
+  if (!active) return;
+  scanWarmBusy = true;
+  try { await tradePicks(AUTO.profile, SCAN_CAP, null); } catch (e) { /* ignore */ }
+  finally { scanWarmBusy = false; }
+}
+setInterval(() => { autoTick().catch(() => {}); }, 10000).unref();
+setInterval(() => { prewarmScan().catch(() => {}); }, 45000).unref();
+setTimeout(() => { prewarmScan().catch(() => {}); }, 4000).unref();
+// Warm the CE/PE contract list in the background (cached for 12 hours).
+OPTIONS.refresh().catch(() => {});
+
+app.get('/api/analysis/:symbol', async (req, res) => {
+  const raw = cleanSym(req.params.symbol);
+  if (!raw) return res.status(400).json({ error: 'symbol required' });
+  const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
+  const base = await UNIVERSE.resolveSymbol(raw);
+  const symbol = ex === 'BSE' ? base + '.BO' : base;
+  const tf = Object.prototype.hasOwnProperty.call(TFS, String(req.query.tf || '')) ? String(req.query.tf) : '1d';
+  const def = TFS[tf];
+  const key = ex + ':' + symbol + ':' + tf;
+  try {
+    // tick timeframes har second badalte hain — cache nahi
+    const tickTf = def.kind === 'tick' || def.kind === 'tickn';
+    const data = tickTf
+      ? await analysisFor(symbol, base, ex, tf)
+      : await swr('analysis:' + symbol + ':' + tf, 60 * 1000, () => analysisFor(symbol, base, ex, tf));
+    rememberGood(key, data);
+    // News picks ko sirf target chahiye — 90 KB ka poora payload bhejna
+    // 6 symbols par 540 KB ho jata tha. Slim mode se ~200 B.
+    if (req.query.slim === '1') {
+      return res.json({
+        symbol: base, exchange: ex, name: data.name,
+        price: data.price, targetPct: data.targetPct,
+        signal: data.signal, strength: data.strength
+      });
+    }
+    res.json(data);
+  } catch (e) {
+    // ek baar retry — Yahoo kabhi-kabhi transient fail karta hai
+    try {
+      const data = await analysisFor(symbol, base, ex, tf);
+      rememberGood(key, data);
+      return res.json(data);
+    } catch (e2) { /* niche stale/error */ }
+    const stale = LAST_GOOD.get(key);
+    if (stale) {
+      return res.json({ ...stale, stale: true, warn: 'Live refresh failed — showing the previous data' });
+    }
+    res.status(500).json({ error: e.message, symbol: base, exchange: ex, timeframe: tf, hint: 'Symbol may be wrong or Yahoo rate-limited. Try again in a minute.' });
+  }
+});
+
+/* World chart: any Yahoo symbol (AAPL, VOD.L, 7203.T, BTC-USD...) with the
+   same indicator engine. Indian symbols keep using /api/analysis. */
+app.get('/api/world/analysis/:symbol', async (req, res) => {
+  const ysym = String(req.params.symbol || '').toUpperCase().replace(/[^A-Z0-9^.=\-]/g, '').slice(0, 32);
+  if (!ysym) return res.status(400).json({ error: 'symbol required' });
+  const tf = Object.prototype.hasOwnProperty.call(TFS, String(req.query.tf || '')) ? String(req.query.tf) : '1d';
+  try {
+    const data = await swr('world-analysis:' + ysym + ':' + tf, 60 * 1000, () => buildAnalysis(ysym, tf, { world: true }));
+    data.exchange = 'WORLD';
+    data.worldSymbol = ysym;
+    res.json(data);
+  } catch (e) {
+    res.status(502).json({ error: e.message, symbol: ysym, hint: 'Yahoo symbol galat ho sakta hai. Search se sahi symbol chuno.' });
+  }
+});
+
+/* Real leadership data from Wikidata (CEO / chairperson / founder). */
+async function wikidataPeople(companyName) {
+  const searchUrl = 'https://www.wikidata.org/w/api.php?action=wbsearchentities&search=' +
+    encodeURIComponent(companyName) + '&language=en&format=json&limit=3&type=item';
+  const search = await fetchJSON(searchUrl);
+  const id = search.search && search.search[0] && search.search[0].id;
+  if (!id) return { qid: null, people: [] };
+
+  const entityUrl = 'https://www.wikidata.org/w/api.php?action=wbgetentities&ids=' + id + '&props=claims&format=json';
+  const entity = await fetchJSON(entityUrl);
+  const claims = (entity.entities[id] && entity.entities[id].claims) || {};
+  const roles = [['P169', 'CEO'], ['P488', 'Chairperson'], ['P112', 'Founder']];
+  const qids = [];
+  const found = [];
+  roles.forEach(([prop, role]) => {
+    (claims[prop] || []).slice(0, 2).forEach(c => {
+      const value = c.mainsnak && c.mainsnak.datavalue && c.mainsnak.datavalue.value;
+      const qid = value && value.id;
+      if (qid && !qids.includes(qid)) { qids.push(qid); found.push({ role, qid }); }
+    });
+  });
+  if (!qids.length) return { qid: id, people: [] };
+
+  const labelsUrl = 'https://www.wikidata.org/w/api.php?action=wbgetentities&ids=' +
+    qids.join('|') + '&props=labels&languages=en&format=json';
+  const labels = await fetchJSON(labelsUrl);
+  const people = found.map(f => {
+    const label = labels.entities[f.qid] && labels.entities[f.qid].labels &&
+      labels.entities[f.qid].labels.en && labels.entities[f.qid].labels.en.value;
+    return { role: f.role, name: label || f.qid, qid: f.qid };
+  }).filter(p => p.name);
+  return { qid: id, people };
+}
+
+app.get('/api/people/:symbol', async (req, res) => {
+  const symbol = cleanSym(req.params.symbol);
+  try {
+    const stock = STOCKS.find(s => s.symbol === symbol);
+    const name = (stock && stock.name) || symbol;
+    const result = await cached('people:' + symbol, 24 * 60 * 60 * 1000, () => wikidataPeople(name));
+    res.json({
+      symbol, name,
+      codes: {
+        nse: symbol,
+        yahooNse: symbol + '.NS',
+        yahooBse: symbol + '.BO',
+        wikidata: result.qid
+      },
+      people: result.people,
+      source: 'https://www.wikidata.org/wiki/' + (result.qid || ''),
+      note: 'Public structured data. Verify on company website before use.'
+    });
+  } catch (e) {
+    res.json({
+      symbol, people: [],
+      codes: { nse: symbol, yahooNse: symbol + '.NS', yahooBse: symbol + '.BO' },
+      note: 'Leadership lookup failed: ' + e.message
+    });
+  }
+});
+
+app.get('/api/news/:symbol', async (req, res) => {
+  const symbol = cleanSym(req.params.symbol);
+  try {
+    const hit = STOCKS.find(s => s.symbol === symbol);
+    let nm = hit ? hit.name : symbol;
+    try { const u = await UNIVERSE.nameOf(symbol); if (u) nm = u; } catch (e) { /* fallback name */ }
+    const news = await cached('snews2:' + symbol, 2 * 60 * 1000, async () => {
+      const qs = [
+        '"' + nm + '" stock news when:60d',
+        symbol + ' share price news India when:60d',
+        '"' + nm + '" share news when:60d'
+      ];
+      const lists = await Promise.all(qs.map(q => getNewsByQuery(q, 20).catch(() => [])));
+      const seen = new Set();
+      const all = [];
+      for (const n of lists.flat()) {
+        const k = String(n.title || '').toLowerCase().replace(/\s+/g, ' ').slice(0, 90);
+        if (!k || seen.has(k)) continue;
+        seen.add(k); all.push(n);
+      }
+      all.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+      return all.slice(0, 36);
+    });
+    res.json({ symbol, name: nm, count: news.length, news });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/universe', async (req, res) => {
+  try {
+    const u = await UNIVERSE.universe();
+    const q = String(req.query.search || '').toUpperCase().trim();
+    const limit = req.query.all === '1' ? u.stocks.length : Math.min(500, Number(req.query.limit) || 400);
+    const stocks = q ? u.stocks.filter(s => s.symbol.includes(q) || String(s.name).toUpperCase().includes(q)).slice(0, limit) : u.stocks.slice(0, limit);
+    res.json({
+      total: u.total, nseCount: u.nseCount, bseCount: u.bseCount,
+      bseDate: u.bseDate, source: u.source, stocks,
+      returned: stocks.length
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/news-live', async (req, res) => {
+  try {
+    const news = await swr('news-live', 45 * 1000, () => UNIVERSE.newsLive());
+    res.json({ news, time: Date.now() });
+  } catch (e) {
+    try { res.json({ news: await UNIVERSE.newsLive(), time: Date.now() }); }
+    catch (e2) { res.status(500).json({ error: e2.message }); }
+  }
+});
+
+/* Halka signature check: client har 20s par poora 30 KB news nahi maange,
+   sirf yeh ~100 B dekhe. Badla to tab poora news load kare. */
+app.get('/api/news-sig', async (req, res) => {
+  try {
+    const news = await swr('news-live', 45 * 1000, () => UNIVERSE.newsLive());
+    const top = (news && news[0]) || {};
+    res.json({
+      sig: String(top.title || '') + '|' + (news ? news.length : 0) + '|' + String(top.pubDate || ''),
+      count: news ? news.length : 0,
+      at: Date.now()
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+/* ------------------------------------------------------------------ */
+/* Sector ranking — 1D / 1W / 1M / 3M real gains                       */
+/* ------------------------------------------------------------------ */
+const SEC_TF_BARS = { d1: 1, w1: 5, m1: 21, m3: 60 };
+
+function pctOverBars(closes, bars) {
+  if (!closes || closes.length < bars + 1) return null;
+  const last = closes[closes.length - 1];
+  const prev = closes[closes.length - 1 - bars];
+  if (!prev) return null;
+  return (last - prev) / prev * 100;
+}
+
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      try { out[i] = await fn(items[i], i); } catch (e) { out[i] = null; }
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+async function sectorPerformance() {
+  return cached('sector-perf', 30 * 60 * 1000, async () => {
+    const [u, report] = await Promise.all([
+      UNIVERSE.universe(),
+      UNIVERSE.marketReport().catch(() => ({ nse: null, bse: null }))
+    ]);
+    const stats = new Map();
+    [report.nse, report.bse].forEach(x => { if (x && x.all) x.all.forEach(s => stats.set(s.symbol, s)); });
+    const curated = new Set(STOCKS.map(s => s.symbol));
+
+    const groups = new Map();
+    u.stocks.forEach(s => {
+      if (!INDUSTRY.isEquityStock(s.symbol, s.name)) return;
+      const sec = INDUSTRY.classify(s.symbol, s.name).sector;
+      if (!groups.has(sec)) groups.set(sec, []);
+      groups.get(sec).push(s);
+    });
+
+    // Saare 79 sectors ka 1W/1M/3M sample — 2 liquid stocks per sector (cached 30 min).
+    const big = [...groups.entries()].filter(([, m]) => m.length >= 1)
+      .sort((a, b) => b[1].length - a[1].length);
+
+    const jobs = [];
+    for (const [sec, members] of big) {
+      const liquid = members.filter(m => stats.has(m.symbol))
+        .sort((a, b) => ((stats.get(b.symbol) || {}).turnover || 0) - ((stats.get(a.symbol) || {}).turnover || 0));
+      const cur = members.filter(m => curated.has(m.symbol)).map(m => m.symbol);
+      const picked = [...new Set([...cur, ...liquid.map(m => m.symbol)])].slice(0, 2);
+      jobs.push({ sec, symbols: picked });
+    }
+
+    const allSyms = [...new Set(jobs.flatMap(j => j.symbols))];
+    const closesMap = new Map();
+    await mapLimit(allSyms, 8, async (sym) => {
+      try {
+        const hist = await cached('hist:' + sym + ':1d', 30 * 60 * 1000,
+          async () => parseChart(await yahooFor(sym, '6mo', '1d'), false));
+        closesMap.set(sym, hist.candles.map(c => c.close));
+      } catch (e) { closesMap.set(sym, null); }
+    });
+
+    const sectors = {};
+    jobs.forEach(({ sec, symbols }) => {
+      const acc = { d1: [], w1: [], m1: [], m3: [] };
+      let used = 0;
+      symbols.forEach(sym => {
+        const closes = closesMap.get(sym);
+        if (!closes || closes.length < 22) return;
+        used++;
+        Object.keys(SEC_TF_BARS).forEach(k => {
+          const v = pctOverBars(closes, SEC_TF_BARS[k]);
+          if (v != null) acc[k].push(v);
+        });
+      });
+      const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+      sectors[sec] = {
+        d1: avg(acc.d1), w1: avg(acc.w1), m1: avg(acc.m1), m3: avg(acc.m3),
+        sample: used
+      };
+    });
+
+    return { sectors, time: Date.now(), source: 'Yahoo Finance daily candles (liquid sample per sector)' };
+  });
+}
+
+/* Poora sector tree: 79 granular sectors, har sector ke saare real equity stocks. */
+async function sectorTree() {
+  return cached('sector-tree', 10 * 60 * 1000, async () => {
+    const [u, report] = await Promise.all([
+      UNIVERSE.universe(),
+      UNIVERSE.marketReport().catch(() => ({ nse: null, bse: null }))
+    ]);
+    const stats = new Map();
+    [report.nse, report.bse].forEach(x => { if (x && x.all) x.all.forEach(s => stats.set(s.symbol, s)); });
+    const groups = new Map();
+    let equity = 0;
+    u.stocks.forEach(s => {
+      if (!INDUSTRY.isEquityStock(s.symbol, s.name)) return;
+      equity++;
+      const c = INDUSTRY.classify(s.symbol, s.name);
+      if (!groups.has(c.sector)) groups.set(c.sector, []);
+      const st = stats.get(s.symbol) || {};
+      groups.get(c.sector).push({
+        symbol: s.symbol, name: s.name, nse: !!s.nse, bse: !!s.bse,
+        price: st.close == null ? null : st.close,
+        pct: st.pct == null ? null : +Number(st.pct).toFixed(2)
+      });
+    });
+    const sectors = [...groups.entries()].map(([sector, stocks]) => {
+      stocks.sort((a, b) => (b.pct == null ? -999 : b.pct) - (a.pct == null ? -999 : a.pct));
+      return { sector, count: stocks.length, stocks };
+    }).sort((a, b) => b.count - a.count);
+    return { total: equity, sectors, time: Date.now(), source: u.source };
+  });
+}
+
+app.get('/api/sectors', async (req, res) => {
+  try {
+    const d = await sectorTree();
+    res.json(d);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+/* SETUP · Inside Candle scanner. Universe: NSE stocks (sector tree).
+   tfs=5m,15m,30m,1h,4h,1d,1w,1mo · limit=stocks per scan (20..600). */
+app.get('/api/setup/inside-candle', async (req, res) => {
+  try {
+    const tfs = String(req.query.tfs || '15m,1h,1d').split(',').map(s => s.trim()).filter(Boolean);
+    const limit = Math.max(20, Math.min(600, Number(req.query.limit) || 260));
+    let universe = [];
+    try {
+      const tree = await sectorTree();
+      for (const sec of (tree.sectors || [])) for (const st of (sec.stocks || [])) universe.push({ symbol: st.symbol, name: st.name });
+    } catch (e) {
+      universe = STOCKS.map(s => ({ symbol: s.symbol, name: s.name }));
+    }
+    const seen = new Set();
+    const uniq = [];
+    for (const u of universe) {
+      const k = String(u.symbol || '').toUpperCase();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      uniq.push({ symbol: k, name: u.name });
+    }
+    const list = uniq.slice(0, limit);
+    const force = req.query.refresh === '1';
+    const snap = SETUP.start(list, tfs, force);
+    res.setHeader('cache-control', 'no-store');
+    res.json({ ...snap, tfs, universe: list.length, source: 'Yahoo NSE/BSE' });
+  } catch (e) { res.status(502).json({ error: e.message, rows: [] }); }
+});
+
+/* Stock detail: 5-year balance sheet + quarterly + dividend + EN/HI news. */
+async function stockNewsPack(name, symbol) {
+  return cached('snews:' + symbol, 10 * 60 * 1000, async () => {
+    const [en, hi] = await Promise.all([
+      UNIVERSE.newsQuery('"' + name + '" stock news India', 12, 'en').catch(() => []),
+      UNIVERSE.newsQuery('"' + name + '" शेयर बाजार समाचार', 12, 'hi').catch(() => [])
+    ]);
+    const clean = arr => {
+      const seen = new Set();
+      return arr.filter(n => {
+        const k = String(n.title || '').toLowerCase();
+        if (!k || seen.has(k)) return false;
+        seen.add(k); return true;
+      }).slice(0, 10);
+    };
+    return { en: clean(en), hi: clean(hi) };
+  });
+}
+
+function whyPack(f, news) {
+  const pct = f.changePercent;
+  const abs = pct == null ? null : Math.abs(pct).toFixed(2);
+  const dir = pct == null ? 'flat' : pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
+  const enTop = (news.en || []).slice(0, 3).map(n => n.title);
+  const hiTop = (news.hi || []).slice(0, 3).map(n => n.title);
+  let en, hi;
+  if (pct == null) {
+    en = 'Live price is not available right now. The fundamentals below are real.';
+    hi = 'अभी लाइव भाव नहीं मिल रहा। नीचे दिए फंडामेंटल्स असली हैं।';
+  } else {
+    en = `${f.name} is ${dir === 'up' ? 'up' : dir === 'down' ? 'down' : 'flat'} ${abs}% today.`;
+    hi = `${f.name} आज ${abs}% ${dir === 'up' ? 'ऊपर' : dir === 'down' ? 'नीचे' : 'सपाट'} है।`;
+    if (enTop.length) en += ' Possible reasons in today\'s news: ' + enTop.join(' · ');
+    if (hiTop.length) hi += ' आज की खबरों में संभावित कारण: ' + hiTop.join(' · ');
+  }
+  en += ' News may not be the exact cause of the move.';
+  hi += ' ज़रूरी बात: हर मूव की वजह खबर ही नहीं होती।';
+  return { direction: dir, pct, en, hi, enTop, hiTop };
+}
+
+app.get('/api/fundamentals/:symbol', async (req, res) => {
+  const raw = cleanSym(req.params.symbol);
+  if (!raw) return res.status(400).json({ error: 'symbol required' });
+  const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
+  try {
+    const base = await UNIVERSE.resolveSymbol(raw);
+    const name = (await UNIVERSE.nameOf(base)) || base;
+    const cls = INDUSTRY.classify(base, name);
+    const [fund, news] = await Promise.all([
+      FUNDAMENTALS.get(base, name, ex, cls.sector),
+      stockNewsPack(name, base)
+    ]);
+    fund.sector = cls.sector;
+    fund.industry = cls.industry;
+    fund.news = news;
+    fund.why = whyPack(fund, news);
+    res.json(fund);
+  } catch (e) {
+    res.status(500).json({ error: e.message, symbol: raw });
+  }
+});
+
+app.get('/api/sector-performance', async (req, res) => {
+  try { res.json(await swr('sector-perf', 20 * 60 * 1000, () => sectorPerformance())); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+/* UI ko sirf summary chahiye (count/up/down/flat) — poori 1.6 MB 'all' list
+   har baar bhejne se page slow hota tha. Full list internal kaam ke liye
+   UNIVERSE.marketReport() mein waise hi rehti hai. */
+app.get('/api/market-report', async (req, res) => {
+  try {
+    const r = await swr('market-report-slim', 60 * 1000, async () => {
+      const full = await UNIVERSE.marketReport();
+      const slim = x => x ? { exchange: x.exchange, date: x.date, count: x.count, up: x.up, down: x.down, flat: x.flat } : null;
+      return { nse: slim(full.nse), bse: slim(full.bse), time: full.time, source: full.source };
+    });
+    res.json(r);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/predict', async (req, res) => {
+  try { res.json(await UNIVERSE.predict()); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/exchange-news', async (req, res) => {
+  try { res.json(await swr('exchange-news', 5 * 60 * 1000, () => UNIVERSE.exchangeNews())); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/fir-news', async (req, res) => {
+  try { res.json(await swr('fir-news', 2 * 60 * 1000, () => UNIVERSE.firNews())); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/news-scan', async (req, res) => {
+  try { res.json({ news: await UNIVERSE.newsScan(), time: Date.now() }); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/ipo', async (req, res) => {
+  try {
+    const news = await swr('ipo-news', 5 * 60 * 1000, () => UNIVERSE.ipoNews());
+    res.json({ news, time: Date.now() });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/scan', async (req, res) => {
+  const limit = Math.min(STOCKS.length, Math.min(40, Number(req.query.limit) || 40));
+  const queue = STOCKS.slice(0, limit).map(s => s.symbol);
+  const results = [];
+  async function worker() {
+    while (queue.length) {
+      const symbol = queue.shift();
+      try {
+        const a = await cached('analysis:' + symbol + ':1d', 60 * 1000, () => buildAnalysis(symbol, '1d'));
+        results.push({
+          symbol, name: a.name, score: a.score, direction: a.direction,
+          price: a.price, changePercent: a.changePercent,
+          target: a.target, targetPct: a.targetPct,
+          rsi: a.rsi, patterns: a.patterns.map(p => p.name),
+          sentiment: a.sentiment.label
+        });
+      } catch (e) { /* skip stocks that fail */ }
+    }
+  }
+  Promise.all(Array.from({ length: 5 }, worker)).then(() => {
+    results.sort((a, b) => b.score - a.score);
+    res.json({
+      scanned: results.length,
+      topBullish: results.slice(0, 12),
+      topBearish: results.slice(-8).reverse(),
+      time: Date.now()
+    });
+  }).catch(e => res.status(500).json({ error: e.message }));
+});
+
+/* ------------------------------------------------------------------ */
+/* Health + self-maintenance                                           */
+/* ------------------------------------------------------------------ */
+const BOOT_AT = Date.now();
+
+/* Last-resort guard: agar memory phir bhi bahut badh jaye to process khud exit kare,
+   watchdog use 20-40 second mein restart kar dega (page reload se jud jayega). */
+setInterval(() => {
+  const rssMB = process.memoryUsage().rss / 1048576;
+  if (rssMB > 1100) {
+    console.error('[memory] rss ' + Math.round(rssMB) + 'MB — exiting for a clean restart');
+    process.exit(1);
+  }
+}, 60 * 1000).unref();
+
+/* ------------------------------------------------------------------
+   REPORT FILES — Excel download over plain HTTP.
+   The browser sends the report HTML once; the file is then served with
+   Content-Disposition: attachment, which every browser downloads
+   reliably (no blob/anchor tricks). Entries expire after 15 minutes.
+   ------------------------------------------------------------------ */
+const REPORTS = new Map();
+function pruneReports() {
+  const now = Date.now();
+  for (const [k, v] of REPORTS) if (now - v.at > 15 * 60 * 1000) REPORTS.delete(k);
+  while (REPORTS.size > 30) REPORTS.delete(REPORTS.keys().next().value);
+}
+app.post('/api/report', (req, res) => {
+  const b = req.body || {};
+  const html = String(b.html || '');
+  if (!html) return res.status(400).json({ error: 'html required' });
+  const name = String(b.name || 'stock-radar.xls').replace(/[^\w.\-]+/g, '_').slice(0, 80) || 'stock-radar.xls';
+  const id = require('crypto').randomBytes(12).toString('hex');
+  REPORTS.set(id, { html, name, at: Date.now() });
+  pruneReports();
+  res.json({ ok: true, id });
+});
+app.get('/api/report/:file', (req, res) => {
+  const m = String(req.params.file || '').match(/^([a-f0-9]{24})\.xls$/);
+  const r = m && REPORTS.get(m[1]);
+  if (!r) return res.status(404).type('text/plain').send('Report expired. Open the app and try again.');
+  res.setHeader('Content-Type', 'application/vnd.ms-excel; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="' + r.name + '"');
+  res.send('\ufeff' + r.html);
+});
+
+/* ---- NSE ke apne live endpoints (indices + poora option chain) ---- */
+app.get('/api/nse/probe', async (req, res) => {
+  try { res.json(await NSE.probe()); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.get('/api/nse/indices', async (req, res) => {
+  try {
+    const rows = await NSE.indices();
+    res.json({ source: 'NSE', live: rows.length > 0, at: Date.now(), indices: rows });
+  } catch (e) { res.status(502).json({ error: e.message, source: 'NSE' }); }
+});
+app.get('/api/nse/market-status', async (req, res) => {
+  try { res.json({ state: await NSE.marketStatus() }); } catch (e) { res.status(502).json({ error: e.message }); }
+});
+/* Bulk live stock prices (NIFTY 500 + SMALLCAP 250 + IPO ~ 885 stocks).
+   Compact array: [symbol, price, pct, change]. */
+app.get('/api/nse/stocks', async (req, res) => {
+  try {
+    const map = await NSE.liveStocks();
+    const rows = [];
+    for (const [sym, q] of map) {
+      if (q && q.p != null) rows.push([sym, q.p, q.pct, q.c]);
+    }
+    res.setHeader('cache-control', 'no-store');
+    res.json({ source: 'NSE', at: Date.now(), count: rows.length, rows });
+  } catch (e) { res.status(502).json({ error: e.message, source: 'NSE' }); }
+});
+app.get('/api/nse/expiries', async (req, res) => {
+  try { res.json(await NSE.optionExpiries(req.query.symbol)); } catch (e) { res.status(502).json({ error: e.message }); }
+});
+/* Poora live option chain: LTP, change, OI, change-in-OI, volume, IV, bid/ask. */
+app.get('/api/nse/optionchain', async (req, res) => {
+  try {
+    const symbol = String(req.query.symbol || req.query.underlying || 'NIFTY').toUpperCase();
+    const type = /^(indices|index)$/i.test(String(req.query.type || '')) ? 'Indices' : 'Equity';
+    const out = await NSE.optionChain(symbol, type, req.query.expiry);
+    res.json(out);
+  } catch (e) { res.status(502).json({ error: e.message, source: 'NSE' }); }
+});
+
+/* Fast live prices: har stock ka LTP (1-3 second freshness).
+   ?watch=RELIANCE,TCS — jo abhi screen par dikh rahe hain, wo sabse pehle. */
+app.get('/api/prices/live', async (req, res) => {
+  try {
+    if (!global.__liveInitAt || Date.now() - global.__liveInitAt > 5 * 60 * 1000) {
+      const first = !global.__liveInitAt;
+      global.__liveInitAt = Date.now();
+      const initFn = async () => {
+        const m = await NSE.liveStocks().catch(() => new Map());
+        let all = [];
+        const bseOnly = [];
+        try {
+          const tree = await sectorTree();
+          for (const sec of (tree.sectors || [])) for (const st of (sec.stocks || [])) {
+            all.push(st.symbol);
+            if (!st.nse) bseOnly.push(st.symbol);
+          }
+        } catch (e) { all = STOCKS.map(s => s.symbol); }
+        LIVE.setUniverse(all, [...m.keys()], bseOnly);
+      };
+      // Pehli baar await (warna universe khaali reh jayega); baad mein
+      // background mein refresh taaki 5-minute par 7-second stall na ho.
+      if (first) await initFn(); else initFn().catch(() => {});
+    }
+    const w = String(req.query.watch || '').split(',')
+      .map(s => s.trim().toUpperCase()).filter(Boolean).slice(0, 400);
+    if (w.length) LIVE.setWatch(w);
+    res.setHeader('cache-control', 'no-store');
+    // Sirf maange gaye (screen par dikh rahe) symbols bhejo — poora 3,800
+    // ka map har second bhejna mobile/Render bandwidth barbaad karta tha.
+    res.json({ at: Date.now(), rows: LIVE.prices(w), stats: LIVE.stats() });
+  } catch (e) { res.status(500).json({ error: e.message, rows: [] }); }
+});
+
+/* Option chain (contract ladder) from the public exchange instrument list. */
+app.get('/api/options/underlyings', async (req, res) => {
+  try {
+    let list = OPTIONS.underlyings(req.query.ex);
+    if (!list.length) { await OPTIONS.refresh(false); list = OPTIONS.underlyings(req.query.ex); }
+    res.json({ exchange: String(req.query.ex || 'NSE').toUpperCase(), underlyings: list });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+/* Live premiums / OI / greeks for one expiry (sirf Kite connected hone par). */
+app.get('/api/options/live', async (req, res) => {
+  try {
+    const underlying = String(req.query.underlying || '').toUpperCase();
+    const out = OPTIONS.chain(underlying, req.query.ex);
+    const exp = String(req.query.expiry || out.expiries[0] || '');
+    const rows = out.strikes[exp] || [];
+    if (!rows.length) return res.json({ live: false, reason: 'no contracts' });
+    const keys = [];
+    rows.forEach(r => { if (r.CE) keys.push(r.CE.key); if (r.PE) keys.push(r.PE.key); });
+    let quotes = null;
+    if (UPX.authenticated()) quotes = await UPX.marketQuotes(keys.slice(0, 200));
+    else if (UPSTOX.authenticated()) quotes = await UPSTOX.marketQuotes(keys.slice(0, 200));
+    if (!quotes) return res.json({ live: false, reason: 'No broker connected (Kite or Upstox)' });
+    const data = {};
+    for (const [k, v] of Object.entries(quotes)) {
+      const key = String((v && v.instrument_token) || k.split(':').pop() || '');
+      const f = (v && v.ohlc) || {};
+      data[key] = {
+        ltp: v && v.last_price, oi: v && v.oi, volume: v && v.volume,
+        change: v && v.net_change, bid: v && v.bid_price, ask: v && v.ask_price,
+        open: f.open, high: f.high, low: f.low, close: f.close
+      };
+    }
+    res.json({ live: true, at: Date.now(), expiry: exp, data });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.get('/api/options/chain', async (req, res) => {
+  try {
+    const underlying = String(req.query.underlying || '').toUpperCase();
+    if (!underlying) return res.status(400).json({ error: 'underlying required' });
+    let out = OPTIONS.chain(underlying, req.query.ex);
+    if (!out.expiries.length) { await OPTIONS.refresh(false); out = OPTIONS.chain(underlying, req.query.ex); }
+    res.json(out);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+/* Current public (online) link, if a tunnel is running. Used by the
+   "Stock Radar Online.html" launcher so it always opens the fresh link. */
+app.get('/api/public-link', (req, res) => {
+  let url = '';
+  try { url = String(require('fs').readFileSync(path.join(__dirname, 'public-url.txt'), 'utf8')).trim(); } catch (e) { /* no tunnel */ }
+  res.json({ ok: true, url, board: 'https://ntfy.sh/stockradar-vishwajeet-live-9f3k2' });
+});
+
+/* ------------------------------------------------------------------
+   CRYPTO — live prices, sparkline, AI signal and auto-signal tracker.
+   Honest limits: crypto spot is legal in India via KYC exchanges with
+   30% tax + 1% TDS; crypto options/derivatives are not permitted for
+   Indian residents under FEMA. This app never holds funds and cannot
+   place real crypto orders without an exchange API connection.
+   ------------------------------------------------------------------ */
+const CRYPTO_COINS = [
+  { sym: 'BTC-USD', short: 'BTC', name: 'Bitcoin' },
+  { sym: 'ETH-USD', short: 'ETH', name: 'Ethereum' },
+  { sym: 'BNB-USD', short: 'BNB', name: 'BNB' },
+  { sym: 'SOL-USD', short: 'SOL', name: 'Solana' },
+  { sym: 'XRP-USD', short: 'XRP', name: 'XRP' },
+  { sym: 'DOGE-USD', short: 'DOGE', name: 'Dogecoin' },
+  { sym: 'ADA-USD', short: 'ADA', name: 'Cardano' },
+  { sym: 'AVAX-USD', short: 'AVAX', name: 'Avalanche' },
+  { sym: 'DOT-USD', short: 'DOT', name: 'Polkadot' },
+  { sym: 'LINK-USD', short: 'LINK', name: 'Chainlink' },
+  { sym: 'LTC-USD', short: 'LTC', name: 'Litecoin' },
+  { sym: 'TRX-USD', short: 'TRX', name: 'TRON' }
+];
+function cryptoSignal(closes) {
+  const cs = (closes || []).filter(x => Number.isFinite(x) && x > 0);
+  if (cs.length < 12) return { side: 'WAIT', conf: 0, entry: null, stop: null, target: null, reason: 'Not enough data' };
+  const e9 = ema(cs, 9), e20 = ema(cs, 20);
+  const r = rsi(cs, 14);
+  const i = cs.length - 1;
+  const price = cs[i];
+  let s = 0, n = 0;
+  for (let k = Math.max(1, i - 13); k <= i; k++) { s += Math.abs(cs[k] - cs[k - 1]); n++; }
+  const atrV = n ? s / n : price * 0.01;
+  const rv = r[i] == null ? 50 : r[i];
+  const up = e9[i] != null && e20[i] != null && price > e20[i] && e9[i] > e20[i];
+  const dn = e9[i] != null && e20[i] != null && price < e20[i] && e9[i] < e20[i];
+  let side = 'WAIT', conf = 0, reason = 'Sideways — wait';
+  if (up && rv >= 45 && rv <= 78) {
+    side = 'BUY';
+    conf = Math.round(clampNum(55 + (rv - 50) * 0.6 + (price > e9[i] ? 8 : 0), 55, 88));
+    reason = 'EMA 9 above EMA 20, RSI ' + rv.toFixed(0);
+  } else if (dn && rv >= 22 && rv <= 55) {
+    side = 'SELL';
+    conf = Math.round(clampNum(55 + (50 - rv) * 0.6 + (price < e9[i] ? 8 : 0), 55, 88));
+    reason = 'EMA 9 below EMA 20, RSI ' + rv.toFixed(0);
+  }
+  const dp = price < 1 ? 6 : 2;
+  const stop = side === 'BUY' ? price - atrV * 1.5 : price + atrV * 1.5;
+  const target = side === 'BUY' ? price + atrV * 2.5 : price - atrV * 2.5;
+  return {
+    side, conf,
+    entry: +price.toFixed(dp),
+    stop: side === 'WAIT' ? null : +stop.toFixed(dp),
+    target: side === 'WAIT' ? null : +target.toFixed(dp),
+    reason
+  };
+}
+async function cryptoBoard() {
+  /* Full fetch (prices + 7-day sparkline + signals) is ~1 MB and runs at most
+     once every 3 minutes so the free Render bandwidth is not burned. */
+  const board = await cached('crypto:board', 180 * 1000, async () => {
+    // Primary: CoinGecko top 150 coins by market cap (one request, includes 7d sparkline).
+    try {
+      const r = await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=1&sparkline=true&price_change_percentage=24h', {
+        headers: { 'Accept': 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(20000)
+      });
+      if (r.ok) {
+        const arr = await r.json();
+        if (Array.isArray(arr) && arr.length) {
+          const coins = [];
+          for (const c of arr) {
+            const price = Number(c.current_price);
+            if (!Number.isFinite(price) || price <= 0) continue;
+            const raw = (c.sparkline_in_7d && Array.isArray(c.sparkline_in_7d.price))
+              ? c.sparkline_in_7d.price.map(Number).filter(x => Number.isFinite(x) && x > 0) : [];
+            const closes = raw.slice(-48);
+            const step = Math.max(1, Math.ceil(closes.length / 16));
+            const spark = closes.filter((_, k) => k % step === 0);
+            const chg = Number(c.price_change_percentage_24h);
+            const short = String(c.symbol || '').toUpperCase();
+            const STABLE = new Set(['USDT', 'USDC', 'DAI', 'BUSD', 'TUSD', 'FDUSD', 'USDE', 'USDS', 'PYUSD', 'USDD', 'GUSD', 'FRAX', 'LUSD', 'USDP', 'EURC', 'EURT', 'USDT0', 'USD1']);
+            coins.push({
+              sym: String(c.id || ''), short, name: String(c.name || ''),
+              price, changePct: Number.isFinite(chg) ? +chg.toFixed(2) : 0,
+              spark,
+              signal: STABLE.has(short)
+                ? { side: 'WAIT', conf: 0, entry: price, stop: null, target: null, reason: 'Stablecoin — not for trading' }
+                : cryptoSignal(closes.length >= 12 ? closes : raw.slice(-24))
+            });
+          }
+          if (coins.length) return { ok: true, at: Date.now(), source: 'coingecko', coins };
+        }
+      }
+    } catch (e) { /* fall through to Yahoo */ }
+    // Fallback: Yahoo spark for the 12 major coins.
+    const url = 'https://query1.finance.yahoo.com/v8/finance/spark?symbols=' + CRYPTO_COINS.map(c => c.sym).join(',') + '&range=1d&interval=15m';
+    const j = await fetchJSON(url);
+    const coins = [];
+    for (const c of CRYPTO_COINS) {
+      const d = j && j[c.sym];
+      if (!d) continue;
+      const closes = (d.close || []).map(Number).filter(x => Number.isFinite(x) && x > 0);
+      if (!closes.length) continue;
+      const price = closes[closes.length - 1];
+      const prev = Number(d.previousClose != null ? d.previousClose : d.chartPreviousClose) || price;
+      const changePct = prev ? ((price - prev) / prev) * 100 : 0;
+      const step = Math.max(1, Math.ceil(closes.length / 24));
+      const spark = closes.filter((_, k) => k % step === 0);
+      coins.push({ sym: c.sym, short: c.short, name: c.name, price, changePct: +changePct.toFixed(2), spark, signal: cryptoSignal(closes) });
+    }
+    return { ok: true, at: Date.now(), source: 'yahoo', coins };
+  });
+  if (!board || board.source !== 'coingecko' || !Array.isArray(board.coins) || !board.coins.length) return board;
+  /* Light price tick: ~15 KB instead of 1 MB, refreshed every 45 seconds. */
+  try {
+    const light = await cached('crypto:board:px', 45 * 1000, async () => {
+      const ids = board.coins.map(c => c.sym).filter(Boolean).join(',');
+      const r = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=' + ids + '&vs_currencies=usd&include_24hr_change=true', {
+        headers: { 'Accept': 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(15000)
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      const map = {};
+      for (const c of board.coins) {
+        const q = j[c.sym];
+        if (q && Number.isFinite(Number(q.usd))) map[c.sym] = { price: Number(q.usd), chg: Number(q.usd_24h_change) };
+      }
+      return { at: Date.now(), map };
+    });
+    if (light && light.map) {
+      for (const c of board.coins) {
+        const q = light.map[c.sym];
+        if (q) { c.price = q.price; if (Number.isFinite(q.chg)) c.changePct = +q.chg.toFixed(2); }
+      }
+      return { ok: true, at: Date.now(), source: 'coingecko', coins: board.coins };
+    }
+  } catch (e) { /* keep the 3-minute snapshot */ }
+  return board;
+}
+app.get('/api/crypto/board', async (req, res) => {
+  try { res.json(await cryptoBoard()); }
+  catch (e) { res.status(502).json({ error: 'Crypto feed failed: ' + e.message, coins: [] }); }
+});
+
+/* Crypto auto-signal tracker (analysis only — no real order is sent). */
+const CRYPTO_AUTO_PATH = path.join(__dirname, 'data', 'crypto-auto.json');
+const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, dayKey: '', lastRun: 0 };
+function loadCryptoAuto() {
+  try {
+    const j = JSON.parse(fs.readFileSync(CRYPTO_AUTO_PATH, 'utf8'));
+    if (j && typeof j === 'object') ['on', 'open', 'log', 'signalsToday', 'realizedPct', 'dayKey', 'lastRun'].forEach(k => { if (j[k] !== undefined) CRYPTO_AUTO[k] = j[k]; });
+  } catch (e) { /* first run */ }
+  if (!Array.isArray(CRYPTO_AUTO.log)) CRYPTO_AUTO.log = [];
+  if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; }
+}
+function saveCryptoAuto() {
+  try {
+    fs.mkdirSync(path.dirname(CRYPTO_AUTO_PATH), { recursive: true });
+    fs.writeFileSync(CRYPTO_AUTO_PATH, JSON.stringify({
+      on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-60),
+      signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct,
+      dayKey: CRYPTO_AUTO.dayKey, lastRun: CRYPTO_AUTO.lastRun
+    }, null, 2), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+function cryptoLog(text) {
+  CRYPTO_AUTO.log.push({ at: Date.now(), text: String(text).slice(0, 220) });
+  while (CRYPTO_AUTO.log.length > 60) CRYPTO_AUTO.log.shift();
+}
+function cryptoAutoStatus() {
+  const real = CX.autoReady();
+  const ex = CX.status();
+  return {
+    ok: true, on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-20),
+    signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct, lastRun: CRYPTO_AUTO.lastRun,
+    real: {
+      enabled: real, exchange: ex.exchange, label: ex.label, connected: ex.connected,
+      autoReal: ex.autoReal, tradeQuote: ex.tradeQuote, quoteLabel: ex.quoteLabel
+    },
+    note: real
+      ? 'Crypto auto: AI signals place REAL SPOT buy orders on your own ' + ex.label + ' account, and sell automatically on target / stop / trail. Spot only — no futures, options or leverage. 30% tax + 1% TDS applies.'
+      : 'Crypto auto signals are analysis only — no real order is sent. To make them real, connect your own exchange API key (right column) and switch AUTO REAL TRADES ON. Crypto options/derivatives are not permitted for Indian residents under FEMA.'
+  };
+}
+async function cryptoTick() {
+  const hasRealOpen = !!(CRYPTO_AUTO.open && CRYPTO_AUTO.open.real);
+  if (!CRYPTO_AUTO.on && !hasRealOpen) return;
+  try {
+    const board = await cryptoBoard();
+    const coins = board.coins || [];
+    const bySym = new Map(coins.map(c => [c.sym, c]));
+    let justClosedReal = false;
+    if (CRYPTO_AUTO.open) {
+      const sig = CRYPTO_AUTO.open;
+      const c = bySym.get(sig.sym) || coins.find(x => x.short === sig.short);
+      if (!c && !sig.real) {
+        cryptoLog('Old crypto signal cleared (' + sig.short + ' not in the current list).');
+        CRYPTO_AUTO.open = null;
+      }
+      // A real spot position stays tracked until the coin is back in the feed.
+      if (c) {
+        const px = c.price;
+        const long = sig.side === 'BUY';
+        const pct = long ? ((px - sig.entry) / sig.entry) * 100 : ((sig.entry - px) / sig.entry) * 100;
+        sig.last = px; sig.pnlPct = +pct.toFixed(2);
+        if (!(sig.peak > 0) || (long ? px > sig.peak : px < sig.peak)) sig.peak = px;
+        const peakPct = long ? ((sig.peak - sig.entry) / sig.entry) * 100 : ((sig.entry - sig.peak) / sig.entry) * 100;
+        const giveBack = peakPct - pct;
+        const hitTarget = long ? px >= sig.target : px <= sig.target;
+        const hitStop = long ? px <= sig.stop : px >= sig.stop;
+        const trail = peakPct >= 0.8 && giveBack >= Math.max(0.3, peakPct * 0.35) && pct > 0;
+        if (hitTarget || hitStop || trail || sig.exitPending) {
+          const why = sig.exitReason || (hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : 'TRAIL EXIT');
+          let closed = true;
+          if (sig.real) {
+            closed = false;
+            if (CX.autoReady() && sig.real.exchange === CX.active()) {
+              try {
+                const sellQty = Number(sig.real.qty) || 0;
+                if (!(sellQty > 0)) throw new Error('no filled quantity was recorded for the entry order');
+                const o = await CX.placeOrder({ side: 'SELL', coin: sig.short, qty: sellQty, orderType: 'MARKET' });
+                if (o.status === 'FILLED' || o.status === 'OPEN' || o.status === 'PARTIAL') {
+                  sig.real.exit = { at: Date.now(), orderId: o.orderId, status: o.status, qty: o.filledQty || sellQty, avgPrice: o.avgPrice || 0 };
+                  cryptoLog('CRYPTO REAL SELL ' + sig.short + ' · ' + (o.filledQty || sellQty) + ' ' + sig.short + ' on ' + o.label + ' · ' + o.status + (o.avgPrice ? ' @ ' + o.avgPrice + ' ' + o.quote : '') + ' · order ' + o.orderId + (o.status === 'OPEN' ? ' (exit limit order is open at the exchange — check it there)' : ''));
+                  closed = true;
+                } else {
+                  cryptoLog('CRYPTO REAL SELL NOT FILLED ' + sig.short + ' (' + o.status + ') — will retry on the next tick.');
+                }
+              } catch (e) {
+                cryptoLog('CRYPTO REAL SELL FAILED ' + sig.short + ': ' + e.message + ' — will retry on the next tick.');
+              }
+            } else {
+              cryptoLog('CRYPTO REAL EXIT PENDING ' + sig.short + ': exchange is disconnected or AUTO REAL TRADES is off — reconnect to sell. Will retry.');
+            }
+          }
+          if (closed) {
+            cryptoLog('CRYPTO ' + why + ' ' + sig.short + ' @ $' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%' + (sig.real ? ' (real spot position closed on ' + sig.real.exchangeLabel + ')' : ' (signal only, no money moved)'));
+            CRYPTO_AUTO.realizedPct = Math.round((CRYPTO_AUTO.realizedPct + pct) * 100) / 100;
+            CRYPTO_AUTO.open = null;
+            if (sig.real) justClosedReal = true;
+          } else if (sig.real) {
+            sig.exitPending = true; sig.exitReason = why;
+          }
+        }
+      }
+    }
+    if (!CRYPTO_AUTO.open && CRYPTO_AUTO.on && !justClosedReal) {
+      // Auto picks only from the top 60 coins by market cap (liquid, less scam risk).
+      const best = coins.slice(0, 60).filter(c => c.signal && (c.signal.side === 'BUY' || c.signal.side === 'SELL') && c.signal.conf >= 60)
+        .sort((a, b) => b.signal.conf - a.signal.conf)[0];
+      if (best) {
+        const sig = {
+          sym: best.sym, short: best.short, name: best.name, side: best.signal.side,
+          entry: best.signal.entry, stop: best.signal.stop, target: best.signal.target,
+          conf: best.signal.conf, at: Date.now(), last: best.price, pnlPct: 0, peak: best.price
+        };
+        CRYPTO_AUTO.signalsToday++;
+        cryptoLog('CRYPTO SIGNAL ' + best.signal.side + ' ' + best.short + ' @ $' + best.signal.entry + ' · stop $' + best.signal.stop + ' · target $' + best.signal.target + ' · conf ' + best.signal.conf + '%' + (CX.autoReady() ? '' : ' (analysis only)'));
+        if (CX.autoReady()) {
+          if (best.signal.side === 'BUY') {
+            try {
+              const o = await CX.placeOrder({ side: 'BUY', coin: best.short, quoteAmount: CX.autoQuote(), orderType: 'MARKET' });
+              sig.real = {
+                exchange: o.exchange, exchangeLabel: o.label, orderId: o.orderId, status: o.status,
+                qty: o.filledQty || 0, orderedQty: o.qty, avgPrice: o.avgPrice || 0,
+                quote: o.quote, quoteLabel: o.quoteLabel, at: o.at
+              };
+              cryptoLog('CRYPTO REAL BUY ' + best.short + ' on ' + o.label + ' · ' + o.status + ' · ' + (o.filledQty || 0) + ' ' + best.short + (o.avgPrice ? ' @ ' + o.avgPrice + ' ' + o.quote : '') + ' · order ' + o.orderId);
+            } catch (e) {
+              cryptoLog('CRYPTO REAL BUY FAILED ' + best.short + ': ' + e.message + ' — signal stays analysis only.');
+            }
+          } else {
+            cryptoLog('CRYPTO ' + best.short + ' SELL signal skipped for real spot trading (spot cannot short without holding the coin).');
+          }
+        }
+        CRYPTO_AUTO.open = sig;
+      }
+    }
+    CRYPTO_AUTO.lastRun = Date.now();
+    saveCryptoAuto();
+  } catch (e) { /* feed down: retry next tick */ }
+}
+loadCryptoAuto();
+setInterval(() => { cryptoTick().catch(() => {}); }, 20000).unref();
+app.get('/api/crypto/auto', (req, res) => res.json(cryptoAutoStatus()));
+app.post('/api/crypto/auto', (req, res) => {
+  const b = req.body || {};
+  CRYPTO_AUTO.on = !!b.on;
+  cryptoLog(CRYPTO_AUTO.on
+    ? (CX.autoReady()
+      ? 'CRYPTO AUTO ON — AI signals will place REAL SPOT orders on ' + CX.exchangeLabel() + ' (up to ' + CX.status().quoteLabel + CX.autoQuote() + ' per signal), selling on target / stop / trail.'
+      : 'CRYPTO AUTO ON — scanning top coins every 20s (analysis only). Connect your exchange API key and switch AUTO REAL TRADES ON to trade real spot.')
+    : 'CRYPTO AUTO OFF.');
+  saveCryptoAuto();
+  if (CRYPTO_AUTO.on) setTimeout(() => { cryptoTick().catch(() => {}); }, 300);
+  res.json(cryptoAutoStatus());
+});
+
+/* ------------------------------------------------------------------
+   CRYPTO SPOT BRIDGE — the owner's OWN exchange account (spot only).
+   No exchange offers a browser OAuth trading login like a stock broker:
+   the owner creates an API key on the exchange's own page (Spot Trade
+   ON, Withdrawals OFF) and pastes it here. Keys stay server-side only
+   (data/crypto-exchange.json, mode 0600) and are never returned.
+   Spot only — no futures, options or leverage (not permitted for
+   Indian residents under FEMA). No deposits/withdrawals/KYC in-app.
+   ------------------------------------------------------------------ */
+function cxFail(res, e, extra) {
+  res.status(400).json(Object.assign({}, extra || {}, { ok: false, error: (e && e.message) || 'Request failed', code: (e && e.code) || 'CRYPTO_EX' }));
+}
+app.get('/api/crypto/exchange/status', async (req, res) => {
+  try { res.json(await CX.overview(req.query.refresh === '1')); }
+  catch (e) { cxFail(res, e); }
+});
+app.post('/api/crypto/exchange/config', async (req, res) => {
+  let st = null;
+  try {
+    const b = req.body || {};
+    CX.setConfig({ exchange: b.exchange, apiKey: b.apiKey, apiSecret: b.apiSecret, passphrase: b.passphrase });
+    if (!CX.status().configured) {
+      // Only the exchange was switched; no keys yet for it.
+      res.json(await CX.overview(false));
+      return;
+    }
+    try {
+      await CX.test();
+      cryptoLog('CRYPTO EXCHANGE CONNECTED ' + CX.exchangeLabel() + ' — API key verified.');
+      saveCryptoAuto();
+      res.json(await CX.overview(true));
+    } catch (e) {
+      st = await CX.overview(false);
+      cxFail(res, e, st);
+    }
+  } catch (e) {
+    try { st = await CX.overview(false); } catch (e2) { st = null; }
+    cxFail(res, e, st);
+  }
+});
+app.post('/api/crypto/exchange/test', async (req, res) => {
+  let st = null;
+  try {
+    await CX.test();
+    cryptoLog('CRYPTO EXCHANGE TEST OK ' + CX.exchangeLabel() + ' — API key verified.');
+    saveCryptoAuto();
+    res.json(await CX.overview(true));
+  } catch (e) {
+    try { st = await CX.overview(false); } catch (e2) { st = null; }
+    cxFail(res, e, st);
+  }
+});
+app.post('/api/crypto/exchange/disconnect', async (req, res) => {
+  try {
+    const st = CX.forget();
+    cryptoLog('CRYPTO EXCHANGE DISCONNECTED — API keys removed from this app.');
+    saveCryptoAuto();
+    res.json(await CX.overview(false).catch(() => st));
+  } catch (e) { cxFail(res, e); }
+});
+app.post('/api/crypto/exchange/auto', async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (b.real !== undefined || b.tradeQuote !== undefined) {
+      CX.setAuto({ real: b.real, tradeQuote: b.tradeQuote });
+      const st = CX.status();
+      cryptoLog(st.autoReal
+        ? 'CRYPTO AUTO REAL TRADES ON — ' + st.label + ' spot, up to ' + st.quoteLabel + st.tradeQuote + ' per AI signal.'
+        : 'CRYPTO AUTO REAL TRADES OFF — crypto auto is signal-only again.');
+      saveCryptoAuto();
+    }
+    res.json(await CX.overview(false));
+  } catch (e) { cxFail(res, e, await CX.overview(false).catch(() => null)); }
+});
+app.post('/api/crypto/exchange/order', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const o = await CX.placeOrder({
+      side: b.side, coin: b.coin, quoteAmount: b.quoteAmount, qty: b.qty,
+      orderType: b.orderType, price: b.price
+    });
+    cryptoLog('CRYPTO MANUAL ' + o.side + ' ' + o.coin + ' on ' + o.label + ' · ' + o.status + ' · ' + (o.filledQty || 0) + ' ' + o.coin + (o.avgPrice ? ' @ ' + o.avgPrice + ' ' + o.quote : '') + (o.price ? ' · limit ' + o.price : '') + ' · order ' + o.orderId);
+    saveCryptoAuto();
+    res.json({ ok: true, order: o, status: await CX.overview(false).catch(() => null) });
+  } catch (e) {
+    cryptoLog('CRYPTO MANUAL ORDER FAILED: ' + ((e && e.message) || 'unknown error'));
+    saveCryptoAuto();
+    cxFail(res, e, { order: null });
+  }
+});
+app.post('/api/crypto/exchange/cancel', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const r = await CX.cancelOrder(b.orderId, b.coin);
+    cryptoLog('CRYPTO CANCEL ' + r.coin + ' order ' + r.orderId + ' on ' + CX.exchangeLabel());
+    saveCryptoAuto();
+    res.json({ ok: true, result: r, status: await CX.overview(false).catch(() => null) });
+  } catch (e) { cxFail(res, e); }
+});
+
+app.get('/api/health', (req, res) => {
+  const m = process.memoryUsage();
+  let subs = 0;
+  for (const f of FEEDS.values()) subs += f.subs.size;
+  res.json({
+    ok: true,
+    uptimeSec: Math.round(process.uptime()),
+    bootAt: BOOT_AT,
+    now: Date.now(),
+    cacheEntries: cache.size,
+    lastGood: LAST_GOOD.size,
+    feeds: FEEDS.size,
+    subs,
+    rssMB: Math.round(m.rss / 1048576),
+    heapMB: Math.round(m.heapUsed / 1048576),
+    node: process.version
+  });
+});
+
+app.get('/api/admin/refresh', (req, res) => {
+  try {
+    cache.clear();
+    LAST_GOOD.clear();
+    if (typeof INDUSTRY.clearCache === 'function') INDUSTRY.clearCache();
+    if (typeof UNIVERSE.clearCache === 'function') UNIVERSE.clearCache();
+    res.json({ ok: true, cleared: true, time: Date.now() });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/* Unknown API paths must answer JSON, not the HTML shell (client tries r.json()). */
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: 'Unknown API endpoint', path: req.originalUrl });
+});
+
+app.get('*', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+/* Never let one bad request/async task kill the whole app */
+process.on('uncaughtException', (e) => {
+  console.error('[uncaughtException]', e && e.stack ? e.stack : e);
+});
+process.on('unhandledRejection', (e) => {
+  console.error('[unhandledRejection]', e && e.stack ? e.stack : e);
+});
+
+/* Boot ke baad important APIs background mein warm karo, taaki pehla
+   click 3-6 second ke cold wait par na jaye. 3 ke batch mein parallel,
+   taaki 11 endpoints ~10 second mein warm ho jayein (sequential 40s lagta tha). */
+function prewarm(port) {
+  if (process.env.STOCKRADAR_PREWARM === '0') return;
+  const paths = ['/api/prices/live?watch=RELIANCE,TCS,HDFCBANK,INFY,SBIN,ITC',
+    '/api/market', '/api/market-report', '/api/news-live', '/api/ipo',
+    '/api/exchange-news', '/api/fir-news', '/api/sector-performance', '/api/currencies', '/api/commodities',
+    '/api/world-news'];
+  const base = 'http://127.0.0.1:' + port;
+  let i = 0;
+  const next = async () => {
+    if (i >= paths.length) return;
+    const batch = paths.slice(i, i + 3);
+    i += 3;
+    await Promise.allSettled(batch.map(p =>
+      fetchImpl(base + p, { signal: AbortSignal.timeout(30000) }).catch(() => {})));
+    setTimeout(next, 300);
+  };
+  setTimeout(next, 2000);
+}
+
+/* Cloud (Render) par chalte hi apna public URL link board par publish karo,
+   taaki GitHub Pages portal seedha cloud site khole — PC off ho to bhi.
+   Local PC par watchdog tunnel URL publish karta hai. */
+function publishCloudLink() {
+  const url = String(process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '').replace(/\/+$/, '');
+  if (!/^https:\/\//.test(url)) return;
+  const board = 'https://ntfy.sh/stockradar-vishwajeet-live-9f3k2';
+  const ping = async () => {
+    try {
+      await fetchImpl(board, {
+        method: 'POST',
+        headers: { 'Title': 'Stock Radar - cloud live link', 'Tags': 'globe_with_meridians' },
+        body: url + '\nUpdated: ' + new Date().toISOString(),
+        signal: AbortSignal.timeout(15000)
+      });
+    } catch (e) { /* retry on next interval */ }
+  };
+  ping();
+  const t = setInterval(ping, 4 * 60 * 1000);
+  if (t.unref) t.unref();
+}
+
+function start(port = PORT) {
+  const srv = app.listen(port, () => {
+    const realPort = srv.address().port;
+    try { require('fs').writeFileSync(path.join(__dirname, 'server.pid'), String(process.pid)); } catch (e) { /* ignore */ }
+    console.log('Stock Radar running at http://localhost:' + realPort);
+    console.log('Real data: Yahoo Finance (quotes/candles) + Google News RSS (news)');
+    console.log('Health: http://localhost:' + realPort + '/api/health');
+    prewarm(realPort);
+    publishCloudLink();
+  });
+  // hung request/connection se event loop block na ho
+  srv.requestTimeout = 60 * 1000;
+  srv.headersTimeout = 20 * 1000;
+  srv.keepAliveTimeout = 65 * 1000;
+  return srv;
+}
+
+if (require.main === module) start();
+
+module.exports = { app, start };

@@ -1,0 +1,71 @@
+{
+  "name": "stock-radar",
+  "version": "1.0.0",
+  "description": "Real-data Indian stock terminal — Windows desktop app (32/64-bit) + installable PWA",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "watchdog": "node watchdog.js",
+    "electron": "electron .",
+    "dist:win": "electron-builder --win --x64 --ia32",
+    "dist:win64": "electron-builder --win --x64",
+    "dist:win32": "electron-builder --win --ia32",
+    "android:init": "npx cap add android",
+    "android:sync": "npx cap sync android",
+    "android:open": "npx cap open android"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "build": {
+    "appId": "com.stockradar.terminal",
+    "productName": "Stock Radar",
+    "artifactName": "StockRadar-${version}-${arch}.${ext}",
+    "asar": false,
+    "win": {
+      "icon": "public/icon-512.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "files": [
+      "*.js",
+      "data/*.js",
+      "public/**",
+      "electron/**",
+      "package.json",
+      "!deploy-cloud/**",
+      "!deploy-repo/**"
+    ],
+    "extraResources": []
+  },
+  "dependencies": {
+    "adm-zip": "^0.6.1",
+    "compression": "^1.8.2",
+    "cors": "^2.8.6",
+    "express": "^4.22.3",
+    "node-fetch": "^2.7.0",
+    "serialport": "^13.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.0.0",
+    "@capacitor/cli": "^6.0.0",
+    "@capacitor/core": "^6.0.0",
+    "electron": "^30.0.0",
+    "electron-builder": "^24.13.3"
+  }
+}
