@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>STOCK RADAR — Live</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📈</text></svg>">
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:radial-gradient(1200px 700px at 50% -10%,#16305c 0%,#0b1220 45%,#070a12 100%);
+    color:#e8edf7;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+    display:flex;align-items:center;justify-content:center;padding:22px;min-height:100vh;
+  }
+  .wrap{width:100%;max-width:560px;text-align:center}
+  .logo{font-size:12px;letter-spacing:.42em;color:#7f8fb0;font-weight:700;margin-bottom:6px}
+  h1{font-size:clamp(26px,7vw,40px);margin:0 0 4px;letter-spacing:.06em;
+     background:linear-gradient(92deg,#fff 0%,#9fd0ff 55%,#4f9dff 100%);
+     -webkit-background-clip:text;background-clip:text;color:transparent;font-weight:800}
+  .sub{color:#8ea0c0;font-size:13px;margin-bottom:22px}
+  .card{background:rgba(20,28,45,.72);border:1px solid rgba(90,120,180,.28);border-radius:16px;
+        padding:20px;backdrop-filter:blur(10px);box-shadow:0 18px 50px rgba(0,0,0,.45)}
+  .status{display:flex;align-items:center;justify-content:center;gap:9px;font-size:13.5px;color:#b9c8e2;margin-bottom:16px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#26a69a;box-shadow:0 0 0 0 rgba(38,166,154,.7);animation:pulse 1.6s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(38,166,154,.65)}70%{box-shadow:0 0 0 12px rgba(38,166,154,0)}100%{box-shadow:0 0 0 0 rgba(38,166,154,0)}}
+  .btn{display:inline-block;text-decoration:none;font-weight:700;font-size:15px;letter-spacing:.04em;
+       padding:13px 26px;border-radius:11px;color:#fff;
+       background:linear-gradient(180deg,#2f7dff,#1a5fe0);box-shadow:0 8px 24px rgba(47,125,255,.35);
+       border:1px solid rgba(140,190,255,.45);transition:transform .15s,box-shadow .15s}
+  .btn:hover{transform:translateY(-2px);box-shadow:0 12px 30px rgba(47,125,255,.5)}
+  .btn.ghost{background:rgba(255,255,255,.06);border:1px solid rgba(140,170,220,.3);box-shadow:none;font-size:13px;padding:10px 18px}
+  .link{display:block;margin:14px auto 0;word-break:break-all;font-size:11.5px;color:#6f83a6}
+  .row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px}
+  .dl{margin-top:22px;padding-top:16px;border-top:1px solid rgba(90,120,180,.22)}
+  .dl h2{font-size:11px;letter-spacing:.22em;color:#7f8fb0;margin:0 0 12px;font-weight:700}
+  .dl a{display:block;color:#9fd0ff;text-decoration:none;font-size:13px;padding:7px 0}
+  .dl a:hover{color:#fff;text-decoration:underline}
+  .note{margin-top:16px;font-size:11.5px;color:#6f83a6;line-height:1.6}
+  .bar{height:3px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden;margin:16px 0 4px}
+  .bar i{display:block;height:100%;width:35%;border-radius:3px;background:linear-gradient(90deg,#2f7dff,#26a69a);animation:slide 1.1s infinite}
+  @keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(320%)}}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="logo">STOCK RADAR</div>
+  <h1>LIVE MARKET</h1>
+  <div class="sub">NSE · BSE · World Crypto · AI Analysis</div>
+
+  <div class="card">
+    <div class="status"><span class="dot"></span><span id="msg">Finding your live server…</span></div>
+    <div class="bar" id="bar"><i></i></div>
+    <div id="go" class="hidden" style="margin-top:14px">
+      <a class="btn" id="openBtn" href="#">OPEN STOCK RADAR</a>
+    </div>
+    <div id="wait" class="hidden" style="margin-top:14px">
+      <a class="btn ghost" id="retryBtn" href="#">CHECK AGAIN</a>
+    </div>
+    <a class="link" id="shown" href="#" style="display:none"></a>
+
+    <div class="dl">
+      <h2>WINDOWS PC APP</h2>
+      <a id="dl64" href="https://files.catbox.moe/f88931.zip">Download for Windows 64-bit</a>
+      <a id="dl32" href="https://files.catbox.moe/prjh5z.zip">Download for Windows 32-bit</a>
+    </div>
+
+    <div class="note" id="note">
+      This page always finds the newest running copy of Stock Radar.
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var BOARD = 'https://ntfy.sh/stockradar-vishwajeet-live-9f3k2/json?poll=1&since=3h';
+  var msg = document.getElementById('msg');
+  var bar = document.getElementById('bar');
+  var go = document.getElementById('go');
+  var wait = document.getElementById('wait');
+  var openBtn = document.getElementById('openBtn');
+  var shown = document.getElementById('shown');
+  var retry = document.getElementById('retryBtn');
+  var target = '';
+  var timer = null;
+
+  function show(url, label) {
+    target = url;
+    openBtn.href = url;
+    shown.href = url;
+    shown.textContent = url;
+    shown.style.display = 'block';
+    msg.textContent = label || 'Live server found. Opening…';
+    go.classList.remove('hidden');
+    wait.classList.remove('hidden');
+    bar.classList.add('hidden');
+    var n = 4;
+    clearInterval(timer);
+    timer = setInterval(function () {
+      n--;
+      msg.textContent = 'Opening Stock Radar in ' + n + 's…';
+      if (n <= 0) { clearInterval(timer); location.replace(target); }
+    }, 1000);
+  }
+
+  function fail(t) {
+    msg.textContent = t || 'Server is waking up. Tap CHECK AGAIN.';
+    bar.classList.add('hidden');
+    wait.classList.remove('hidden');
+    go.classList.add('hidden');
+  }
+
+  function probe(url, done) {
+    var ctl = new AbortController();
+    var to = setTimeout(function () { ctl.abort(); }, 9000);
+    fetch(url + '/api/health?ts=' + Date.now(), { signal: ctl.signal })
+      .then(function (r) { clearTimeout(to); done(r.ok); })
+      .catch(function () { clearTimeout(to); done(false); });
+  }
+
+  function find() {
+    msg.textContent = 'Finding your live server…';
+    bar.classList.remove('hidden');
+    go.classList.add('hidden');
+    wait.classList.add('hidden');
+    shown.style.display = 'none';
+
+    fetch(BOARD, { cache: 'no-store' })
+      .then(function (r) { return r.text(); })
+      .then(function (t) {
+        var lines = t.trim().split('\n').filter(Boolean);
+        var url = '';
+        for (var i = lines.length - 1; i >= 0 && !url; i--) {
+          try {
+            var m = JSON.parse(lines[i]);
+            var found = String(m.message || '').match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
+            if (found) url = found[0];
+          } catch (e) { /* skip */ }
+        }
+        if (!url) { fail('No live server is published right now. Start the PC app or resume Render.'); return; }
+        probe(url, function (ok) {
+          if (ok) show(url);
+          else fail('The server link is stale. Tap CHECK AGAIN in a few seconds.');
+        });
+      })
+      .catch(function () {
+        fail('Cannot reach the link board. Check your internet and tap CHECK AGAIN.');
+      });
+  }
+
+  retry.addEventListener('click', function (e) { e.preventDefault(); clearInterval(timer); find(); });
+  find();
+})();
+</script>
+</body>
+</html>
