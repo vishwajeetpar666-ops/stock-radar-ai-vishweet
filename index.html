@@ -141,7 +141,7 @@
 
 <script>
 (function () {
-  var BOARD = 'https://ntfy.sh/stockradar-vishwajeet-live-9f3k2/json?poll=1&since=3h';
+  var BOARD = 'https://ntfy.sh/stockradar-vishwajeet-live-9f3k2/json?poll=1&since=12h';
   var msg = document.getElementById('msg');
   var bar = document.getElementById('bar');
   var go = document.getElementById('go');
@@ -180,10 +180,32 @@
 
   function probe(url, done) {
     var ctl = new AbortController();
-    var to = setTimeout(function () { ctl.abort(); }, 9000);
+    var to = setTimeout(function () { ctl.abort(); }, 7000);
     fetch(url + '/api/health?ts=' + Date.now(), { signal: ctl.signal })
       .then(function (r) { clearTimeout(to); done(r.ok); })
       .catch(function () { clearTimeout(to); done(false); });
+  }
+
+  function candidates(t) {
+    var lines = t.trim().split('\n').filter(Boolean);
+    var seen = {}, out = [];
+    var re = /https:\/\/[a-z0-9.-]+\.(?:trycloudflare\.com|onrender\.com|ngrok-free\.app)/g;
+    for (var i = lines.length - 1; i >= 0; i--) {
+      var found = [];
+      try { found = String(JSON.parse(lines[i]).message || '').match(re) || []; } catch (e) { /* skip */ }
+      for (var k = 0; k < found.length; k++) {
+        if (!seen[found[k]]) { seen[found[k]] = 1; out.push(found[k]); }
+      }
+    }
+    return out;
+  }
+
+  function tryNext(list, i) {
+    if (i >= list.length) { fail('No live server answered. Tap CHECK AGAIN in a few seconds.'); return; }
+    probe(list[i], function (ok) {
+      if (ok) show(list[i]);
+      else tryNext(list, i + 1);
+    });
   }
 
   function find() {
@@ -196,20 +218,9 @@
     fetch(BOARD, { cache: 'no-store' })
       .then(function (r) { return r.text(); })
       .then(function (t) {
-        var lines = t.trim().split('\n').filter(Boolean);
-        var url = '';
-        for (var i = lines.length - 1; i >= 0 && !url; i--) {
-          try {
-            var m = JSON.parse(lines[i]);
-            var found = String(m.message || '').match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
-            if (found) url = found[0];
-          } catch (e) { /* skip */ }
-        }
-        if (!url) { fail('No live server is published right now. Start the PC app or resume Render.'); return; }
-        probe(url, function (ok) {
-          if (ok) show(url);
-          else fail('The server link is stale. Tap CHECK AGAIN in a few seconds.');
-        });
+        var list = candidates(t);
+        if (!list.length) { fail('No live server is published right now. Start the PC app or resume Render.'); return; }
+        tryNext(list, 0);
       })
       .catch(function () {
         fail('Cannot reach the link board. Check your internet and tap CHECK AGAIN.');
