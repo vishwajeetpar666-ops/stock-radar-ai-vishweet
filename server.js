@@ -3478,8 +3478,15 @@ app.post('/api/ai/config', (req, res) => {
   }
 });
 
-app.get('/api/ai/consensus/:symbol', async (req, res) => {
+app.post('/api/ai/test', async (req, res) => {
   try {
+    const id = String((req.body || {}).id || '').toLowerCase();
+    const r = await AI.testProvider(id);
+    res.json(r);
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+});
+
+app.get('/api/ai/consensus/:symbol', async (req, res) => {  try {
     const raw = cleanSym(req.params.symbol);
     if (!raw) return res.status(400).json({ error: 'symbol required' });
     const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';

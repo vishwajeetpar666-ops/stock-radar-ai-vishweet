@@ -235,4 +235,13 @@ async function tradeGate(pick) {
   return { ok: true, note: 'AI consensus ' + c.view + ' ' + c.confidence + '%', detail };
 }
 
-module.exports = { available, consensus, tradeGate, saveConfig };
+/* Test one saved provider with a tiny question (used by the AI setup page). */
+async function testProvider(id) {
+  const p = providerList().find(x => x.id === id);
+  if (!p) throw new Error('No key saved for ' + (NAMES[id] || id));
+  const prompt = 'Reply with ONE short JSON object only, no markdown: {"view":"BUY|SELL|WAIT","confidence":0-100,"reason":"max 80 chars"}. Question: is NIFTY 50 likely to go up, down or sideways today? Never claim guaranteed profit.';
+  const v = await askOne(p, prompt);
+  return { ok: true, id, name: p.name, model: p.model, view: v.view, confidence: v.confidence, reason: v.reason };
+}
+
+module.exports = { available, consensus, tradeGate, saveConfig, testProvider };
