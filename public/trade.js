@@ -20,6 +20,7 @@
     upx: null, upxFunds: null, upxPos: null, upxHold: null, upxMsg: '',
     upx2: null, upx2Funds: null, upx2Pos: null, upx2Hold: null, upx2Msg: '',
     crypto: null, cryptoAuto: null, cryptoAt: 0, cryptoMsg: '',
+    brain: null, brainAt: 0,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
     tk: {
@@ -171,6 +172,11 @@
             <div class="tr-note" style="margin-top:6px"><a class="tr-mini" href="/aisetup">AI keys (separate page)</a></div>
           </div>
 
+          <div class="tr-card brain" id="trBrainCard">
+            <div class="tr-h">AI BRAIN · LIVE ANALYSIS <span class="sp"></span><span class="tr-pill" id="trBrainPill">…</span></div>
+            <div id="trBrainBody"></div>
+          </div>
+
           <div class="tr-card tr-desk" id="trDeskCard">
             <div class="tr-h">LIVE DESK <span class="sp"></span><em>what I am doing now</em></div>
             <div class="tr-now"><span class="tr-dot" id="trDot"></span><b id="trNow">Loading…</b></div>
@@ -243,7 +249,7 @@
     const authed = !!(T.auth && T.auth.authenticated);
     const locked = !authed || !T.reauthed;
     gate.style.display = locked ? '' : 'none';
-    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trTicketCard', 'trCryptoCard', 'trCryptoExCard', 'trLogCard'].forEach(id => {
+    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trTicketCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
     });
     const body = $('trGateBody');
@@ -1166,7 +1172,88 @@
     updateCxLivePx();
   }
 
-  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderTicket(); renderCryptoEx(); renderCrypto(); renderLog(); }
+  /* ====================================================================
+     AI BRAIN — the live analysis behind the auto-pilot's next decision.
+     Shows the top pick, confidence, every factor (+/- points), indicators,
+     news, sector, market regime, Vishwajeet model, backtest and AI votes.
+     ==================================================================== */
+  function renderBrain() {
+    const pill = $('trBrainPill'), body = $('trBrainBody');
+    if (!pill || !body) return;
+    const b = T.brain || {};
+    const scan = b.scan || null;
+    const auto = b.auto || {};
+    const picks = (scan && Array.isArray(scan.picks)) ? scan.picks : [];
+    const top = picks[0] || null;
+    pill.className = 'tr-pill ' + (top ? (top.decision === 'LONG' ? 'on' : top.decision === 'SHORT' ? 'off' : 'warn') : '');
+    pill.textContent = top ? (top.decision === 'LONG' ? 'BULLISH SETUP' : top.decision === 'SHORT' ? 'BEARISH SETUP' : 'SCANNING') : 'WAITING';
+    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length]);
+    if (body.dataset.sig === sig) return;
+    body.dataset.sig = sig;
+    if (!top) {
+      body.innerHTML = `<div class="tr-empty">The AI is waiting for the first market scan. It scans NSE + BSE automatically every 45 seconds during market hours (pre-market from 8:00 IST).</div>
+        <div class="tr-note" style="margin-top:7px">Engine: EMA 9/20/50/200 · Supertrend · MACD · RSI · Stochastic · Bollinger · ADX · ATR · OBV · volume surge · 20-bar breakout · 52-week high/low · relative strength vs NIFTY · news sentiment · sector strength · market regime · Vishwajeet model · backtest · learning from closed trades.</div>`;
+      return;
+    }
+    const ai = top.ai || {};
+    const lv = top.levels || {};
+    const conf = Number(ai.confidence) || 0;
+    const factors = Array.isArray(ai.factors) ? ai.factors : [];
+    const maxPts = Math.max(1, ...factors.map(f => Math.abs(Number(f.pts) || 0)));
+    const decCls = top.decision === 'LONG' ? 'long' : top.decision === 'SHORT' ? 'short' : '';
+    const riskPct = lv.entry ? Math.abs((lv.entry - lv.stop) / lv.entry) * 100 : 0;
+    const rewPct = lv.entry && lv.t2 ? Math.abs((lv.t2 - lv.entry) / lv.entry) * 100 : 0;
+    const factorRows = factors.map(f => {
+      const pts = Number(f.pts) || 0;
+      const w = Math.min(100, Math.round((Math.abs(pts) / maxPts) * 100));
+      return `<div class="br-fac"><span class="br-fac-n">${E(f.name)}</span><span class="br-fac-bar"><i class="${pts >= 0 ? 'up' : 'down'}" style="width:${w}%"></i></span><b class="${pts >= 0 ? 'up' : 'down'}">${pts > 0 ? '+' : ''}${pts}</b><em>${E(f.text || '')}</em></div>`;
+    }).join('');
+    const vish = ai.vishwajeet || {};
+    const bt = top.backtest || {};
+    const news = top.news || {};
+    const sec = top.sector || null;
+    const mkt = top.market || {};
+    const ic = top.intraday || {};
+    const fText = re => { const f = factors.find(x => re.test(x.name)); return f ? f.text : '—'; };
+    const chips = [
+      ['RSI', fText(/RSI/i)],
+      ['MACD', fText(/MACD/i)],
+      ['ADX', fText(/ADX/i)],
+      ['ATR', ai.atrPct != null ? ai.atrPct + '%' : '—'],
+      ['Vishwajeet', (vish.signal || '—') + (vish.strength ? ' · ' + vish.strength : '')],
+      ['Backtest', bt.trades ? (bt.winRate != null ? bt.winRate + '% win · ' + bt.trades + ' trades' : bt.trades + ' trades') : '—'],
+      ['News', (news.label || 'NEUTRAL') + (news.score ? ' (' + news.score + ')' : '')],
+      ['Sector', sec ? sec.name + ' ' + (sec.avgPct >= 0 ? '+' : '') + sec.avgPct + '%' : '—'],
+      ['Market', mkt.note || (mkt.bias > 0 ? 'Bullish' : mkt.bias < 0 ? 'Bearish' : 'Neutral')],
+      ['Intraday', ic.note || '—']
+    ].map(([k, v]) => `<span class="br-chip"><em>${E(k)}</em><b>${E(v)}</b></span>`).join('');
+    const others = picks.slice(1, 5).map(p => {
+      const c = p.ai ? p.ai.confidence : 0;
+      return `<div class="br-other"><b>${E(p.symbol)}</b><span class="ex">${E(p.exchange)}</span><span class="side ${p.decision === 'LONG' ? 'long' : 'short'}">${E(p.decision)}</span><span class="br-other-c">${c}%</span></div>`;
+    }).join('');
+    const aiCfg = (b.ai || []).filter(x => x.configured).map(x => x.name);
+    const aiLine = aiCfg.length ? 'External AIs voting: ' + aiCfg.join(', ') : 'External AI keys: none configured — using the built-in quant engine (add keys on the AI setup page to add GPT / Claude / Gemini / DeepSeek / Sarvam votes).';
+    body.innerHTML = `
+      <div class="br-top">
+        <div class="br-pick">
+          <div class="br-pick-h"><b>${E(top.symbol)}</b><span class="ex">${E(top.exchange)}</span><span class="side ${decCls}">${E(top.decision)}</span><span class="br-regime">${E(top.regime || '')}</span></div>
+          <div class="br-pick-p">₹${num(top.price)} <em class="${(top.changePercent || 0) >= 0 ? 'up' : 'down'}">${(top.changePercent || 0) > 0 ? '+' : ''}${num(top.changePercent || 0)}%</em></div>
+        </div>
+        <div class="br-conf"><div class="br-conf-n">${conf}<small>%</small></div><div class="br-conf-l">AI confidence</div><div class="br-conf-bar"><i style="width:${Math.max(4, Math.min(100, conf))}%"></i></div></div>
+      </div>
+      <div class="br-lv">
+        <span>Entry <b>₹${num(lv.entry)}</b></span><span>Stop <b class="down">₹${num(lv.stop)}</b></span><span>Target 1 <b class="up">₹${num(lv.t1)}</b></span><span>Target 2 <b class="up">₹${num(lv.t2)}</b></span><span>Risk <b>${num(riskPct)}%</b></span><span>Reward <b>${num(rewPct)}%</b></span>
+      </div>
+      <div class="br-sec">WHY THE AI LIKES THIS SETUP</div>
+      <div class="br-facs">${factorRows || '<div class="tr-empty">No factor breakdown.</div>'}</div>
+      <div class="br-sec">INDICATORS &amp; CONTEXT</div>
+      <div class="br-chips">${chips}</div>
+      ${others ? `<div class="br-sec">OTHER CANDIDATES ON THE RADAR</div><div class="br-others">${others}</div>` : ''}
+      <div class="tr-note" style="margin-top:8px">${E(aiLine)}</div>
+      <div class="tr-note" style="margin-top:5px"><b>Honest limit:</b> this is analysis, not a guarantee. Even a perfect-looking setup can fail — the stop-loss and the daily loss cap protect the capital.</div>`;
+  }
+
+  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); }
 
   async function refresh(force) {
     if (!force && document.body.dataset.view !== 'trade') return;
@@ -1222,6 +1309,10 @@
         apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});
         apiGet('/api/crypto/exchange/status').then(d => { T.cx = d; }).catch(() => {});
       }
+      if (force || !T.brainAt || now - T.brainAt > 15000) {
+        T.brainAt = now;
+        apiGet('/api/autopilot/brain').then(d => { T.brain = d; }).catch(() => {});
+      }
       if (T.tk.sel) ticketLtp(false);
     } else {
       // Gate locked: do not poll the trading APIs at all.
@@ -1233,6 +1324,7 @@
       T.upx2 = null; T.upx2Funds = null; T.upx2Pos = null; T.upx2Hold = null;
       T.crypto = null; T.cryptoAuto = null;
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
+      T.brain = null; T.brainAt = 0;
       T.tk.sel = null; T.tk.results = []; T.tk.resultsKey = ''; T.tk.result = null; T.tk.err = ''; T.tk.ltp = null; T.tk.ltpFor = '';
     }
     render();
