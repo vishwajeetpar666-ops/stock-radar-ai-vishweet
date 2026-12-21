@@ -7045,7 +7045,11 @@ function stmtData(q) {
       from: f.from, to: f.to, market: f.market, range: f.range
     },
     days, trades, open, funds,
-    note: 'Permanent statement record (' + STMT.trades.length + ' closed trades saved). Every closed stock / option / crypto trade, every open position (live P&L + holding time / HOLD) and capital in/out is saved automatically on the server. The record starts when this feature is switched on and is never deleted, so the 6-year view fills up as trading continues. Crypto ₹ = USD × ' + CRYPTO_USD_INR + '. SIGNAL = analysis only (no money moved); REAL = order actually placed through your broker / exchange.'
+    note: f.market === 'crypto'
+      ? 'Crypto statement record (' + STMT.trades.filter(t => t.market === 'CRYPTO').length + ' closed crypto trades saved). Every closed crypto trade, every open crypto position (live P&L + holding time / HOLD) and capital in/out is saved automatically on the server. The record starts when this feature is switched on and is never deleted, so the 6-year view fills up as trading continues. Crypto ₹ = USD × ' + CRYPTO_USD_INR + '. SIGNAL = analysis only (no money moved); REAL = spot order actually placed through your own exchange.'
+      : f.market === 'stock'
+        ? 'Stock + option statement record (' + STMT.trades.filter(t => t.market !== 'CRYPTO').length + ' closed stock / option trades saved). Every closed stock / option trade, every open position (live P&L + holding time / HOLD) and capital in/out is saved automatically on the server. The record starts when this feature is switched on and is never deleted, so the 6-year view fills up as trading continues. SIGNAL = analysis only (no money moved); REAL = order actually placed through your own broker.'
+        : 'Permanent statement record (' + STMT.trades.length + ' closed trades saved). Every closed stock / option / crypto trade, every open position (live P&L + holding time / HOLD) and capital in/out is saved automatically on the server. The record starts when this feature is switched on and is never deleted, so the 6-year view fills up as trading continues. Crypto ₹ = USD × ' + CRYPTO_USD_INR + '. SIGNAL = analysis only (no money moved); REAL = order actually placed through your broker / exchange.'
   };
 }
 function stmtCsvCell(v) { const s = String(v == null ? '' : v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
@@ -7124,16 +7128,35 @@ function stmtHtml(q) {
       <td class="r ${cls(o.pnl)}"><b>${sr(o.pnl)}</b>${o.pnlUsd != null ? '<br><small>' + (o.pnlUsd >= 0 ? '+$' : '-$') + Math.abs(o.pnlUsd).toFixed(2) + '</small>' : ''}</td>
       <td class="r ${cls(o.pnl)}">${pct(o.pct)}</td><td>${o.holdText}</td><td>${o.status === 'HOLD' ? '<span class="hold">HOLD</span>' : 'OPEN'}</td><td>${o.real ? '<span class="real">REAL</span>' : '<span class="sig">SIGNAL</span>'}</td>
     </tr>`).join('')}</tbody></table>` : '';
+  const daySplit = day => f.market === 'crypto'
+    ? `crypto ${sr(day.crypto)}${day.cryptoUsd ? ' (' + (day.cryptoUsd >= 0 ? '+$' : '-$') + Math.abs(day.cryptoUsd).toFixed(2) + ')' : ''}`
+    : f.market === 'stock'
+      ? `stock ${sr(day.stock)} · option ${sr(day.option)}`
+      : `stock ${sr(day.stock)} · option ${sr(day.option)} · crypto ${sr(day.crypto)}${day.cryptoUsd ? ' (' + (day.cryptoUsd >= 0 ? '+$' : '-$') + Math.abs(day.cryptoUsd).toFixed(2) + ')' : ''}`;
   const dayBlocks = d.days.length ? d.days.map(day => `<h2 class="dayh"><span>${day.date}</span>
       <b class="${cls(day.total)}">${sr(day.total)}</b>
-      <small>stock ${sr(day.stock)} · option ${sr(day.option)} · crypto ${sr(day.crypto)}${day.cryptoUsd ? ' (' + (day.cryptoUsd >= 0 ? '+$' : '-$') + Math.abs(day.cryptoUsd).toFixed(2) + ')' : ''} · ${day.trades} trade${day.trades > 1 ? 's' : ''} · ${day.wins} win / ${day.losses} loss</small></h2>
+      <small>${daySplit(day)} · ${day.trades} trade${day.trades > 1 ? 's' : ''} · ${day.wins} win / ${day.losses} loss</small></h2>
     <table><thead><tr><th>Bought (IST)</th><th>Sold (IST)</th><th>Market</th><th>Symbol / Contract</th><th>Action</th><th class="r">Qty / Lots</th><th class="r">Buy</th><th class="r">Sell</th><th class="r">Invested</th><th class="r">P&amp;L</th><th class="r">P&amp;L %</th><th>Holding</th><th>Real/Signal</th><th>Exit reason</th></tr></thead><tbody>
     ${day.rows.map(tradeRows).join('')}</tbody></table>`).join('') : '<div class="empty">No closed trades in this period yet. Every trade is saved automatically from now on.</div>';
   const fundRows = d.funds.length ? `<h2>CAPITAL RECORD — when money was put in / taken out (record only)</h2>
     <table><thead><tr><th>Date &amp; time (IST)</th><th>Action</th><th class="r">Amount</th><th class="r">Recorded capital after</th></tr></thead><tbody>
     ${d.funds.map(x => `<tr><td>${dt(x.at)}</td><td>${stmtEsc(String(x.action).toUpperCase())}</td><td class="r ${x.action === 'withdraw' ? 'dn' : 'up'}">${x.action === 'withdraw' ? '-' : '+'}${money(x.amount)}</td><td class="r">${money(x.capitalAfter)}</td></tr>`).join('')}</tbody></table>` : '';
+  const cardsHtml = [
+    `<div class="card"><em>Net profit / loss (closed)</em><b class="${cls(s.netPnl)}">${sr(s.netPnl)}</b><span>${s.trades} trades · ${s.wins} win / ${s.losses} loss · win rate ${s.winRate}%</span></div>`,
+    `<div class="card"><em>Profit days</em><b class="up">${s.profitDays}</b><span>${s.bestDay ? 'Best: ' + s.bestDay.date + ' ' + sr(s.bestDay.pnl) : 'No profit day yet'} · avg ${sr(s.avgDayPnl)}/day</span></div>`,
+    `<div class="card"><em>Loss days</em><b class="dn">${s.lossDays}</b><span>${s.worstDay ? 'Worst: ' + s.worstDay.date + ' ' + sr(s.worstDay.pnl) : 'No loss day yet'}</span></div>`,
+    f.market !== 'crypto' ? `<div class="card"><em>Stock + option P&amp;L</em><b class="${cls(s.stockPnl + s.optionPnl)}">${sr(s.stockPnl + s.optionPnl)}</b><span>stock ${sr(s.stockPnl)} · options ${sr(s.optionPnl)}</span></div>` : '',
+    f.market !== 'stock' ? `<div class="card"><em>Crypto P&amp;L</em><b class="${cls(s.cryptoPnl)}">${sr(s.cryptoPnl)}</b><span>${(s.cryptoPnlUsd >= 0 ? '+$' : '-$') + Math.abs(s.cryptoPnlUsd).toFixed(2)} · $1 = ₹${CRYPTO_USD_INR}</span></div>` : '',
+    f.market === 'crypto' ? `<div class="card"><em>Crypto P&amp;L in USD</em><b class="${cls(s.cryptoPnlUsd)}">${(s.cryptoPnlUsd >= 0 ? '+$' : '-$') + Math.abs(s.cryptoPnlUsd).toFixed(2)}</b><span>₹ at $1 = ₹${CRYPTO_USD_INR}</span></div>` : '',
+    `<div class="card"><em>Capital put in (record)</em><b>${money(s.totalIn)}</b><span>withdrawn ${money(s.totalOut)} · now ${money(s.capitalNow)}</span></div>`,
+    `<div class="card"><em>Open / hold now</em><b class="${cls(s.openPnl)}">${sr(s.openPnl)}</b><span>${s.openCount} open${f.market !== 'stock' ? ' · crypto part ' + (s.openPnlUsd >= 0 ? '+$' : '-$') + Math.abs(s.openPnlUsd).toFixed(2) : ''}</span></div>`,
+    `<div class="card"><em>Range</em><b style="font-size:13px">${stmtEsc(f.from)} → ${stmtEsc(f.to)}</b><span>${s.tradingDays} trading day${s.tradingDays === 1 ? '' : 's'} with closed trades</span></div>`,
+    `<div class="card"><em>Profit days vs loss days</em><b>${s.profitDays} / ${s.lossDays}</b><span>profit days / loss days in range</span></div>`,
+    `<div class="card"><em>Day-wise</em><b style="font-size:12px">See below ↓</b><span>each day: which ${f.market === 'crypto' ? 'coin' : 'stock / option'}, buy, sell, qty, lots, P&amp;L, holding</span></div>`
+  ].filter(Boolean).join('\n');
+  const stmtTitle = f.market === 'crypto' ? 'CRYPTO CURRENCY STATEMENT' : f.market === 'stock' ? 'STOCK MARKET STATEMENT' : 'ACCOUNT STATEMENT';
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Stock Radar Statement · ${stmtEsc(mktName)} · ${stmtEsc(f.from)} to ${stmtEsc(f.to)}</title>
+<title>Stock Radar ${stmtTitle} · ${stmtEsc(mktName)} · ${stmtEsc(f.from)} to ${stmtEsc(f.to)}</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#111;font:12px/1.45 "Segoe UI",Arial,sans-serif}
 .wrap{max-width:1400px;margin:0 auto;padding:18px}
@@ -7161,20 +7184,11 @@ td.r,th.r{text-align:right;white-space:nowrap}td small{color:#5b6572;font-size:9
 @media print{body{background:#fff}.wrap{padding:0;max-width:none}.noprint{display:none!important}.card,table{break-inside:auto}tr{break-inside:avoid}@page{size:A4 landscape;margin:8mm}}
 @media (max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}}
 </style></head><body><div class="wrap">
-<div class="head"><div><div class="brand">STOCK RADAR <span>· ACCOUNT STATEMENT</span></div>
+<div class="head"><div><div class="brand">STOCK RADAR <span>· ${stmtTitle}</span></div>
 <div class="sub">VISHWAJEET PARMAR RAJPUT · ${stmtEsc(mktName)} · ${stmtEsc(rgName)} · ${stmtEsc(f.from)} to ${stmtEsc(f.to)} (IST)</div></div>
 <div class="meta">Generated: ${dt(d.generatedAt)} IST<br><button class="btn noprint" onclick="window.print()">PRINT / SAVE AS PDF</button></div></div>
 <div class="cards">
-<div class="card"><em>Net profit / loss (closed)</em><b class="${cls(s.netPnl)}">${sr(s.netPnl)}</b><span>${s.trades} trades · ${s.wins} win / ${s.losses} loss · win rate ${s.winRate}%</span></div>
-<div class="card"><em>Profit days</em><b class="up">${s.profitDays}</b><span>${s.bestDay ? 'Best: ' + s.bestDay.date + ' ' + sr(s.bestDay.pnl) : 'No profit day yet'} · avg ${sr(s.avgDayPnl)}/day</span></div>
-<div class="card"><em>Loss days</em><b class="dn">${s.lossDays}</b><span>${s.worstDay ? 'Worst: ' + s.worstDay.date + ' ' + sr(s.worstDay.pnl) : 'No loss day yet'}</span></div>
-<div class="card"><em>Stock + option P&amp;L</em><b class="${cls(s.stockPnl + s.optionPnl)}">${sr(s.stockPnl + s.optionPnl)}</b><span>stock ${sr(s.stockPnl)} · options ${sr(s.optionPnl)}</span></div>
-<div class="card"><em>Crypto P&amp;L</em><b class="${cls(s.cryptoPnl)}">${sr(s.cryptoPnl)}</b><span>${(s.cryptoPnlUsd >= 0 ? '+$' : '-$') + Math.abs(s.cryptoPnlUsd).toFixed(2)} · $1 = ₹${CRYPTO_USD_INR}</span></div>
-<div class="card"><em>Capital put in (record)</em><b>${money(s.totalIn)}</b><span>withdrawn ${money(s.totalOut)} · now ${money(s.capitalNow)}</span></div>
-<div class="card"><em>Open / hold now</em><b class="${cls(s.openPnl)}">${sr(s.openPnl)}</b><span>${s.openCount} open · crypto part ${s.openPnlUsd >= 0 ? '+$' : '-$'}${Math.abs(s.openPnlUsd).toFixed(2)}</span></div>
-<div class="card"><em>Range</em><b style="font-size:13px">${stmtEsc(f.from)} → ${stmtEsc(f.to)}</b><span>${s.tradingDays} trading day${s.tradingDays === 1 ? '' : 's'} with closed trades</span></div>
-<div class="card"><em>Profit days vs loss days</em><b>${s.profitDays} / ${s.lossDays}</b><span>profit days / loss days in range</span></div>
-<div class="card"><em>Day-wise</em><b style="font-size:12px">See below ↓</b><span>each day: which stock / coin, buy, sell, qty, lots, P&amp;L, holding</span></div>
+${cardsHtml}
 </div>
 ${openRows}${fundRows}
 <h2>DAY-BY-DAY RECORD — profit / loss on every single day</h2>
