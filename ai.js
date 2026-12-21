@@ -241,6 +241,19 @@ async function askOne(p, prompt, maxTokens) {
   return parseVerdict(text);
 }
 
+/* AI REPUTATION: each provider's weight comes from how often its past votes
+   were right (data/learning.json stats.aiStats). 50% right = 1.0, 70% = 1.12,
+   30% = 0.88; fewer than 5 closed votes = 1.0. */
+function aiWeights() {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'learning.json'), 'utf8'));
+    const st = (j && j.stats && j.stats.aiStats) || {};
+    const out = {};
+    Object.keys(st).forEach(k => { const w = Number(st[k] && st[k].weight); if (w > 0) out[k] = Math.max(0.6, Math.min(1.4, w)); });
+    return out;
+  } catch (e) { return {}; }
+}
+
 async function consensus(ctx) {
   const list = providerList();
   if (!list.length) {
@@ -250,32 +263,33 @@ async function consensus(ctx) {
     };
   }
   const prompt = promptFor(ctx);
+  const W = aiWeights();
   const settled = await Promise.allSettled(list.map(async p => {
     const v = await askOne(p, prompt);
     return { id: p.id, name: p.name, model: p.model, ok: true, view: v.view, confidence: v.confidence, reason: v.reason };
   }));
   const providers = settled.map((r, i) => r.status === 'fulfilled'
-    ? r.value
+    ? Object.assign({ weight: W[String(list[i].id).split(':')[0]] || 1 }, r.value)
     : { id: list[i].id, name: list[i].name, model: list[i].model, ok: false, error: String((r.reason && r.reason.message) || r.reason).slice(0, 160) });
   const good = providers.filter(p => p.ok);
   const counts = { BUY: 0, SELL: 0, WAIT: 0 };
-  let confSum = 0;
-  good.forEach(p => { counts[p.view]++; confSum += p.confidence; });
+  let confSum = 0, wSum = 0;
+  good.forEach(p => { const w = Number(p.weight) || 1; counts[p.view] += w; confSum += p.confidence * w; wSum += w; });
   const view = counts.BUY === counts.SELL ? 'WAIT' : counts.BUY > counts.SELL ? 'BUY' : 'SELL';
   return {
     ok: true, available: true,
     providers,
     consensus: good.length ? {
-      view, confidence: Math.round(confSum / good.length), votes: counts, asked: good.length,
-      note: view === 'WAIT' ? 'The AIs are split or unsure.' : counts[view] + ' of ' + good.length + ' AIs lean ' + view + '.'
+      view, confidence: wSum ? Math.round(confSum / wSum) : 0, votes: counts, asked: good.length,
+      note: view === 'WAIT' ? 'The AIs are split or unsure.' : Math.round(counts[view] * 10) / 10 + ' of ' + good.length + ' AIs lean ' + view + ' (accuracy-weighted).'
     } : null,
     note: 'AI opinions only. No guarantee of profit. The stop-loss and daily loss limit always win.'
   };
 }
 
-/* used by auto-pilot: blocks only when the AIs clearly disagree */
+/* used by auto-pilot: the AIs must confirm the direction before a trade */
 async function tradeGate(pick) {
-  if (!providerList().length) return { ok: true, note: 'no AI keys' };
+  if (!providerList().length) return { ok: true, note: 'no AI keys', votes: [] };
   const r = await consensus({
     symbol: pick.symbol, exchange: pick.exchange, price: pick.price,
     decision: pick.decision, regime: pick.regime,
@@ -285,18 +299,21 @@ async function tradeGate(pick) {
     winRate: pick.backtest && pick.backtest.winRate, pf: pick.backtest && pick.backtest.profitFactor
   });
   const c = r.consensus;
+  const votes = (r.providers || []).filter(p => p.ok).map(p => ({ id: p.id, name: p.name, view: p.view, confidence: p.confidence, weight: p.weight || 1 }));
   const detail = (r.providers || []).filter(p => p.ok)
     .map(p => p.name.replace('Anthropic ', '').replace('OpenAI ', '').replace('Google ', '') + ' ' + p.view + ' ' + p.confidence + '%')
     .join(' · ').slice(0, 400);
-  if (!c) return { ok: true, note: r.note, detail };
+  if (!c) return { ok: true, note: r.note, detail, votes };
   const want = pick.decision === 'LONG' ? 'BUY' : 'SELL';
   const opposite = (want === 'BUY' && c.view === 'SELL') || (want === 'SELL' && c.view === 'BUY');
   // The AIs must actually confirm the trade direction before the engine buys:
   // opposite view, a clear WAIT, or a different view with high confidence blocks it.
-  if (opposite && c.confidence >= 55) return { ok: false, note: 'AI consensus is ' + c.view + ' ' + c.confidence + '% against ' + pick.decision, detail };
-  if (c.view === 'WAIT' && c.confidence >= 55) return { ok: false, note: 'AIs are not convinced (WAIT ' + c.confidence + '%) — skipping this trade', detail };
-  if (c.view !== want && c.confidence >= 60) return { ok: false, note: 'AI consensus ' + c.view + ' ' + c.confidence + '% does not confirm ' + pick.decision, detail };
-  return { ok: true, note: 'AI consensus ' + c.view + ' ' + c.confidence + '%', detail };
+  if (opposite && c.confidence >= 55) return { ok: false, note: 'AI consensus is ' + c.view + ' ' + c.confidence + '% against ' + pick.decision, detail, votes };
+  if (c.view === 'WAIT' && c.confidence >= 55) return { ok: false, note: 'AIs are not convinced (WAIT ' + c.confidence + '%) — skipping this trade', detail, votes };
+  if (c.view !== want && c.confidence >= 60) return { ok: false, note: 'AI consensus ' + c.view + ' ' + c.confidence + '% does not confirm ' + pick.decision, detail, votes };
+  // STRICT CONFIRMATION: at least one AI must actually confirm the direction.
+  if (!votes.some(v => v.view === want)) return { ok: false, note: 'Koi AI is trade ko confirm nahi kar raha (sab WAIT ya opposite) — skipping ' + pick.decision, detail, votes };
+  return { ok: true, note: 'AI consensus ' + c.view + ' ' + c.confidence + '%', detail, votes };
 }
 
 /* Test one saved provider with a tiny question (used by the AI setup page). */
@@ -406,22 +423,23 @@ async function search(cands, market) {
     : p);
   const providerVerdicts = {};
   providers.forEach(p => { if (p.ok) providerVerdicts[p.id] = p.verdicts || []; });
+  const W = aiWeights();
   out.candidates.forEach(c => {
     const votes = [];
     good.forEach(p => {
       const v = (providerVerdicts[p.id] || []).find(x => x.symbol === c.symbol);
-      if (v) votes.push({ id: p.id, name: p.name, model: p.model, view: v.view, confidence: v.confidence, reason: v.reason, best: p.best === c.symbol });
+      if (v) votes.push({ id: p.id, name: p.name, model: p.model, view: v.view, confidence: v.confidence, reason: v.reason, best: p.best === c.symbol, weight: W[String(p.id).split(':')[0]] || 1 });
     });
     c.votes = votes;
-    const counts = { BUY: 0, SELL: 0, WAIT: 0 }; let confSum = 0;
-    votes.forEach(v => { counts[v.view] = (counts[v.view] || 0) + 1; confSum += v.confidence; });
+    const counts = { BUY: 0, SELL: 0, WAIT: 0 }; let confSum = 0, wSum = 0;
+    votes.forEach(v => { const w = Number(v.weight) || 1; counts[v.view] = (counts[v.view] || 0) + w; confSum += v.confidence * w; wSum += w; });
     const n = votes.length;
     const view = counts.BUY === counts.SELL ? 'WAIT' : counts.BUY > counts.SELL ? 'BUY' : 'SELL';
-    c.consensus = n ? { view, confidence: Math.round(confSum / n), votes: counts, asked: n } : null;
+    c.consensus = n ? { view, confidence: wSum ? Math.round(confSum / wSum) : 0, votes: counts, asked: n } : null;
     const want = c.decision === 'LONG' ? 'BUY' : 'SELL';
     const opp = c.decision === 'LONG' ? 'SELL' : 'BUY';
     c.aiAgree = n ? (view === want ? true : view === opp ? false : null) : null;
-    c.bestVotes = good.filter(p => p.best === c.symbol).length;
+    c.bestVotes = Math.round(good.reduce((s, p) => s + (p.best === c.symbol ? (W[String(p.id).split(':')[0]] || 1) : 0), 0) * 10) / 10;
     let score = c.conf;
     if (n) {
       const cc = c.consensus.confidence;
@@ -431,7 +449,7 @@ async function search(cands, market) {
     c.aiScore = Math.round(score * 10) / 10;
     c.consensus.note = !n ? 'No AI gave a verdict for this one.'
       : view === 'WAIT' ? 'AIs are split or unsure.'
-      : counts[view] + ' of ' + n + ' AIs lean ' + view + '.';
+      : Math.round(counts[view] * 10) / 10 + ' of ' + n + ' AIs lean ' + view + ' (accuracy-weighted).';
   });
   out.candidates.sort((a, b) => b.aiScore - a.aiScore);
   out.candidates.forEach((c, i) => { c.rank = i + 1; });

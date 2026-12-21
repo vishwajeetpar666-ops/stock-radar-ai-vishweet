@@ -3507,7 +3507,7 @@ app.post('/api/ai/test', async (req, res) => {
 let LAST_AI_SEARCH = null;
 let aiSearchRun = null;
 function aiSearchCandidates(scan, board) {
-  const picks = ((scan && scan.picks) || []).slice(0, 4);
+  const picks = ((scan && scan.picks) || []).slice(0, 6);
   const out = picks.map(p => {
     const lv = p.levels || {};
     const ai = p.ai || {};
@@ -3529,17 +3529,23 @@ function aiSearchCandidates(scan, board) {
       regime: p.regime || '', context: ctx.slice(0, 9), optionable
     };
   });
-  const coins = ((board && board.coins) || []).slice(0, 60)
+  const coins = ((board && board.coins) || []).slice(0, 120)
     .filter(c => c.signal && (c.signal.side === 'BUY' || c.signal.side === 'SELL') && c.signal.conf >= 55)
-    .sort((a, b) => b.signal.conf - a.signal.conf).slice(0, 2);
+    .sort((a, b) => b.signal.conf - a.signal.conf).slice(0, 4);
   coins.forEach(c => {
+    const sp = Array.isArray(c.spark) ? c.spark.filter(x => Number.isFinite(x) && x > 0) : [];
+    let rangePct = 0;
+    if (sp.length >= 2) { const mn = Math.min(...sp), mx = Math.max(...sp); if (mn > 0) rangePct = ((mx - mn) / mn) * 100; }
+    const ctx = ['signal ' + c.signal.side + ' · conf ' + c.signal.conf + '%' + (c.signal.reason ? ' · ' + String(c.signal.reason).slice(0, 80) : '')];
+    if (rangePct > 0) ctx.push('7-day range ' + rangePct.toFixed(1) + '%');
+    if (c.volume24h) ctx.push('24h volume $' + Math.round(Number(c.volume24h) / 1e6) + 'M');
     out.push({
       kind: 'CRYPTO', symbol: c.short, name: c.name || '', exchange: 'CRYPTO SPOT',
       price: c.price, changePct: c.changePct != null ? +Number(c.changePct).toFixed(2) : null,
       decision: c.signal.side === 'BUY' ? 'LONG' : 'SHORT', conf: c.signal.conf,
       levels: { entry: c.signal.entry, stop: c.signal.stop, t1: c.signal.target, t2: c.signal.target },
       regime: 'Crypto 24x7',
-      context: ['signal ' + c.signal.side + ' · conf ' + c.signal.conf + '%' + (c.signal.reason ? ' · ' + String(c.signal.reason).slice(0, 80) : '')]
+      context: ctx
     });
   });
   return out;
@@ -5008,7 +5014,7 @@ function autoLog(text) {
    historically won/lost. This is real feedback learning from outcomes,
    not magic — it only starts adjusting after 10 closed trades. */
 const LEARN_PATH = path.join(__dirname, 'data', 'learning.json');
-const LEARN = { trades: [], stats: { n: 0, wins: 0, winRate: 0, avgWin: 0, avgLoss: 0, factorWin: {} } };
+const LEARN = { trades: [], stats: { n: 0, wins: 0, winRate: 0, avgWin: 0, avgLoss: 0, factorWin: {}, aiStats: {} } };
 function loadLearn() {
   try {
     const j = JSON.parse(fs.readFileSync(LEARN_PATH, 'utf8'));
@@ -5016,6 +5022,7 @@ function loadLearn() {
       if (Array.isArray(j.trades)) LEARN.trades = j.trades.slice(-200);
       if (j.stats && typeof j.stats === 'object') LEARN.stats = Object.assign(LEARN.stats, j.stats);
       if (!LEARN.stats.factorWin || typeof LEARN.stats.factorWin !== 'object') LEARN.stats.factorWin = {};
+      if (!LEARN.stats.aiStats || typeof LEARN.stats.aiStats !== 'object') LEARN.stats.aiStats = {};
     }
   } catch (e) { /* first run */ }
 }
@@ -5050,7 +5057,30 @@ function learnRecord(sig, pct) {
     row.n++; if (win) row.wins++;
     st.factorWin[f.name] = row;
   });
+  learnAiVotes(sig, pct);
   saveLearn();
+}
+/* AI REPUTATION: after every closed trade, score each AI that voted on it.
+   An AI is "right" when it backed the trade direction and the trade won, or
+   when it voted the opposite way and the trade lost. WAIT votes are neutral.
+   The weight (0.7–1.3) is used by AI.search and AI.tradeGate. */
+function learnAiVotes(sig, pct) {
+  const votes = Array.isArray(sig && sig.aiVotes) ? sig.aiVotes : [];
+  if (!votes.length || !isFinite(pct)) return;
+  const want = (sig.side === 'LONG' || sig.side === 'BUY') ? 'BUY' : 'SELL';
+  const win = pct > 0;
+  const st = LEARN.stats;
+  if (!st.aiStats || typeof st.aiStats !== 'object') st.aiStats = {};
+  votes.forEach(v => {
+    if (!v || !v.id || !v.view || v.view === 'WAIT') return;
+    const id = String(v.id).split(':')[0];
+    const row = st.aiStats[id] || { n: 0, wins: 0, winRate: 0, weight: 1 };
+    const right = (v.view === want && win) || (v.view !== want && !win);
+    row.n++; if (right) row.wins++;
+    row.winRate = row.n ? Math.round((row.wins / row.n) * 100) : 0;
+    row.weight = row.n >= 5 ? Math.round((0.7 + (row.winRate / 100) * 0.6) * 100) / 100 : 1;
+    st.aiStats[id] = row;
+  });
 }
 function learnFactorBonus(factors) {
   const st = LEARN.stats;
@@ -5114,7 +5144,8 @@ function autoStatus() {
     brokerLabel: st.brokerLabel,
     learning: {
       n: LEARN.stats.n || 0, wins: LEARN.stats.wins || 0, winRate: LEARN.stats.winRate || 0,
-      avgWin: LEARN.stats.avgWin || 0, avgLoss: LEARN.stats.avgLoss || 0
+      avgWin: LEARN.stats.avgWin || 0, avgLoss: LEARN.stats.avgLoss || 0,
+      aiStats: LEARN.stats.aiStats || {}
     },
     note: st.connected
       ? 'LIVE: ' + st.brokerLabel + ' connected. Orders go to your own ' + st.brokerLabel + ' account. This app never holds your money.'
@@ -5135,6 +5166,7 @@ app.get('/api/autopilot/brain', (req, res) => {
       positions: AUTO.positions, lastScan: AUTO.lastScan, lastRun: AUTO.lastRun, pnl: autoPnlSummary()
     },
     ai: AI.available(),
+    aiStats: LEARN.stats.aiStats || {},
     aiSearch: LAST_AI_SEARCH,
     broker: { connected: EXEC.connected(), label: EXEC.brokerLabel(), marketOpen: EXEC.marketOpen() },
     at: Date.now()
@@ -5264,9 +5296,11 @@ async function autoOpenSignal(pick, slotCapital) {
     return;
   }
   const slotCap = Math.max(100, Number(slotCapital) || AUTO.capital);
-  // optional multi-AI gate: only blocks when the AIs clearly disagree
+  // multi-AI gate: every configured AI is asked; the AIs must confirm the direction
+  let gateVotes = [];
   try {
     const gate = await AI.tradeGate(pick);
+    gateVotes = Array.isArray(gate.votes) ? gate.votes : [];
     if (!gate.ok) { autoLog('AI BLOCKED ' + pick.symbol + ': ' + gate.note); if (gate.detail) autoLog('AI votes — ' + gate.detail); return; }
     if (gate.note && gate.note !== 'no AI keys') autoLog('AI check ' + pick.symbol + ': ' + gate.note);
     if (gate.detail) autoLog('AI votes — ' + gate.detail);
@@ -5473,6 +5507,7 @@ async function autoOpenSignal(pick, slotCapital) {
     dayKey: istDay(),
     factors: pick.ai && Array.isArray(pick.ai.factors) ? pick.ai.factors.map(f => ({ name: f.name, pts: f.pts })) : [],
     sector: pick.sector && pick.sector.name ? String(pick.sector.name) : '',
+    aiVotes: gateVotes,
     opt: opt || null,
     real: real || null
   };
@@ -7003,6 +7038,8 @@ async function cryptoTick() {
                 dayKey: stmtDayOf(nowC)
               });
             } catch (e) { /* statement record must never block trading */ }
+            // AI reputation: score the AIs that voted on this crypto trade.
+            try { learnAiVotes(sig, pct); saveLearn(); } catch (e) { /* ignore */ }
             CRYPTO_AUTO.open = null;
             CRYPTO_AUTO.lastClosed = { short: sig.short, at: nowC };
             if (sig.real) justClosedReal = true;
@@ -7011,6 +7048,13 @@ async function cryptoTick() {
           }
         }
       }
+    }
+    // CRYPTO AI SEARCH 24x7: stocks close at 15:30 but crypto trades all night.
+    // While crypto auto is ON and no coin is open, ask every configured AI for
+    // the best coin at least every 10 minutes (even when the stock market is closed).
+    if (!CRYPTO_AUTO.open && CRYPTO_AUTO.on && AI.available().some(p => p.configured) &&
+        (!LAST_AI_SEARCH || Date.now() - LAST_AI_SEARCH.at > 10 * 60 * 1000)) {
+      try { await runAiSearch(); } catch (e) { cryptoLog('CRYPTO AI SEARCH error: ' + e.message); }
     }
     if (!CRYPTO_AUTO.open && CRYPTO_AUTO.on && !justClosedReal && istMinute() < CRYPTO_NO_NEW_MIN) {
       // Whole-market crypto search: top 120 liquid coins by market cap, ranked by
@@ -7058,7 +7102,8 @@ async function cryptoTick() {
       } else if (coins.length) {
         cryptoLog('CRYPTO SCAN: no fresh coin setup right now (24h no-repeat + confidence ≥ 55%) — waiting, not buying the same coin again.');
       }
-      // Optional multi-AI gate for crypto too: asks every configured AI; only blocks when the AIs clearly disagree.
+      // Multi-AI gate for crypto too: asks every configured AI; the AIs must confirm the direction.
+      let cryptoGateVotes = [];
       if (best && AI.available().some(p => p.configured)) {
         try {
           const gate = await AI.tradeGate({
@@ -7067,6 +7112,7 @@ async function cryptoTick() {
             ai: { score: best.signal.conf, confidence: best.signal.conf },
             levels: { entry: best.signal.entry, stop: best.signal.stop, t1: best.signal.target }
           });
+          cryptoGateVotes = Array.isArray(gate.votes) ? gate.votes : [];
           if (!gate.ok) {
             cryptoLog('CRYPTO AI BLOCKED ' + best.short + ': ' + gate.note + (gate.detail ? ' — ' + gate.detail : ''));
             best = null;
@@ -7099,7 +7145,8 @@ async function cryptoTick() {
           sym: best.sym, short: best.short, name: best.name, side: best.signal.side,
           entry: best.signal.entry, stop: best.signal.stop, target: best.signal.target,
           conf: best.signal.conf, at: Date.now(), last: best.price, pnlPct: 0, pnlUsd: 0, pnlInr: 0,
-          notional: quoteAmt, notionalCcy: qCcy === 'INR' ? 'INR' : 'USD', peak: best.price
+          notional: quoteAmt, notionalCcy: qCcy === 'INR' ? 'INR' : 'USD', peak: best.price,
+          aiVotes: cryptoGateVotes
         };
         CRYPTO_AUTO.signalsToday++;
         CRYPTO_AUTO.recentPicks.push({ short: best.short, at: Date.now() });
