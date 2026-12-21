@@ -5895,7 +5895,10 @@ async function autoTick() {
         if (!firstPick) firstPick = pick;
         AUTO.recentPicks.push({ symbol: pick.symbol, at: Date.now() });
         openSet.add(pick.symbol);
-        const slotCap = AUTO.basket ? Math.max(100, AUTO.capital / maxOpen) : AUTO.capital;
+        // SHARED AI LIMIT: crypto open position also uses part of the same limit.
+        const cryptoUsedInr = CRYPTO_AUTO.open ? (CRYPTO_AUTO.open.notionalCcy === 'INR' ? (Number(CRYPTO_AUTO.open.notional) || 0) : (Number(CRYPTO_AUTO.open.notional) || 0) * CRYPTO_USD_INR) : 0;
+        const stockBudget = Math.max(0, (Number(AUTO.capital) || 0) - cryptoUsedInr);
+        const slotCap = AUTO.basket ? Math.max(100, stockBudget / maxOpen) : stockBudget;
         const beforeN = (AUTO.positions || []).length;
         await autoOpenSignal(pick, slotCap);
         if ((AUTO.positions || []).length > beforeN) {
@@ -6794,12 +6797,21 @@ function cryptoAutoStatus() {
   const realizedInr = Number(CRYPTO_AUTO.realizedPnlInr) || (Number(CRYPTO_AUTO.realizedPnlUsd) || 0) * CRYPTO_USD_INR;
   const totalInr = realizedInr + openInr;
   const openUsd = openInr / CRYPTO_USD_INR, realizedUsd = realizedInr / CRYPTO_USD_INR, totalUsd = totalInr / CRYPTO_USD_INR;
+  const aiLimit = Number(AUTO.capital) || 0;
+  const stockUsed = (AUTO.positions || []).reduce((a, p) => a + (Number(p.invested) || 0), 0);
+  const cryptoUsed = CRYPTO_AUTO.open ? (CRYPTO_AUTO.open.notionalCcy === 'INR' ? (Number(CRYPTO_AUTO.open.notional) || 0) : (Number(CRYPTO_AUTO.open.notional) || 0) * CRYPTO_USD_INR) : 0;
   return {
     ok: true, on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-20),
     signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct, lastRun: CRYPTO_AUTO.lastRun,
     closed: (CRYPTO_AUTO.closed || []).slice(-10).reverse(),
     recentPicks: (CRYPTO_AUTO.recentPicks || []).slice(-10).reverse(),
     lastClosed: CRYPTO_AUTO.lastClosed || null,
+    budget: {
+      aiLimit: Math.round(aiLimit * 100) / 100,
+      stockUsed: Math.round(stockUsed * 100) / 100,
+      cryptoUsed: Math.round(cryptoUsed * 100) / 100,
+      free: Math.max(0, Math.round((aiLimit - stockUsed - cryptoUsed) * 100) / 100)
+    },
     pnl: {
       realizedUsd: Math.round(realizedUsd * 100) / 100, openUsd: Math.round(openUsd * 100) / 100,
       totalUsd: Math.round(totalUsd * 100) / 100, totalInr: Math.round(totalUsd * CRYPTO_USD_INR),
@@ -7009,21 +7021,40 @@ async function cryptoTick() {
           }
         } catch (e) { /* AI is optional — never block crypto on an AI error */ }
       }
+      // SHARED AI LIMIT: stocks + crypto together must stay inside AUTO.capital.
+      // The crypto trade size is capped to the free part of the AI limit, so the
+      // app never invests more than the owner's limit (e.g. ₹10,000 total).
+      let quoteAmt = CX.autoQuote();
+      const qCcy = CX.quote();
+      if (best) {
+        const capInr = Number(AUTO.capital) || 0;
+        if (capInr > 0) {
+          const stockUsed = (AUTO.positions || []).reduce((a, p) => a + (Number(p.invested) || 0), 0);
+          const freeInr = Math.max(0, capInr - stockUsed);
+          const maxQuote = qCcy === 'INR' ? freeInr : freeInr / CRYPTO_USD_INR;
+          quoteAmt = Math.min(quoteAmt, Math.floor(maxQuote * 100) / 100);
+          const minQuote = qCcy === 'INR' ? 100 : 2;
+          if (quoteAmt < minQuote) {
+            cryptoLog('CRYPTO SKIP ' + best.short + ' · AI limit ₹' + Math.round(capInr) + ' me se stocks ₹' + Math.round(stockUsed) + ' use kar rahe hain, crypto ke liye free sirf ₹' + Math.round(freeInr) + ' — naya crypto trade nahi.');
+            best = null;
+          }
+        }
+      }
       if (best) {
         const sig = {
           sym: best.sym, short: best.short, name: best.name, side: best.signal.side,
           entry: best.signal.entry, stop: best.signal.stop, target: best.signal.target,
           conf: best.signal.conf, at: Date.now(), last: best.price, pnlPct: 0, pnlUsd: 0, pnlInr: 0,
-          notional: CX.autoQuote(), notionalCcy: CX.quote() === 'INR' ? 'INR' : 'USD', peak: best.price
+          notional: quoteAmt, notionalCcy: qCcy === 'INR' ? 'INR' : 'USD', peak: best.price
         };
         CRYPTO_AUTO.signalsToday++;
         CRYPTO_AUTO.recentPicks.push({ short: best.short, at: Date.now() });
         if (CRYPTO_AUTO.recentPicks.length > 60) CRYPTO_AUTO.recentPicks = CRYPTO_AUTO.recentPicks.slice(-60);
-        cryptoLog('CRYPTO SIGNAL ' + best.signal.side + ' ' + best.short + ' @ $' + best.signal.entry + ' · stop $' + best.signal.stop + ' · target $' + best.signal.target + ' · conf ' + best.signal.conf + '%' + (CX.autoReady() ? '' : ' (analysis only)'));
+        cryptoLog('CRYPTO SIGNAL ' + best.signal.side + ' ' + best.short + ' @ $' + best.signal.entry + ' · stop $' + best.signal.stop + ' · target $' + best.signal.target + ' · conf ' + best.signal.conf + '% · size ' + (qCcy === 'INR' ? '₹' : '') + quoteAmt + (qCcy === 'INR' ? '' : ' ' + qCcy) + (CX.autoReady() ? '' : ' (analysis only)'));
         if (CX.autoReady()) {
           if (best.signal.side === 'BUY') {
             try {
-              const o = await CX.placeOrder({ side: 'BUY', coin: best.short, quoteAmount: CX.autoQuote(), orderType: 'MARKET' });
+              const o = await CX.placeOrder({ side: 'BUY', coin: best.short, quoteAmount: quoteAmt, orderType: 'MARKET' });
               sig.real = {
                 exchange: o.exchange, exchangeLabel: o.label, orderId: o.orderId, status: o.status,
                 qty: o.filledQty || 0, orderedQty: o.qty, avgPrice: o.avgPrice || 0,
