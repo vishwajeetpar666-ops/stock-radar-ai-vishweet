@@ -488,4 +488,15 @@ async function askRaw(p, prompt, maxTokens) {
   return (((j.choices || [])[0] || {}).message || {}).content || '';
 }
 
-module.exports = { available, consensus, tradeGate, saveConfig, testProvider, search, PRESETS };
+/* Daily self-review: ask the first configured AI for a short plain-text review. */
+async function selfReview(prompt) {
+  const list = providerList();
+  if (!list.length) return { ok: false, note: 'no AI keys configured' };
+  const p = list[0];
+  try {
+    const text = await askRaw(p, prompt, 500);
+    return { ok: true, provider: p.name, model: p.model, text: String(text || '').slice(0, 1200), at: Date.now() };
+  } catch (e) { return { ok: false, provider: p.name, error: String((e && e.message) || e).slice(0, 200), at: Date.now() }; }
+}
+
+module.exports = { available, consensus, tradeGate, saveConfig, testProvider, search, PRESETS, selfReview };

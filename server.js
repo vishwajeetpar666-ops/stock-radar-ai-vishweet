@@ -3632,37 +3632,86 @@ app.get('/api/strategy/:symbol', async (req, res) => {
 /* ------------------------------------------------------------------
    COMMODITY + CURRENCY RATES (live, free feeds)
    ------------------------------------------------------------------
-   Gold/silver: COMEX futures (USD/oz) converted to INR with live USDINR.
-   Coal: ICE API2 futures USD/t. Iron ore: TSI 62% Fe USD/t.
+   Gold / silver: live spot from gold-api.com (USD/oz) → INR with live USDINR.
+   Copper: COMEX futures (Yahoo, ~10 min delayed).
+   USDINR: Yahoo FX (live).
+   Iron ore 62% / Coal: TradingEconomics daily close (USD/t) → INR.
    Diamond: no free live feed exists - reported honestly as null.
+   Each item carries its previous value so the UI can show ▲ / ▼ live.
    ------------------------------------------------------------------ */
+const COMM_LAST = new Map();
 async function yahooMeta(symbol) {
   const j = await yahooChart(symbol, '1d', '5m');
   const m = j && j.chart && j.chart.result && j.chart.result[0] && j.chart.result[0].meta;
   if (!m || typeof m.regularMarketPrice !== 'number') throw new Error('No price for ' + symbol);
   return m;
 }
-
+async function goldApi(sym) {
+  try {
+    const r = await fetch('https://api.gold-api.com/price/' + sym, { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return j && Number(j.price) > 0 ? { price: Number(j.price), at: j.updatedAt || '' } : null;
+  } catch (e) { return null; }
+}
+async function teCommodity(slug) {
+  try {
+    const r = await fetch('https://tradingeconomics.com/commodity/' + slug, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36', 'Accept': 'text/html' },
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!r.ok) return null;
+    const t = await r.text();
+    const m = t.match(/<meta[^>]*name="description"[^>]*content="([^"]+)"/);
+    const d = m ? m[1] : '';
+    const p = d.match(/to ([\d.,]+) USD\/T on ([A-Z][a-z]+ \d{1,2}, \d{4}), (up|down) ([\d.]+)%/);
+    if (!p) return null;
+    return { usd: Number(p[1].replace(/,/g, '')), date: p[2], dir: p[3], pct: Number(p[4]) };
+  } catch (e) { return null; }
+}
 app.get('/api/commodities', async (req, res) => {
   try {
-    const out = await cached('rates:comm', 60000, async () => {
-      const pick = async s => { try { return (await yahooMeta(s)).regularMarketPrice; } catch (e) { return null; } };
-      const [gold, silver, copper, usdinr, coal, iron] = await Promise.all(['GC=F', 'SI=F', 'HG=F', 'INR=X', 'MTF=F', 'TIO=F'].map(pick));
+    const out = await cached('rates:comm', 5000, async () => {
+      const pickY = async s => { try { return await yahooMeta(s); } catch (e) { return null; } };
+      const [gApi, sApi, gM, sM, cuM, fxM, iron, coal] = await Promise.all([
+        goldApi('XAU'), goldApi('XAG'), pickY('GC=F'), pickY('SI=F'), pickY('HG=F'), pickY('INR=X'),
+        cached('te:iron', 15 * 60 * 1000, () => teCommodity('iron-ore')),
+        cached('te:coal', 15 * 60 * 1000, () => teCommodity('coal'))
+      ]);
+      let gold = gApi ? gApi.price : null, silver = sApi ? sApi.price : null;
+      let goldSrc = 'Live spot · gold-api.com', silverSrc = 'Live spot · gold-api.com';
+      if (gold == null && gM) { gold = gM.regularMarketPrice; goldSrc = 'COMEX futures (Yahoo, delayed)'; }
+      if (silver == null && sM) { silver = sM.regularMarketPrice; silverSrc = 'COMEX futures (Yahoo, delayed)'; }
+      const fx = fxM ? fxM.regularMarketPrice : null;
+      const fxPrev = fxM && Number(fxM.chartPreviousClose || fxM.previousClose) > 0 ? Number(fxM.chartPreviousClose || fxM.previousClose) : null;
+      const dayPctOf = m => {
+        if (!m) return null;
+        const p = Number(m.chartPreviousClose || m.previousClose);
+        return p > 0 ? Math.round((m.regularMarketPrice - p) / p * 10000) / 100 : null;
+      };
       const OZ = 31.1035;
-      const fx = usdinr;
       const items = [];
+      const add = (id, name, unit, value, source, extra) => {
+        if (value == null || !isFinite(value)) return;
+        const v = Math.round(value * 100) / 100;
+        const prev = COMM_LAST.has(id) ? COMM_LAST.get(id) : null;
+        COMM_LAST.set(id, v);
+        const chg = prev != null ? Math.round((v - prev) * 100) / 100 : 0;
+        const chgPct = prev ? Math.round((chg / prev) * 10000) / 100 : 0;
+        items.push(Object.assign({ id, name, unit, value: v, prev, chg, chgPct, source }, extra || {}));
+      };
       const k24 = gold != null && fx != null ? gold * fx / OZ * 10 : null;
       if (k24 != null) {
-        items.push({ id: 'gold24', name: 'Gold 24K', unit: '₹ / 10 g', value: Math.round(k24), source: 'COMEX spot' });
-        items.push({ id: 'gold22', name: 'Gold 22K', unit: '₹ / 10 g', value: Math.round(k24 * 22 / 24), source: 'COMEX spot' });
-        items.push({ id: 'gold18', name: 'Gold 18K', unit: '₹ / 10 g', value: Math.round(k24 * 18 / 24), source: 'COMEX spot' });
+        add('gold24', 'Gold 24K', '₹ / 10 g', k24, goldSrc, { dayPct: dayPctOf(gM) });
+        add('gold22', 'Gold 22K', '₹ / 10 g', k24 * 22 / 24, goldSrc, { dayPct: dayPctOf(gM) });
+        add('gold18', 'Gold 18K', '₹ / 10 g', k24 * 18 / 24, goldSrc, { dayPct: dayPctOf(gM) });
       }
-      if (silver != null && fx != null) items.push({ id: 'silver', name: 'Silver', unit: '₹ / kg', value: Math.round(silver * fx / OZ * 1000), source: 'COMEX spot' });
-      if (copper != null && fx != null) items.push({ id: 'copper', name: 'Copper', unit: '₹ / kg', value: Math.round(copper * fx / 0.45359237), source: 'COMEX spot' });
-      if (iron != null && fx != null) items.push({ id: 'iron', name: 'Iron ore 62%', unit: '₹ / tonne', value: Math.round(iron * fx), source: 'TSI' });
-      if (coal != null && fx != null) items.push({ id: 'coal', name: 'Coal API2', unit: '₹ / tonne', value: Math.round(coal * fx), source: 'ICE futures' });
+      if (silver != null && fx != null) add('silver', 'Silver', '₹ / kg', silver * fx / OZ * 1000, silverSrc, { dayPct: dayPctOf(sM) });
+      if (cuM && fx != null) add('copper', 'Copper', '₹ / kg', cuM.regularMarketPrice * fx / 0.45359237, 'COMEX futures (Yahoo, ~10 min delayed)', { dayPct: dayPctOf(cuM) });
+      if (iron && fx != null) add('iron', 'Iron ore 62%', '₹ / tonne', iron.usd * fx, 'TradingEconomics · daily close ' + iron.date, { dayPct: iron.dir === 'up' ? iron.pct : -iron.pct });
+      if (coal && fx != null) add('coal', 'Coal API2', '₹ / tonne', coal.usd * fx, 'TradingEconomics · daily close ' + coal.date, { dayPct: coal.dir === 'up' ? coal.pct : -coal.pct });
       items.push({ id: 'diamond', name: 'Diamond', unit: '', value: null, note: 'No free live price' });
-      return { ok: true, at: Date.now(), usdInr: fx, goldUsdOz: gold, silverUsdOz: silver, items };
+      return { ok: true, at: Date.now(), usdInr: fx, usdInrPrev: fxPrev, usdInrDayPct: dayPctOf(fxM), goldUsdOz: gold, silverUsdOz: silver, items };
     });
     res.json(out);
   } catch (e) { res.status(502).json({ error: 'Rate feed failed: ' + e.message }); }
@@ -3761,10 +3810,35 @@ app.get('/api/currencies', async (req, res) => {
   } catch (e) { res.status(502).json({ error: 'Currency feed failed: ' + e.message }); }
 });
 
+/* Live FX for one pair (used by the converter + Dollar card). Cached 5 s. */
+app.get('/api/fx', async (req, res) => {
+  try {
+    const from = String(req.query.from || 'USD').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4) || 'USD';
+    const to = String(req.query.to || 'INR').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4) || 'INR';
+    const out = await cached('fx:' + from + ':' + to, 5000, async () => {
+      let rate = null, src = '';
+      if (from === to) { rate = 1; src = 'same currency'; }
+      else {
+        try { const m = await yahooMeta(from + to + '=X'); rate = m.regularMarketPrice; src = 'Yahoo FX (live)'; } catch (e) { /* try cross */ }
+        if (rate == null) {
+          try {
+            const a = await yahooMeta(from + '=X');
+            const b = await yahooMeta(to + '=X');
+            if (a.regularMarketPrice > 0 && b.regularMarketPrice > 0) { rate = b.regularMarketPrice / a.regularMarketPrice; src = 'Yahoo FX (cross)'; }
+          } catch (e) { /* none */ }
+        }
+      }
+      return { ok: true, from, to, rate, at: Date.now(), source: src };
+    });
+    res.json(out);
+  } catch (e) { res.status(502).json({ error: 'FX feed failed: ' + e.message }); }
+});
+
 /* ------------------------------------------------------------------
    FUEL PRICES (Petrol / Diesel / LPG / CNG) - India, state + city
-   Source: goodreturns.in daily price tables (OMC prices). Cached 30 min
-   because fuel prices are revised once a day at 6 AM.
+   Source: goodreturns.in daily price tables (OMC prices). Cached 10 min.
+   OMC fuel prices are revised once a day at 6 AM IST — they are NOT
+   tick-by-tick like stocks, so the card says "daily OMC price".
    ------------------------------------------------------------------ */
 function parseFuelRows(t) {
   const out = [];
@@ -3785,7 +3859,7 @@ function parseFuelTicker(t, label) {
 
 app.get('/api/fuel', async (req, res) => {
   try {
-    const out = await swr('rates:fuel', 30 * 60 * 1000, async () => {
+    const out = await swr('rates:fuel', 10 * 60 * 1000, async () => {
       const UA2 = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
       const pages = {
         petrol: ['https://www.goodreturns.in/petrol-price.html', 'Petrol'],
@@ -3820,7 +3894,8 @@ app.get('/api/fuel', async (req, res) => {
       const outObj = {
         ok: true, at: Date.now(), main: mains, units,
         places: arr,
-        source: 'goodreturns.in (OMC daily prices)'
+        source: 'goodreturns.in (OMC daily prices)',
+        note: 'Petrol / diesel / LPG / CNG prices are revised once a day at 6 AM IST by the oil companies — they do not change every second. This card auto-refreshes and always shows the latest daily price.'
       };
       // Adhoora scrape 30 min ke liye cache mat karo - warna "unavailable" chipak jata hai.
       if (!arr.length || mains.petrol == null || mains.diesel == null) {
@@ -7469,6 +7544,92 @@ app.get('/api/admin/refresh', (req, res) => {
     res.status(500).json({ ok: false, error: e.message });
   }
 });
+
+/* ------------------------------------------------------------------
+   SELF-UPDATE / AUTO-MAINTENANCE (no human needed for daily running)
+   Every 6 hours the server:
+   1) clears stale caches and refreshes instrument / universe data,
+   2) checks GitHub main for a newer version (Railway auto-deploys it),
+   3) if AI keys are configured, asks the AI for a short daily review.
+   It cannot rewrite its own code or push to GitHub by itself — that
+   would be unsafe for a trading app. Code updates come from GitHub
+   (Railway auto-deploy); data, caches and learning update themselves.
+   ------------------------------------------------------------------ */
+const SELF_PATH = path.join(__dirname, 'data', 'self-update.json');
+const SELF = { lastCheck: 0, lastSha: '', lastMsg: '', lastDate: '', aiReview: null, log: [] };
+function selfLoad() {
+  try {
+    const j = JSON.parse(fs.readFileSync(SELF_PATH, 'utf8'));
+    if (j && typeof j === 'object') ['lastCheck', 'lastSha', 'lastMsg', 'lastDate', 'aiReview', 'log'].forEach(k => { if (j[k] !== undefined) SELF[k] = j[k]; });
+  } catch (e) { /* first run */ }
+  if (!Array.isArray(SELF.log)) SELF.log = [];
+}
+function selfSave() {
+  try {
+    fs.mkdirSync(path.dirname(SELF_PATH), { recursive: true });
+    fs.writeFileSync(SELF_PATH, JSON.stringify({ lastCheck: SELF.lastCheck, lastSha: SELF.lastSha, lastMsg: SELF.lastMsg, lastDate: SELF.lastDate, aiReview: SELF.aiReview, log: SELF.log.slice(-30) }, null, 2), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+function selfLog(text) {
+  SELF.log.push({ at: Date.now(), text: String(text).slice(0, 220) });
+  while (SELF.log.length > 30) SELF.log.shift();
+}
+let selfBusy = false;
+async function selfMaintain(reason) {
+  if (selfBusy) return;
+  selfBusy = true;
+  try {
+    SELF.lastCheck = Date.now();
+    // 1) refresh data caches + instrument lists
+    try { cache.clear(); LAST_GOOD.clear(); } catch (e) { /* ignore */ }
+    try { if (typeof INDUSTRY.clearCache === 'function') INDUSTRY.clearCache(); } catch (e) { /* ignore */ }
+    try { if (typeof UNIVERSE.clearCache === 'function') UNIVERSE.clearCache(); } catch (e) { /* ignore */ }
+    try { await OPTIONS.refresh(true); } catch (e) { /* ignore */ }
+    try { await UPX.refreshInstruments(true); } catch (e) { /* ignore */ }
+    try { await UPSTOX.refreshInstruments(true); } catch (e) { /* ignore */ }
+    selfLog('Data caches + instrument lists refreshed' + (reason ? ' (' + reason + ')' : ''));
+    // 2) check GitHub main for a newer version (Railway auto-deploys every commit)
+    try {
+      const r = await fetch('https://api.github.com/repos/vishwajeetpar666-ops/stock-radar-ai-vishweet/commits/main', {
+        headers: { 'User-Agent': 'StockRadar-SelfUpdate', 'Accept': 'application/vnd.github+json' },
+        signal: AbortSignal.timeout(15000)
+      });
+      if (r.ok) {
+        const j = await r.json();
+        const sha = String((j && j.sha) || '').slice(0, 7);
+        const msg = String((j && j.commit && j.commit.message) || '').split('\n')[0].slice(0, 120);
+        const date = (j && j.commit && j.commit.author && j.commit.author.date) || '';
+        if (sha) {
+          if (SELF.lastSha && SELF.lastSha !== sha) selfLog('New version on GitHub: ' + sha + ' — ' + msg + ' (Railway auto-deploys it)');
+          else if (!SELF.lastSha) selfLog('Version check: latest on GitHub is ' + sha + ' — ' + msg);
+          SELF.lastSha = sha; SELF.lastMsg = msg; SELF.lastDate = date;
+        }
+      }
+    } catch (e) { selfLog('Version check failed: ' + e.message); }
+    // 3) AI daily self-review (only when AI keys are configured)
+    try {
+      const cfg = AI.available().filter(p => p.configured);
+      if (cfg.length && typeof AI.selfReview === 'function') {
+        const prompt = 'You are the self-review engine of an Indian stock + crypto trading app. In under 120 words give a short daily review: 1) what the market regime looks like today (general knowledge only, do not invent live numbers), 2) one risk to watch, 3) one reminder about discipline (stop-loss, 2% daily loss cap, no revenge trades). Never promise profit. Plain text only.';
+        const rev = await AI.selfReview(prompt);
+        if (rev && rev.ok) { SELF.aiReview = { at: Date.now(), provider: rev.provider, text: rev.text }; selfLog('AI self-review done by ' + rev.provider); }
+        else if (rev) selfLog('AI self-review failed: ' + (rev.error || rev.note || 'error'));
+      } else {
+        selfLog('AI self-review skipped — no AI keys configured (quant engine only)');
+      }
+    } catch (e) { selfLog('AI self-review error: ' + e.message); }
+    selfSave();
+  } finally { selfBusy = false; }
+}
+selfLoad();
+app.get('/api/self-update', (req, res) => res.json({
+  ok: true, lastCheck: SELF.lastCheck, lastSha: SELF.lastSha, lastMsg: SELF.lastMsg, lastDate: SELF.lastDate,
+  aiReview: SELF.aiReview, log: SELF.log.slice(-10),
+  nextCheckAt: SELF.lastCheck ? SELF.lastCheck + 6 * 3600 * 1000 : Date.now() + 90 * 1000,
+  note: 'Auto-maintenance runs every 6 hours: refreshes data caches + instrument lists, checks GitHub main for a new version (Railway auto-deploys every commit), and asks the AI for a daily review when AI keys are configured. The app cannot rewrite its own code or push to GitHub by itself — code updates come from GitHub; data, caches and learning update automatically.'
+}));
+setTimeout(() => { selfMaintain('boot').catch(() => {}); }, 90 * 1000).unref();
+setInterval(() => { selfMaintain('scheduled').catch(() => {}); }, 6 * 3600 * 1000).unref();
 
 /* Unknown API paths must answer JSON, not the HTML shell (client tries r.json()). */
 app.use('/api', (req, res) => {
