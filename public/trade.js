@@ -27,7 +27,8 @@
     fundsMsg: '', fundsAmt: '',
     selfUpd: null, selfUpdAt: 0,
     aiSearch: null, aiSearchBusy: false,
-    cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null,
+    cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null, cxPick: '',
+    upxSetup: false, upx2Setup: false,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
     tk: {
       seg: 'EQ', product: 'MIS', side: 'BUY', otype: 'MARKET', q: '', results: [], resultsKey: '',
@@ -600,6 +601,15 @@
     const f = T.upxFunds;
     const msg = T.upxMsg ? `<div class="tr-note" style="margin-top:6px">${E(T.upxMsg)}</div>` : '';
     if (!k.configured) {
+      if (!T.upxSetup) {
+        body.innerHTML = `
+          <div class="tr-note"><b>Zerodha Kite</b> — click <b>CONNECT KITE</b> → Kite's own login page opens → log in there with your Zerodha ID / password / TOTP → you come straight back here connected. This app never sees or stores your password or TOTP.</div>
+          <div class="tr-actions" style="margin-top:8px">
+            <button class="tr-btn" id="trUpxConnect" type="button">CONNECT KITE</button>
+          </div>
+          <div class="tr-note" style="margin-top:6px">First time only: Kite needs a one-time API key from <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> (Kite Connect subscription). CONNECT will ask for it once.</div>${msg}`;
+        return;
+      }
       body.innerHTML = `
         <div class="tr-note">
           <b>One-time setup (2 min):</b> paste your own Zerodha Kite API key &amp; secret from <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> (Kite Connect subscription needed).
@@ -613,6 +623,7 @@
         </div>
         <div class="tr-actions" style="margin-top:8px">
           <button class="tr-btn" id="trUpxSave" type="button">SAVE &amp; CONNECT TO KITE</button>
+          <button class="tr-btn ghost" id="trUpxBack" type="button">BACK</button>
         </div>${msg}`;
       return;
     }
@@ -676,6 +687,15 @@
     const f = T.upx2Funds;
     const msg = T.upx2Msg ? `<div class="tr-note" style="margin-top:6px">${E(T.upx2Msg)}</div>` : '';
     if (!k.configured) {
+      if (!T.upx2Setup) {
+        body.innerHTML = `
+          <div class="tr-note"><b>Upstox</b> — click <b>CONNECT UPSTOX</b> → Upstox's own login page opens → log in there with your Upstox mobile / user id, PIN and TOTP → you come straight back here connected. This app never sees or stores your password, PIN or TOTP.</div>
+          <div class="tr-actions" style="margin-top:8px">
+            <button class="tr-btn" id="trUpx2Connect" type="button">CONNECT UPSTOX</button>
+          </div>
+          <div class="tr-note" style="margin-top:6px">First time only: Upstox needs a one-time API key from <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> (free app). CONNECT will ask for it once.</div>${msg}`;
+        return;
+      }
       body.innerHTML = `
         <div class="tr-note">
           <b>One-time setup (2 min):</b> paste your own Upstox API key &amp; secret from <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> (free app).
@@ -689,6 +709,7 @@
         </div>
         <div class="tr-actions" style="margin-top:8px">
           <button class="tr-btn" id="trUpx2Save" type="button">SAVE &amp; CONNECT TO UPSTOX</button>
+          <button class="tr-btn ghost" id="trUpx2Back" type="button">BACK</button>
         </div>${msg}`;
       return;
     }
@@ -960,6 +981,7 @@
       <div class="cr-list">${rows || '<div class="tr-empty">No coin matches "' + E(T.cryptoQ || '') + '".</div>'}</div>
       ${log ? `<div class="tr-log" style="margin-top:7px">${log}</div>` : ''}
       <div class="tr-note" style="margin-top:8px">
+        <b>AI search:</b> top 120 coins are checked, ranked by signal + move potential, and the same coin is <b>not bought again for 24 hours</b> (just-closed coin rests 30 min) — after an exit the engine searches the next best coin. When AI keys are configured, every AI is asked before buying.
         <b>Honest limit:</b> crypto spot is legal in India via KYC exchanges (30% tax + 1% TDS).
         Crypto options/derivatives are <b>not permitted</b> for Indian residents under FEMA.
         This panel shows live prices + AI signals. To place <b>real spot orders</b>, connect your own exchange API key in <b>CRYPTO EXCHANGE · REAL SPOT</b> above.
@@ -1230,7 +1252,7 @@
     const sig = JSON.stringify([
       st.exchange, conn, st.autoReal, st.tradeQuote, st.maxQuote, st.maskedKey, st.quote, st.quoteLabel, st.label,
       bal && bal.at, bal && bal.quoteFree, bal && bal.quoteLocked, assets.length, assets[0] && assets[0].coin,
-      last && last.orderId, last && last.status, T.cxEdit, T.cxMsg, T.cxMsgBad, T.cxBusy, T.cxSide, T.cxType,
+      last && last.orderId, last && last.status, T.cxEdit, T.cxPick, T.cxMsg, T.cxMsgBad, T.cxBusy, T.cxSide, T.cxType,
       T.cxConfirm && (Date.now() - T.cxConfirm < 8000), st.lastError, T.crypto && T.crypto.at
     ]);
     if (body.dataset.sig === sig) { updateCxLivePx(); return; }
@@ -1239,22 +1261,30 @@
     const msg = T.cxMsg ? `<div class="tr-note" style="margin-top:6px;color:${T.cxMsgBad ? 'var(--red)' : 'var(--grn)'}">${E(T.cxMsg)}</div>` : '';
     const qfmt = v => st.quote === 'INR' ? money(v) : num(v, 2) + ' USDT';
     let html = '';
-    if (!conn || T.cxEdit) {
+    if (!conn && !T.cxEdit && !T.cxPick) {
+      // Exchange list with CONNECT buttons (same idea as the broker list).
       html += `
-        <div class="tr-note">${E(cur.steps || '')}</div>
+        <div class="tr-note">Choose your crypto exchange → click <b>CONNECT</b> → open the exchange's own API page (log in there), create a key with <b>Spot Trade ON</b> and <b>Withdrawals OFF</b>, then paste it once. Your key stays on the server and is never shown again. Crypto exchanges do not offer a browser login for trading APIs, so the one-time API key is required.</div>
+        <div class="tr-log" style="margin-top:7px">${exs.map(x => `<div class="tr-log-row"><time>${x.connected ? 'LIVE' : 'SPOT'}</time><span><b>${E(x.label)}</b> — ${x.connected ? 'connected' : 'not connected'} · <button class="tr-mini" type="button" data-cx-pick="${E(x.id)}">${x.connected ? 'OPEN' : 'CONNECT'}</button></span></div>`).join('')}</div>
+        ${st.lastError ? `<div class="tr-note" style="margin-top:6px;color:var(--red)">Last error: ${E(st.lastError)}</div>` : ''}
+        ${msg}`;
+    } else if (!conn || T.cxEdit) {
+      const pick = exs.find(x => x.id === T.cxPick) || cur;
+      html += `
+        <div class="tr-note">${E(pick.steps || '')}</div>
         <div class="tr-note" style="margin-top:5px">Crypto exchanges do not offer a browser login for trading APIs. Open your exchange's own API page, log in there, create a key with <b>Spot Trade ON</b> and <b>Withdrawals OFF</b>, then paste it here. Your key stays on the server and is never shown again.</div>
-        <div class="tk-row" style="margin-top:7px">${exs.map(x => `<button type="button" class="tr-mini${x.id === cur.id ? ' on' : ''}" data-cx-ex="${E(x.id)}">${E(x.label)}${x.connected ? ' ✓' : ''}</button>`).join('')}</div>
+        <div class="tk-row" style="margin-top:7px">${exs.map(x => `<button type="button" class="tr-mini${x.id === pick.id ? ' on' : ''}" data-cx-ex="${E(x.id)}">${E(x.label)}${x.connected ? ' ✓' : ''}</button>`).join('')}</div>
         <div class="tr-actions" style="margin-top:7px">
-          <a class="tr-btn ghost" href="${E(cur.apiPage || '#')}" target="_blank" rel="noopener" style="text-decoration:none;text-align:center">OPEN ${E(String(cur.label || '').toUpperCase())} API PAGE ↗</a>
+          <a class="tr-btn ghost" href="${E(pick.apiPage || '#')}" target="_blank" rel="noopener" style="text-decoration:none;text-align:center">OPEN ${E(String(pick.label || '').toUpperCase())} API PAGE ↗</a>
         </div>
         <div class="tr-auto-grid" style="margin-top:7px">
-          <label>API key<input id="cxKey" autocomplete="off" placeholder="${E(cur.label)} API key"></label>
+          <label>API key<input id="cxKey" autocomplete="off" placeholder="${E(pick.label)} API key"></label>
           <label>API secret<input id="cxSecret" type="password" autocomplete="off" placeholder="API secret"></label>
         </div>
-        ${(cur.fields || []).includes('passphrase') ? `<div class="tr-auto-grid" style="margin-top:6px"><label>Passphrase (OKX)<input id="cxPass" type="password" autocomplete="off" placeholder="API passphrase"></label><label>&nbsp;</label></div>` : ''}
+        ${(pick.fields || []).includes('passphrase') ? `<div class="tr-auto-grid" style="margin-top:6px"><label>Passphrase (OKX)<input id="cxPass" type="password" autocomplete="off" placeholder="API passphrase"></label><label>&nbsp;</label></div>` : ''}
         <div class="tr-actions" style="margin-top:7px">
           <button class="tr-btn" id="cxConnect" type="button" ${T.cxBusy ? 'disabled' : ''}>${T.cxBusy ? 'TESTING…' : 'CONNECT & TEST'}</button>
-          ${conn ? '<button class="tr-btn ghost" id="cxCancelEdit" type="button">BACK</button>' : ''}
+          <button class="tr-btn ghost" id="cxCancelEdit" type="button">BACK</button>
         </div>
         ${st.lastError ? `<div class="tr-note" style="margin-top:6px;color:var(--red)">Last error: ${E(st.lastError)}</div>` : ''}
         ${msg}`;
@@ -1846,10 +1876,10 @@
           }
         } catch (err) { /* fall through to scroll */ }
       }
-      // One-time setup: scroll to the broker card and focus the API key box.
+      // One-time setup: scroll to the broker card, open the setup form and focus the API key box.
       const el = $(cardId); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      if (isKite) { T.upxMsg = 'One-time setup: paste your Kite API key & secret, then press SAVE & CONNECT TO KITE.'; renderUpx(); }
-      else { T.upx2Msg = 'One-time setup: paste your Upstox API key & secret, then press SAVE & CONNECT TO UPSTOX.'; renderUpx2(); }
+      if (isKite) { T.upxSetup = true; T.upxMsg = 'One-time setup: paste your Kite API key & secret, then press SAVE & CONNECT TO KITE.'; renderUpx(); }
+      else { T.upx2Setup = true; T.upx2Msg = 'One-time setup: paste your Upstox API key & secret, then press SAVE & CONNECT TO UPSTOX.'; renderUpx2(); }
       setTimeout(() => { const inp = $(isKite ? 'trUpxKey' : 'trUpx2Key'); if (inp) { try { inp.focus(); } catch (err) { /* ignore */ } } }, 450);
     });
     on('trCryptoCard', 'click', async e => {
@@ -1961,10 +1991,11 @@
       if (e.target && e.target.id === 'trFundsAmt') T.fundsAmt = e.target.value;
     });
     on('trUpxCard', 'click', async e => {
-      const b = e.target.closest('#trUpxSave,#trUpxConnect,#trUpxReset,#trUpxLogout,#trUpxRefresh,#trUpxTokenSave,#trUpxUse');
+      const b = e.target.closest('#trUpxSave,#trUpxConnect,#trUpxReset,#trUpxLogout,#trUpxRefresh,#trUpxTokenSave,#trUpxUse,#trUpxBack');
       if (!b) return;
       T.upxMsg = '';
       try {
+        if (b.id === 'trUpxBack') { T.upxSetup = false; renderUpx(); return; }
         if (b.id === 'trUpxUse') {
           await post('/api/broker/active', { broker: 'kite' });
           T.status = await apiGet('/api/execution/status');
@@ -1989,6 +2020,8 @@
           await post('/api/kite/config', { apiKey: '', apiSecret: '', redirectUrl: '' });
           T.upx = await apiGet('/api/kite/status');
         } else if (b.id === 'trUpxConnect') {
+          const st = (T.upx && T.upx.upstox) || {};
+          if (!st.configured) { T.upxSetup = true; renderUpx(); return; }
           const r = await apiGet('/api/kite/login');
           if (r && r.url) {
             try { sessionStorage.setItem('sr_oauth', JSON.stringify({ broker: 'kite', at: Date.now() })); } catch (e) { /* ignore */ }
@@ -2013,10 +2046,11 @@
       if (b.id === 'trUpxRefresh') await refresh(true);
     });
     on('trUpx2Card', 'click', async e => {
-      const b = e.target.closest('#trUpx2Save,#trUpx2Connect,#trUpx2Reset,#trUpx2Logout,#trUpx2Refresh,#trUpx2TokenSave,#trUpx2Use');
+      const b = e.target.closest('#trUpx2Save,#trUpx2Connect,#trUpx2Reset,#trUpx2Logout,#trUpx2Refresh,#trUpx2TokenSave,#trUpx2Use,#trUpx2Back');
       if (!b) return;
       T.upx2Msg = '';
       try {
+        if (b.id === 'trUpx2Back') { T.upx2Setup = false; renderUpx2(); return; }
         if (b.id === 'trUpx2Use') {
           await post('/api/broker/active', { broker: 'upstox' });
           T.status = await apiGet('/api/execution/status');
@@ -2041,6 +2075,8 @@
           await post('/api/upstox/config', { apiKey: '', apiSecret: '', redirectUrl: '' });
           T.upx2 = await apiGet('/api/upstox/status');
         } else if (b.id === 'trUpx2Connect') {
+          const st = (T.upx2 && T.upx2.upstox) || {};
+          if (!st.configured) { T.upx2Setup = true; renderUpx2(); return; }
           const r = await apiGet('/api/upstox/login');
           if (r && r.url) {
             try { sessionStorage.setItem('sr_oauth', JSON.stringify({ broker: 'upstox', at: Date.now() })); } catch (e) { /* ignore */ }
@@ -2127,18 +2163,24 @@
     /* ---------- crypto exchange (real spot) ---------- */
     on('trCryptoExCard', 'click', async e => {
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+      const pickBtn = e.target.closest('[data-cx-pick]');
       const exBtn = e.target.closest('[data-cx-ex]');
       const sideBtn = e.target.closest('[data-cx-side]');
       const btn = e.target.closest('#cxConnect,#cxCancelEdit,#cxAmtSave,#cxAutoBtn,#cxEdit,#cxDisconnect,#cxSend,#cxCancelOrder');
-      if (!exBtn && !sideBtn && !btn) return;
+      if (!pickBtn && !exBtn && !sideBtn && !btn) return;
       if (T.cxBusy) return;
       T.cxMsg = ''; T.cxMsgBad = false;
       try {
+        if (pickBtn) {
+          T.cxPick = pickBtn.dataset.cxPick || '';
+          T.cxEdit = false;
+          renderCryptoEx(); return;
+        }
         if (exBtn) {
           T.cxBusy = true; renderCryptoEx();
           try {
             T.cx = await post('/api/crypto/exchange/config', { exchange: exBtn.dataset.cxEx });
-            T.cxEdit = true; T.cxLast = null;
+            T.cxEdit = true; T.cxPick = exBtn.dataset.cxEx; T.cxLast = null;
           } catch (err) {
             T.cx = await apiGet('/api/crypto/exchange/status').catch(() => T.cx);
             T.cxMsg = err.message; T.cxMsgBad = true;
@@ -2146,8 +2188,8 @@
           T.cxBusy = false; renderCryptoEx(); return;
         }
         if (sideBtn) { T.cxSide = sideBtn.dataset.cxSide; T.cxConfirm = 0; renderCryptoEx(); return; }
-        if (btn.id === 'cxCancelEdit') { T.cxEdit = false; renderCryptoEx(); return; }
-        if (btn.id === 'cxEdit') { T.cxEdit = true; renderCryptoEx(); return; }
+        if (btn.id === 'cxCancelEdit') { T.cxEdit = false; T.cxPick = ''; renderCryptoEx(); return; }
+        if (btn.id === 'cxEdit') { T.cxEdit = true; T.cxPick = (T.cx && T.cx.exchange) || ''; renderCryptoEx(); return; }
         if (btn.id === 'cxConnect') {
           const apiKey = (($('cxKey') || {}).value || '').trim();
           const apiSecret = (($('cxSecret') || {}).value || '').trim();
@@ -2155,8 +2197,8 @@
           if (!apiKey || !apiSecret) { T.cxMsg = 'API key and secret both needed.'; T.cxMsgBad = true; renderCryptoEx(); return; }
           T.cxBusy = true; renderCryptoEx();
           try {
-            const r = await post('/api/crypto/exchange/config', { exchange: (T.cx && T.cx.exchange) || 'coindcx', apiKey, apiSecret, passphrase });
-            T.cx = r; T.cxEdit = false; T.cxAt = 0;
+            const r = await post('/api/crypto/exchange/config', { exchange: T.cxPick || (T.cx && T.cx.exchange) || 'coindcx', apiKey, apiSecret, passphrase });
+            T.cx = r; T.cxEdit = false; T.cxPick = ''; T.cxAt = 0;
             T.cxMsg = 'Connected to ' + (r.label || 'exchange') + ' ✓ — API key verified.';
             T.cxMsgBad = false;
             apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});
@@ -2185,7 +2227,7 @@
         }
         if (btn.id === 'cxDisconnect') {
           T.cx = await post('/api/crypto/exchange/disconnect', {});
-          T.cxLast = null; T.cxEdit = false;
+          T.cxLast = null; T.cxEdit = false; T.cxPick = '';
           T.cxMsg = 'Disconnected — API keys removed from this app.'; T.cxMsgBad = false;
           apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});
           renderCryptoEx(); return;
