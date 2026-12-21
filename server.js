@@ -4771,6 +4771,8 @@ async function tradePicks(profile, capital, symbols) {
       // today's burst, 5-day momentum and small-price elasticity. This is an
       // ATR-based estimate, not a promise — stop-loss and loss cap always apply.
       const atrPct = Number(v.ai.atrPct) || 0;
+      // VOLATILITY FILTER: skip dead stocks (ATR < 0.8% — no move) and too-wild ones (ATR > 12%).
+      if (atrPct > 0 && (atrPct < 0.8 || atrPct > 12)) return null;
       const chgAbs = Math.abs(Number(v.changePercent) || 0);
       const momF = (v.ai.factors || []).find(f => f.name === '5-day momentum');
       const momPts = momF ? Math.abs(Number(momF.pts) || 0) : 0;
@@ -5453,6 +5455,7 @@ async function autoOpenSignal(pick, slotCapital) {
     pnlRs: 0, pnlPct: 0, peak: 0, lockPct: 0,
     dayKey: istDay(),
     factors: pick.ai && Array.isArray(pick.ai.factors) ? pick.ai.factors.map(f => ({ name: f.name, pts: f.pts })) : [],
+    sector: pick.sector && pick.sector.name ? String(pick.sector.name) : '',
     opt: opt || null,
     real: real || null
   };
@@ -5759,6 +5762,9 @@ async function autoTrackSignal(sig) {
   const target = sig.t2 || sig.t1;
   const hitTarget = long ? px >= target : px <= target;
   const hitStop = long ? px <= sig.stop : px >= sig.stop;
+  // BREAKEVEN PROTECTION: once the trade has been up +3%, never let it become a loss.
+  const beArmed = peakPct >= 3;
+  const beHit = beArmed && profitPct <= 0.05;
   // ROTATION (time-stop): if a position shows no profit momentum after 30 minutes
   // (peak under 1.5% and now between -1.5% and +1%), exit it and free the slot
   // so the engine can buy the next stronger pick instead of waiting all day.
@@ -5771,6 +5777,8 @@ async function autoTrackSignal(sig) {
     closed = await autoClose(sig, pct, 'SIGNAL TARGET HIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% — would exit here. No money moved.');
   } else if (hitStop) {
     closed = await autoClose(sig, pct, 'SIGNAL STOP HIT ' + sig.symbol + ' @ ₹' + px + ' · ' + pct.toFixed(2) + '% — loss capped, would exit here. No money moved.');
+  } else if (beHit) {
+    closed = await autoClose(sig, pct, 'SIGNAL BREAKEVEN EXIT ' + sig.symbol + ' @ ₹' + px + ' · ' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%) — breakeven protection: trade was up +3%, exited at cost, no loss. No money moved.');
   } else if (lockHit) {
     closed = await autoClose(sig, pct, 'SIGNAL PROFIT LOCK EXIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%, lock +' + profitLock.toFixed(2) + '%) — profit protected, would exit here. No money moved.');
   } else if (trendTurnExit) {
@@ -5913,6 +5921,11 @@ async function autoTick() {
         if (AUTO.signalsToday >= entryBudget) break;
         if (pick.symbol + ':' + pick.decision === cooling) continue;
         if (recentSet.has(pick.symbol) || openSet.has(pick.symbol)) continue;
+        // SECTOR DIVERSIFICATION: in basket mode do not put two slots in the same sector.
+        if (AUTO.basket && pick.sector && pick.sector.name) {
+          const secOpen = (AUTO.positions || []).some(p => p.sector && String(p.sector).toLowerCase() === String(pick.sector.name).toLowerCase());
+          if (secOpen) { autoLog('SKIP ' + pick.symbol + ' · sector ' + pick.sector.name + ' already open — diversifying into another sector.'); continue; }
+        }
         if (!firstPick) firstPick = pick;
         AUTO.recentPicks.push({ symbol: pick.symbol, at: Date.now() });
         openSet.add(pick.symbol);
@@ -6897,13 +6910,16 @@ async function cryptoTick() {
         // AUTO BOOK AT +7% PROFIT: as soon as the coin is up 7%, book it and
         // search the next coin (24h no-repeat).
         const hit7 = pct >= 7;
+        // BREAKEVEN PROTECTION: once the coin has been up +3%, never let it become a loss.
+        const beArmed = peakPct >= 3;
+        const beHit = beArmed && pct <= 0.05;
         const trail = peakPct >= 0.8 && giveBack >= Math.max(0.3, peakPct * 0.35) && pct > 0;
         // DAILY RULE for crypto too: nothing is held overnight. Open crypto
         // positions are booked at 23:30 IST (target / stop / trail / profit
         // lock still exit earlier when hit) and no new entry after 23:00 IST.
         const dailyExit = istMinute() >= CRYPTO_DAY_CUTOFF_MIN;
-        if (hit7 || hitTarget || hitStop || lockHit || trail || sig.exitPending || dailyExit) {
-          const why = sig.exitReason || (hit7 ? 'PROFIT 7% BOOKED' : hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : trail ? 'TRAIL EXIT' : 'DAILY CLOSE 23:30 IST (no overnight hold)');
+        if (hit7 || hitTarget || hitStop || beHit || lockHit || trail || sig.exitPending || dailyExit) {
+          const why = sig.exitReason || (hit7 ? 'PROFIT 7% BOOKED' : hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : beHit ? 'BREAKEVEN EXIT (was up +3%, exited at cost)' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : trail ? 'TRAIL EXIT' : 'DAILY CLOSE 23:30 IST (no overnight hold)');
           let closed = true;
           if (sig.real) {
             closed = false;
