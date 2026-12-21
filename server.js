@@ -1935,6 +1935,17 @@ function strategyScoreAt(f, cs, i, newsScore, mktRet20) {
   else if (atrPct >= 3) add('Range potential', 3, 'ATR ' + atrPct.toFixed(1) + '% — enough room for 7%');
   else if (atrPct > 0 && atrPct < 1) add('Range potential', -3, 'ATR ' + atrPct.toFixed(1) + '% — too slow for 7%');
 
+  // 5b) Candlestick patterns (last 3 candles): hammer, engulfing, marubozu, stars...
+  // Patterns must agree with the trend direction to earn points.
+  try {
+    const pats = detectPatterns(cs.slice(Math.max(0, i - 2), i + 1)).filter(p => p.bias === 'bullish' || p.bias === 'bearish');
+    const bull = pats.filter(p => p.bias === 'bullish').map(p => p.name);
+    const bear = pats.filter(p => p.bias === 'bearish').map(p => p.name);
+    if (bull.length && !bear.length) add('Candle pattern', trendUp ? 6 : 2, bull.join(', '));
+    else if (bear.length && !bull.length) add('Candle pattern', trendUp ? -2 : -6, bear.join(', '));
+    else if (bull.length && bear.length) add('Candle pattern', 0, bull.concat(bear).join(', ') + ' (mixed)');
+  } catch (e) { /* pattern check optional */ }
+
   // 6) news (±12)
   if (newsScore) {
     const ns = clampNum(newsScore * 0.5, -12, 12);
@@ -4488,7 +4499,12 @@ app.post('/api/ledger', (req, res) => {
   LEDGER.entries.push({ at: Date.now(), action, amount, capitalAfter: LEDGER.capital });
   saveLedger();
   // Keep the auto-pilot sizing in step with the record (deposit / withdraw / set).
-  try { AUTO.capital = LEDGER.capital; saveAuto(); } catch (e) { /* auto not loaded yet */ }
+  try {
+    const prevCap = Number(AUTO.capital) || 0;
+    AUTO.capital = LEDGER.capital;
+    if (AUTO.dayStartCapital > 0) AUTO.dayStartCapital = Math.max(0, AUTO.dayStartCapital + (AUTO.capital - prevCap));
+    saveAuto();
+  } catch (e) { /* auto not loaded yet */ }
   res.json({
     ok: true, capital: LEDGER.capital, action, amount,
     note: 'Recorded. No money moved — this app is not a bank or a broker.'
@@ -4640,26 +4656,45 @@ async function tradePicks(profile, capital, symbols) {
     settled.forEach(r => {
       const v = r.status === 'fulfilled' ? r.value : null;
       if (!v || v.decision === 'WAIT' || !v.levels || !v.ai) return;
+      // Quality gate: never show or trade a setup where the indicators fight
+      // each other (conflict) or the confluence confidence is below 55%.
+      if (v.ai.conflict) return;
+      if (!(Number(v.ai.confidence) >= 55)) return;
       if (v.exchange === 'NSE' || v.exchange === 'BSE') counts[v.exchange]++;
       const pf = v.backtest && v.backtest.profitFactor ? Math.min(10, (v.backtest.profitFactor - 1) * 10) : 0;
       // Prefer setups whose t2 target can reach 7%+ (the user's daily goal).
       const t2pct = v.levels ? Math.abs((v.levels.t2 - v.levels.entry) / v.levels.entry) * 100 : 0;
       const pot7 = t2pct >= 7 ? 20 : t2pct >= 5 ? 10 : 0;
       const small = v.price > 0 && v.price < 200 ? 8 : 0;
+      // Mover potential (7–9% hunting): estimate the likely day move from ATR,
+      // today's burst, 5-day momentum and small-price elasticity. This is an
+      // ATR-based estimate, not a promise — stop-loss and loss cap always apply.
+      const atrPct = Number(v.ai.atrPct) || 0;
+      const chgAbs = Math.abs(Number(v.changePercent) || 0);
+      const momF = (v.ai.factors || []).find(f => f.name === '5-day momentum');
+      const momPts = momF ? Math.abs(Number(momF.pts) || 0) : 0;
+      let movePot = atrPct * 1.4;
+      if (chgAbs >= 2.5) movePot += 1.2;
+      else if (chgAbs >= 1) movePot += 0.5;
+      if (momPts >= 6) movePot += 0.8;
+      if (small) movePot += 1.0;
+      if (atrPct > 8) movePot -= 1.5; // too wild — harder to hold through noise
+      v.movePotentialPct = Math.round(Math.min(14, Math.max(0.5, movePot)) * 10) / 10;
+      const moverBonus = v.movePotentialPct >= 7 ? 10 : v.movePotentialPct >= 5.5 ? 5 : v.movePotentialPct >= 4 ? 2 : v.movePotentialPct < 2.5 ? -4 : 0;
       // In CE/PE mode, prefer stocks that actually have an option contract.
       let optBonus = 0;
       try {
         if (typeof AUTO !== 'undefined' && AUTO.opt && OPTIONS.pick(v.symbol, v.decision, v.levels.entry)) optBonus = 12;
       } catch (e) { /* option list not ready */ }
       const learn = learnFactorBonus(v.ai.factors);
-      const rank = v.ai.confidence + pf + pot7 + small + optBonus + learn;
+      const rank = v.ai.confidence + pf + pot7 + small + optBonus + learn + moverBonus;
       const prev = map.get(v.symbol);
       if (!prev || rank > prev._rank) { v._rank = rank; map.set(v.symbol, v); }
     });
     // Stage 2: intraday 15m/60m confirmation + news sentiment + sector
-    // strength + market regime + extended-move guard for the top 10 daily
+    // strength + market regime + extended-move guard for the top 12 daily
     // candidates only (keeps the scan fast).
-    const top = Array.from(map.values()).sort((a, b) => b._rank - a._rank).slice(0, 10);
+    const top = Array.from(map.values()).sort((a, b) => b._rank - a._rank).slice(0, 12);
     const [sectorMap, mkt] = await Promise.all([sectorStrengthMap(), marketRegime()]);
     await Promise.all(top.map(async v => {
       const ySym = v.exchange === 'BSE' ? v.symbol + '.BO' : v.symbol;
@@ -4691,13 +4726,13 @@ async function tradePicks(profile, capital, symbols) {
       v.sector = sec ? { name: sec.sector, avgPct: sec.avg } : null;
       v.market = { bias: mkt ? mkt.bias : 0, note: mkt ? mkt.note : '' };
     }));
-    const picks = top.sort((a, b) => b._rank - a._rank).slice(0, 8);
+    const picks = top.sort((a, b) => b._rank - a._rank).slice(0, 10);
     picks.forEach(p => { delete p._rank; });
     LAST_SCAN = { at: Date.now(), scanned: list.length * 2, counts, picks };
     return {
       ok: true, scanned: list.length * 2, exchanges: ['NSE', 'BSE'], counts, picks, time: Date.now(),
-      note: 'Both NSE and BSE daily candles were checked (large + low-priced stocks), then the top 10 were confirmed on 15m/60m trend + VWAP, news, sector strength and NIFTY market regime. Same stock on both exchanges → the stronger setup is kept. Empty list means no clean setup right now.',
-      disclaimer: 'Analysis only. No guarantee of profit — real orders are your own responsibility.'
+      note: 'Both NSE and BSE daily candles were checked (large + low-priced stocks), then the top 12 were confirmed on 15m/60m trend + VWAP, news, sector strength and NIFTY market regime. Stocks are ranked by confidence, candlestick patterns, ATR range, 5-day momentum and move potential (movePotentialPct = ATR-based estimate of the day move, not a promise). Same stock on both exchanges → the stronger setup is kept. Empty list means no clean setup right now.',
+      disclaimer: 'Analysis only. No guarantee of 7% daily or any profit — real orders are your own responsibility.'
     };
   });
 }
@@ -4725,7 +4760,8 @@ const AUTO = {
   dailyTargetPct: 7, realizedPct: 0, tradesClosed: 0, opt: false,
   basket: false, maxOpen: 1, positions: [],
   dayKey: '', signalsToday: 0, openSignal: null, lastClosed: null, lastScan: null,
-  recentPicks: [], preMarket: null,
+  recentPicks: [], preMarket: null, rotate: true, realizedPnl: 0,
+  dayStartCapital: 0, closedTrades: [],
   log: [], halted: false, haltReason: '', busy: false, lastRun: 0, lastNote: 0
 };
 function istDay() { return new Date(Date.now() + 19800000).toISOString().slice(0, 10); }
@@ -4737,7 +4773,7 @@ function loadAuto() {
   try {
     const j = JSON.parse(fs.readFileSync(AUTO_PATH, 'utf8'));
     if (j && typeof j === 'object') {
-      ['on', 'profile', 'capital', 'maxTrades', 'dailyLossPct', 'dailyTargetPct', 'realizedPct', 'tradesClosed', 'dayKey', 'signalsToday', 'openSignal', 'lastClosed', 'lastScan', 'halted', 'haltReason', 'opt', 'basket', 'maxOpen', 'recentPicks', 'preMarket']
+      ['on', 'profile', 'capital', 'maxTrades', 'dailyLossPct', 'dailyTargetPct', 'realizedPct', 'realizedPnl', 'tradesClosed', 'dayKey', 'dayStartCapital', 'signalsToday', 'openSignal', 'lastClosed', 'lastScan', 'halted', 'haltReason', 'opt', 'basket', 'maxOpen', 'recentPicks', 'preMarket', 'rotate', 'closedTrades']
         .forEach(k => { if (j[k] !== undefined) AUTO[k] = j[k]; });
       if (Array.isArray(j.positions)) AUTO.positions = j.positions.filter(p => p && p.symbol);
       else if (j.openSignal && j.openSignal.symbol) AUTO.positions = [j.openSignal];
@@ -4745,9 +4781,52 @@ function loadAuto() {
     }
   } catch (e) { /* first run */ }
   if (!Array.isArray(AUTO.positions)) AUTO.positions = [];
+  if (!Array.isArray(AUTO.closedTrades)) AUTO.closedTrades = [];
   AUTO.maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 3)) : 1;
   AUTO.openSignal = AUTO.positions[0] || null;
   autoResetDay();
+  if (!(AUTO.dayStartCapital > 0)) AUTO.dayStartCapital = Math.max(0, Number(AUTO.capital) - (Number(AUTO.realizedPnl) || 0));
+}
+/* Capital at the start of the day is the honest base for profit / loss %. */
+function autoDayBase() {
+  const b = Number(AUTO.dayStartCapital) || 0;
+  if (b > 0) return b;
+  const c = Math.max(0, Number(AUTO.capital) - (Number(AUTO.realizedPnl) || 0));
+  return c > 0 ? c : 1;
+}
+function autoPnlSummary() {
+  const positions = AUTO.positions || [];
+  let unrealized = 0, invested = 0;
+  positions.forEach(p => {
+    let v = Number(p.pnlRs);
+    if (!isFinite(v)) {
+      const pct = Number(p.pnlPct) || 0;
+      const inv = Number(p.invested) || ((Number(p.qty) || 0) * (Number(p.entry) || 0));
+      v = inv * pct / 100;
+    }
+    unrealized += v;
+    invested += Number(p.invested) || ((Number(p.qty) || 0) * (Number(p.entry) || 0));
+  });
+  const realized = Number(AUTO.realizedPnl) || 0;
+  const base = autoDayBase();
+  const total = realized + unrealized;
+  const closed = Array.isArray(AUTO.closedTrades) ? AUTO.closedTrades : [];
+  const wins = closed.filter(x => (Number(x.pnl) || 0) > 0).length;
+  const losses = closed.filter(x => (Number(x.pnl) || 0) < 0).length;
+  return {
+    realized: Math.round(realized * 100) / 100,
+    unrealized: Math.round(unrealized * 100) / 100,
+    total: Math.round(total * 100) / 100,
+    pct: base > 0 ? Math.round((total / base) * 10000) / 100 : 0,
+    realizedPct: base > 0 ? Math.round((realized / base) * 10000) / 100 : 0,
+    unrealizedPct: base > 0 ? Math.round((unrealized / base) * 10000) / 100 : 0,
+    base: Math.round(base * 100) / 100,
+    invested: Math.round(invested * 100) / 100,
+    openCount: positions.length,
+    wins, losses,
+    lossCapRs: Math.round(base * (Number(AUTO.dailyLossPct) || 0) / 100 * 100) / 100,
+    targetRs: Math.round(base * (Number(AUTO.dailyTargetPct) || 0) / 100 * 100) / 100
+  };
 }
 function saveAuto() {
   try {
@@ -4755,12 +4834,13 @@ function saveAuto() {
     const j = {
       on: AUTO.on, profile: AUTO.profile, capital: AUTO.capital, maxTrades: AUTO.maxTrades,
       dailyLossPct: AUTO.dailyLossPct, dailyTargetPct: AUTO.dailyTargetPct,
-      realizedPct: AUTO.realizedPct, tradesClosed: AUTO.tradesClosed,
+      realizedPct: AUTO.realizedPct, realizedPnl: AUTO.realizedPnl || 0, tradesClosed: AUTO.tradesClosed,
+      closedTrades: (AUTO.closedTrades || []).slice(-40), dayStartCapital: AUTO.dayStartCapital || 0,
       dayKey: AUTO.dayKey, signalsToday: AUTO.signalsToday,
       openSignal: AUTO.openSignal, positions: AUTO.positions,
       lastClosed: AUTO.lastClosed, lastScan: AUTO.lastScan, log: AUTO.log.slice(-60),
       halted: AUTO.halted, haltReason: AUTO.haltReason, opt: AUTO.opt,
-      basket: AUTO.basket, maxOpen: AUTO.maxOpen,
+      basket: AUTO.basket, maxOpen: AUTO.maxOpen, rotate: AUTO.rotate !== false,
       recentPicks: (AUTO.recentPicks || []).slice(-40), preMarket: AUTO.preMarket || null
     };
     fs.mkdirSync(path.dirname(AUTO_PATH), { recursive: true });
@@ -4773,7 +4853,10 @@ function autoResetDay() {
     AUTO.dayKey = d;
     AUTO.signalsToday = 0;
     AUTO.realizedPct = 0;
+    AUTO.realizedPnl = 0;
     AUTO.tradesClosed = 0;
+    AUTO.closedTrades = [];
+    AUTO.dayStartCapital = Number(AUTO.capital) || 0;
     AUTO.halted = false;
     AUTO.haltReason = '';
   }
@@ -4860,10 +4943,12 @@ function autoStage(st) {
   if (sig) {
     const pct = sig.pnlPct == null ? 0 : sig.pnlPct;
     const n = AUTO.positions.length;
+    const ps = autoPnlSummary();
+    const money = v => (v >= 0 ? '+₹' : '-₹') + Math.abs(v).toFixed(2);
     return {
       key: 'track', symbol: sig.symbol, side: sig.side,
       text: (n > 1 ? 'Watching ' + n + ' positions — ' : 'Watching ') + sig.symbol + ' ' + sig.side + ' — last ₹' + (sig.last || sig.entry) +
-        ' (' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%), stop ₹' + sig.stop + ', target ₹' + sig.t2 + '. I exit by myself on target, stop, or trend turn.'
+        ' (' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%), stop ₹' + sig.stop + ', target ₹' + sig.t2 + '. Today: ' + money(ps.total) + ' (' + (ps.pct >= 0 ? '+' : '') + ps.pct.toFixed(2) + '%) — booked ' + money(ps.realized) + ', open ' + money(ps.unrealized) + '. I exit by myself on target, stop, profit lock, trend turn or rotation.'
     };
   }
   return { key: 'scan', text: 'Scanning NSE + BSE (large + low-priced stocks), then every AI + Vishwajeet indicator. Looking for the next clean entry.' };
@@ -4876,6 +4961,11 @@ function autoStatus() {
     profile: AUTO.profile, capital: AUTO.capital, maxTrades: AUTO.maxTrades,
     dailyLossPct: AUTO.dailyLossPct,
     dailyTargetPct: AUTO.dailyTargetPct, realizedPct: AUTO.realizedPct, tradesClosed: AUTO.tradesClosed,
+    realizedPnl: AUTO.realizedPnl || 0,
+    pnl: autoPnlSummary(),
+    closedTrades: (AUTO.closedTrades || []).slice(-20).reverse(),
+    dayStartCapital: AUTO.dayStartCapital || 0,
+    rotate: AUTO.rotate !== false,
     signalsToday: AUTO.signalsToday,
     openSignal: AUTO.openSignal, positions: AUTO.positions, lastScan: AUTO.lastScan, log: AUTO.log.slice(-30),
     recentPicks: (AUTO.recentPicks || []).slice(-10), preMarket: AUTO.preMarket || null,
@@ -4907,7 +4997,7 @@ app.get('/api/autopilot/brain', (req, res) => {
       on: AUTO.on, halted: AUTO.halted, haltReason: AUTO.haltReason, basket: AUTO.basket, maxOpen: AUTO.maxOpen,
       opt: AUTO.opt, maxTrades: AUTO.maxTrades, signalsToday: AUTO.signalsToday, realizedPct: AUTO.realizedPct,
       dailyTargetPct: AUTO.dailyTargetPct, dailyLossPct: AUTO.dailyLossPct, capital: AUTO.capital,
-      positions: AUTO.positions, lastScan: AUTO.lastScan, lastRun: AUTO.lastRun
+      positions: AUTO.positions, lastScan: AUTO.lastScan, lastRun: AUTO.lastRun, pnl: autoPnlSummary()
     },
     ai: AI.available(),
     aiSearch: LAST_AI_SEARCH,
@@ -4952,6 +5042,11 @@ app.post('/api/autopilot', async (req, res) => {
   AUTO.dailyTargetPct = Math.max(1, Math.min(50, Number(b.dailyTargetPct) || AUTO.dailyTargetPct));
   // When a broker is connected the real money in the account is the capital,
   // so the engine sizes trades from what is actually there.
+  if (!Array.isArray(AUTO.closedTrades)) AUTO.closedTrades = [];
+  if (!AUTO.closedTrades.length && !(AUTO.positions || []).length) {
+    const bodyCap = Math.max(500, Math.min(1000000000, Number(b.capital) || AUTO.capital));
+    if (!(AUTO.dayStartCapital > 0) || AUTO.dayKey !== istDay()) AUTO.dayStartCapital = bodyCap;
+  }
   if (EXEC.connected()) {
     try {
       const f = await EXEC.funds();
@@ -4965,6 +5060,7 @@ app.post('/api/autopilot', async (req, res) => {
   AUTO.on = true;
   AUTO.halted = false;
   AUTO.haltReason = '';
+  if (!AUTO.closedTrades.length && !(AUTO.positions || []).length) AUTO.dayStartCapital = AUTO.capital;
   // The engine and the written record must start from the same amount.
   try { LEDGER.capital = AUTO.capital; saveLedger(); } catch (e) { /* ledger not ready */ }
   autoLog('AUTO ON · ' + AUTO.profile + ' · ₹' + AUTO.capital + ' · max ' + AUTO.maxTrades + '/day · loss cap ' + AUTO.dailyLossPct + '% · day target ' + AUTO.dailyTargetPct + '%');
@@ -5031,13 +5127,27 @@ async function autoOpenSignal(pick, slotCapital) {
     }
   }
 
-  let qty = Math.max(1, Math.floor(Math.min(
+  // Size from the slot capital (never force-buy 1 share that costs more than
+  // the whole slot — that would break the equal split and risk too much).
+  let qty = Math.floor(Math.min(
     (pick.size && pick.size.qty) || 0,
     slotCap / lv.entry
-  )));
+  ));
   if (EXEC.connected()) {
-    qty = Math.max(1, Math.min(qty, Math.floor(EXEC.MAX_ORDER_VALUE / lv.entry)));
+    qty = Math.min(qty, Math.floor(EXEC.MAX_ORDER_VALUE / lv.entry));
   }
+  // RISK SIZING: never let one stop-loss blow the daily loss cap.
+  // Risk budget per slot = (capital × dailyLossPct%) / maxOpen. If 1 share
+  // risks more than that budget, skip this stock (no over-risking).
+  const maxOpenNow = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 3)) : 1;
+  const lossCapPct = Math.abs(Number(AUTO.dailyLossPct) || 0);
+  const riskBudget = lossCapPct > 0 ? (autoDayBase() * lossCapPct / 100) / maxOpenNow : 0;
+  const stopDist = Math.abs(lv.entry - lv.stop);
+  if (!(opt && EXEC.connected()) && riskBudget > 0 && stopDist > 0) {
+    qty = Math.min(qty, Math.floor(riskBudget / stopDist));
+  }
+  const tooBigNote = 'SKIP ' + pick.symbol + ' · 1 share costs ₹' + lv.entry + ' — more than this slot (₹' + Math.round(slotCap) + '). Choosing a cheaper stock so every slot stays equal.';
+  const riskNote = 'SKIP ' + pick.symbol + ' · stop is ₹' + stopDist.toFixed(2) + ' away per share, but this slot\'s risk budget is only ₹' + riskBudget.toFixed(2) + ' (keeps the ' + lossCapPct + '% daily loss cap safe). Choosing another stock.';
 
   let real = null;
   if (EXEC.connected() && opt) {
@@ -5068,6 +5178,17 @@ async function autoOpenSignal(pick, slotCapital) {
           ' (premium ₹' + prem + ' × ' + opt.lotSize + '). Slot capital ₹' + Math.round(budget) +
           ' is not enough. No order sent.');
         return;
+      }
+      // Risk cap for options: the disaster stop is 25% below the premium paid,
+      // so 1 lot can lose 0.25 × premium × lotSize. Keep that inside the slot's risk budget.
+      if (riskBudget > 0) {
+        const riskPerLot = prem * opt.lotSize * 0.25;
+        const maxLots = Math.floor(riskBudget / riskPerLot);
+        if (maxLots < 1) {
+          autoLog('CE/PE SKIP ' + opt.tradingsymbol + ' · 1 lot can lose about ₹' + Math.round(riskPerLot) + ' at the stop, but this slot\'s risk budget is only ₹' + riskBudget.toFixed(2) + '. No order sent.');
+          return;
+        }
+        lots = Math.min(lots, maxLots);
       }
       qty = lots * opt.lotSize;
       const ord = await EXEC.placeOrder({
@@ -5106,6 +5227,7 @@ async function autoOpenSignal(pick, slotCapital) {
       return;
     }
   } else if (EXEC.connected()) {
+    if (!(qty >= 1)) { autoLog(riskBudget > 0 && stopDist > 0 ? riskNote : tooBigNote); return; }
     const side = pick.decision === 'LONG' ? 'BUY' : 'SELL';
     try {
       const ord = await EXEC.placeOrder({
@@ -5143,7 +5265,10 @@ async function autoOpenSignal(pick, slotCapital) {
       return;
     }
   }
+  // Signal mode (no broker): still need at least 1 share inside the slot.
+  if (!real && !(qty >= 1)) { autoLog(riskBudget > 0 && stopDist > 0 ? riskNote : tooBigNote); return; }
 
+  if (!(qty >= 1)) qty = 1; // real option path always has lots × lotSize >= 1
   const sig = {
     symbol: pick.symbol, exchange: pick.exchange, side: pick.decision, qty,
     entry: real ? +real.entry.toFixed(2) : +lv.entry.toFixed(2),
@@ -5152,6 +5277,7 @@ async function autoOpenSignal(pick, slotCapital) {
     t1: +lv.t1.toFixed(2), t2: +lv.t2.toFixed(2),
     invested: Math.round(qty * (real ? real.entry : lv.entry) * 100) / 100,
     conf: pick.ai ? pick.ai.confidence : null, at: Date.now(),
+    pnlRs: 0, pnlPct: 0, peak: 0, lockPct: 0,
     dayKey: istDay(),
     factors: pick.ai && Array.isArray(pick.ai.factors) ? pick.ai.factors.map(f => ({ name: f.name, pts: f.pts })) : [],
     opt: opt || null,
@@ -5230,6 +5356,7 @@ async function netPosition(symbol, exchange, upKey) {
 
 async function autoClose(sig, pct, text) {
   let realExit = '';
+  let optExitPx = 0;
   if (sig.real) {
     const net = await netPosition(
       sig.real && sig.real.opt ? sig.real.tradingsymbol : sig.symbol,
@@ -5260,7 +5387,7 @@ async function autoClose(sig, pct, text) {
           px = Number(sig.real.lastPremium) || Number(sig.real.slTrigger) || 0;
           if (px > 0) how = 'approximate premium';
         }
-        if (px > 0) pct = ((px - sig.real.entry) / sig.real.entry) * 100;
+        if (px > 0) { optExitPx = px; pct = ((px - sig.real.entry) / sig.real.entry) * 100; }
       }
       if (!(px > 0)) {
         px = Number(sig.last) > 0 ? Number(sig.last) : Number(sig.stop);
@@ -5287,6 +5414,7 @@ async function autoClose(sig, pct, text) {
         }
         const exitPx = +fill.average;
         if (sig.real.opt) {
+          optExitPx = exitPx;
           pct = ((exitPx - sig.real.entry) / sig.real.entry) * 100;
         } else {
           const long = sig.side === 'LONG';
@@ -5308,11 +5436,18 @@ async function autoClose(sig, pct, text) {
   // Learn from this closed trade (factor win/loss feedback).
   learnRecord(sig, pct);
 
-  // Compounding: the profit (or loss) of this signal is added to the recorded
-  // capital, so the next signal is sized with the new amount.
-  const invested = sig.invested > 0 ? sig.invested : (sig.qty || 0) * (sig.entry || 0);
-  const pnl = Math.round(invested * pct / 100 * 100) / 100;
+  // Booked P&L in rupees: options use the premium change, stocks/underlying
+  // use the % move on the invested amount.
+  let pnl;
+  if (sig.real && sig.real.opt) {
+    const ep = optExitPx > 0 ? optExitPx : (Number(sig.real.lastPremium) || Number(sig.real.entry));
+    pnl = Math.round((Number(sig.real.qty) || 0) * (ep - sig.real.entry) * 100) / 100;
+  } else {
+    const invested = sig.invested > 0 ? sig.invested : (sig.qty || 0) * (sig.entry || 0);
+    pnl = Math.round(invested * pct / 100 * 100) / 100;
+  }
   if (isFinite(pnl) && pnl !== 0) {
+    AUTO.realizedPnl = Math.round(((Number(AUTO.realizedPnl) || 0) + pnl) * 100) / 100;
     LEDGER.capital = Math.max(0, Math.round((LEDGER.capital + pnl) * 100) / 100);
     LEDGER.entries.push({
       at: Date.now(), action: pnl >= 0 ? 'profit' : 'loss',
@@ -5324,16 +5459,34 @@ async function autoClose(sig, pct, text) {
       ' — recorded capital now ₹' + LEDGER.capital.toFixed(2) +
       (sig.real ? ' (the real money is in your ' + EXEC.brokerLabel() + ' account).' : ' (auto-compounded). No money moved.'));
   }
+  if (!Array.isArray(AUTO.closedTrades)) AUTO.closedTrades = [];
+  AUTO.closedTrades.push({
+    symbol: sig.symbol, side: sig.side, pct: Math.round(pct * 100) / 100, pnl,
+    at: Date.now(), real: !!sig.real, opt: !!(sig.opt || (sig.real && sig.real.opt)),
+    invested: Math.round((Number(sig.invested) || 0) * 100) / 100,
+    note: String(text || '').slice(0, 160)
+  });
+  if (AUTO.closedTrades.length > 40) AUTO.closedTrades = AUTO.closedTrades.slice(-40);
   AUTO.lastClosed = { key: sig.symbol + ':' + sig.side, at: Date.now() };
   AUTO.realizedPct = Math.round((AUTO.realizedPct + pct) * 100) / 100;
   AUTO.tradesClosed++;
   AUTO.positions = (AUTO.positions || []).filter(p => p !== sig);
   AUTO.openSignal = AUTO.positions[0] || null;
-  if (AUTO.realizedPct >= AUTO.dailyTargetPct) {
+  // Daily target / loss cap are checked on real rupees booked vs the day's
+  // starting capital (honest account %, not the sum of trade %).
+  const dayBase = autoDayBase();
+  const dayPct = dayBase > 0 ? ((Number(AUTO.realizedPnl) || 0) / dayBase) * 100 : AUTO.realizedPct;
+  const lossCap = Math.abs(Number(AUTO.dailyLossPct) || 0);
+  if (!AUTO.halted && lossCap > 0 && dayPct <= -lossCap) {
     AUTO.halted = true;
-    AUTO.haltReason = 'Daily target reached (+' + AUTO.realizedPct.toFixed(2) + '%) - stopped for today.';
-    autoLog('DAILY TARGET REACHED +' + AUTO.realizedPct.toFixed(2) + '% - auto-pilot stopped for today.' +
-      (sig.real ? '' : ' No money moved.'));
+    AUTO.haltReason = 'Daily loss cap hit (' + dayPct.toFixed(2) + '%, limit -' + lossCap + '%) — stopped for today.';
+    autoLog('DAILY LOSS CAP HIT ' + dayPct.toFixed(2) + '% (limit -' + lossCap + '%) — auto-pilot stopped for today. No revenge trades.' + (sig.real ? '' : ' No money moved.'));
+  } else if (!AUTO.halted && dayPct >= AUTO.dailyTargetPct) {
+    AUTO.halted = true;
+    AUTO.haltReason = 'Daily target reached (+' + dayPct.toFixed(2) + '%) — stopped for today.';
+    autoLog('DAILY TARGET REACHED +' + dayPct.toFixed(2) + '% — auto-pilot stopped for today.' + (sig.real ? '' : ' No money moved.'));
+  } else if (!AUTO.halted && AUTO.on && AUTO.rotate !== false) {
+    autoLog('ROTATION: slot freed by ' + sig.symbol + ' — looking for the next strong pick.');
   }
   saveAuto();
   return true;
@@ -5362,6 +5515,14 @@ async function autoTrackSignal(sig) {
       }
     } catch (e) { /* premium quote is best effort */ }
   }
+  // P&L in rupees for this open position (shown on screen, both sides).
+  if (sig.real && sig.real.opt) {
+    const premNow = Number(sig.real.lastPremium) || Number(sig.real.entry);
+    sig.pnlRs = Math.round((Number(sig.real.qty) || 0) * (premNow - sig.real.entry) * 100) / 100;
+  } else {
+    const inv = Number(sig.invested) || ((Number(sig.qty) || 0) * (Number(sig.entry) || 0));
+    sig.pnlRs = Math.round(inv * pct / 100 * 100) / 100;
+  }
   // Track the best point of the move: profit is locked when the trend turns.
   if (!(sig.peak > 0) || (long ? px > sig.peak : px < sig.peak)) sig.peak = +px.toFixed(2);
   const peakPct = long ? ((sig.peak - base) / base) * 100 : ((base - sig.peak) / base) * 100;
@@ -5382,6 +5543,11 @@ async function autoTrackSignal(sig) {
   const target = sig.t2 || sig.t1;
   const hitTarget = long ? px >= target : px <= target;
   const hitStop = long ? px <= sig.stop : px >= sig.stop;
+  // ROTATION (time-stop): if a position shows no profit momentum after 30 minutes
+  // (peak under 1.5% and now between -1.5% and +1%), exit it and free the slot
+  // so the engine can buy the next stronger pick instead of waiting all day.
+  const heldMin = sig.at ? (Date.now() - sig.at) / 60000 : 0;
+  const stallExit = AUTO.rotate !== false && !AUTO.halted && heldMin >= 30 && peakPct < 1.5 && pct < 1 && pct > -1.5;
   let closed = false;
   if (hitTarget) {
     closed = await autoClose(sig, pct, 'SIGNAL TARGET HIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% — would exit here. No money moved.');
@@ -5391,6 +5557,8 @@ async function autoTrackSignal(sig) {
     closed = await autoClose(sig, pct, 'SIGNAL PROFIT LOCK EXIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%, lock +' + profitLock.toFixed(2) + '%) — profit protected, would exit here. No money moved.');
   } else if (trendTurnExit) {
     closed = await autoClose(sig, pct, 'SIGNAL TREND TURN EXIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%) — profit locked, would exit here. No money moved.');
+  } else if (stallExit) {
+    closed = await autoClose(sig, pct, 'SIGNAL ROTATE EXIT ' + sig.symbol + ' @ ₹' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '% (no profit momentum in ' + Math.round(heldMin) + ' min, peak +' + peakPct.toFixed(2) + '%) — slot freed for the next strong pick. No money moved.');
   }
   if (!closed) saveAuto();
 }
@@ -5459,6 +5627,16 @@ async function autoTick() {
       }
       await autoTrackSignal(sig);
     }
+    // Daily loss cap (rupees booked vs starting capital): stop for the day.
+    const dayBaseNow = autoDayBase();
+    const dayPctNow = dayBaseNow > 0 ? ((Number(AUTO.realizedPnl) || 0) / dayBaseNow) * 100 : 0;
+    const capPctNow = Math.abs(Number(AUTO.dailyLossPct) || 0);
+    if (!AUTO.halted && capPctNow > 0 && dayPctNow <= -capPctNow) {
+      AUTO.halted = true;
+      AUTO.haltReason = 'Daily loss cap hit (' + dayPctNow.toFixed(2) + '%, limit -' + capPctNow + '%) — stopped for today.';
+      autoLog('DAILY LOSS CAP HIT ' + dayPctNow.toFixed(2) + '% (limit -' + capPctNow + '%) — auto-pilot stopped for today.');
+      saveAuto();
+    }
     if (AUTO.halted) return;
     if (istMinute() >= SAME_DAY_CUTOFF) {
       if (Date.now() - AUTO.lastNote > 5 * 60 * 1000) {
@@ -5481,21 +5659,41 @@ async function autoTick() {
     AUTO.recentPicks = (AUTO.recentPicks || []).filter(x => now - x.at < 24 * 60 * 60 * 1000);
     const recentSet = new Set(AUTO.recentPicks.map(x => x.symbol));
     const openSet = new Set((AUTO.positions || []).map(p => p.symbol));
-    if (AUTO.signalsToday < AUTO.maxTrades) {
+    if (AUTO.signalsToday < AUTO.maxTrades + (AUTO.rotate !== false ? (AUTO.tradesClosed || 0) : 0)) {
       const scan = await tradePicks(AUTO.profile, SCAN_CAP, null).catch(() => null);
-      const picks = (scan && scan.picks) || [];
+      let picks = ((scan && scan.picks) || []).slice();
+      // If the ALL-AI SEARCH (fresh, last 15 min) has a best stock pick that is
+      // also in today's scan list, put it at the front of the entry queue.
+      if (LAST_AI_SEARCH && LAST_AI_SEARCH.best && LAST_AI_SEARCH.best.kind !== 'CRYPTO' && Date.now() - LAST_AI_SEARCH.at < 15 * 60 * 1000) {
+        const b = LAST_AI_SEARCH.best;
+        const k = picks.findIndex(p => p.symbol === b.symbol && p.decision === b.decision);
+        if (k > 0) {
+          const bp = picks.splice(k, 1)[0];
+          picks.unshift(bp);
+          autoLog('AI SEARCH best ' + b.symbol + ' ' + b.decision + ' → moved to the front of the entry queue.');
+        }
+      }
       let opened = 0, firstPick = null;
+      // ROTATION: every closed trade frees one new entry slot, so capital keeps
+      // moving from a finished / stopped / stalled trade into the next strong pick.
+      const entryBudget = AUTO.maxTrades + (AUTO.rotate !== false ? (AUTO.tradesClosed || 0) : 0);
       for (const pick of picks) {
         if ((AUTO.positions || []).length >= maxOpen) break;
-        if (AUTO.signalsToday >= AUTO.maxTrades) break;
+        if (AUTO.signalsToday >= entryBudget) break;
         if (pick.symbol + ':' + pick.decision === cooling) continue;
         if (recentSet.has(pick.symbol) || openSet.has(pick.symbol)) continue;
         if (!firstPick) firstPick = pick;
         AUTO.recentPicks.push({ symbol: pick.symbol, at: Date.now() });
         openSet.add(pick.symbol);
         const slotCap = AUTO.basket ? Math.max(100, AUTO.capital / maxOpen) : AUTO.capital;
+        const beforeN = (AUTO.positions || []).length;
         await autoOpenSignal(pick, slotCap);
-        opened++;
+        if ((AUTO.positions || []).length > beforeN) {
+          opened++;
+          if (AUTO.tradesClosed > 0) {
+            autoLog('ROTATION ENTRY: freed slot → ' + pick.symbol + ' ' + pick.decision + ' (entry #' + AUTO.signalsToday + ' today, ' + AUTO.tradesClosed + ' trade(s) already closed).');
+          }
+        }
         if (!AUTO.basket) break;
       }
       if (scan) {
@@ -5513,7 +5711,7 @@ async function autoTick() {
       }
     } else if (Date.now() - AUTO.lastNote > 15 * 60 * 1000) {
       AUTO.lastNote = Date.now();
-      autoLog('Daily signal limit reached (' + AUTO.maxTrades + '). Waiting for tomorrow.');
+      autoLog('All ' + (AUTO.positions || []).length + ' slots busy (max ' + maxOpen + ') — waiting for a target, stop or rotation exit. Capital will move to the next pick automatically.');
     }
   } catch (e) {
     autoLog('Auto error: ' + e.message);
@@ -6346,14 +6544,16 @@ app.get('/api/crypto/board', async (req, res) => {
 
 /* Crypto auto-signal tracker (analysis only — no real order is sent). */
 const CRYPTO_AUTO_PATH = path.join(__dirname, 'data', 'crypto-auto.json');
-const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, dayKey: '', lastRun: 0 };
+const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, realizedPnlUsd: 0, closed: [], dayKey: '', lastRun: 0 };
+const CRYPTO_USD_INR = 88;
 function loadCryptoAuto() {
   try {
     const j = JSON.parse(fs.readFileSync(CRYPTO_AUTO_PATH, 'utf8'));
-    if (j && typeof j === 'object') ['on', 'open', 'log', 'signalsToday', 'realizedPct', 'dayKey', 'lastRun'].forEach(k => { if (j[k] !== undefined) CRYPTO_AUTO[k] = j[k]; });
+    if (j && typeof j === 'object') ['on', 'open', 'log', 'signalsToday', 'realizedPct', 'realizedPnlUsd', 'closed', 'dayKey', 'lastRun'].forEach(k => { if (j[k] !== undefined) CRYPTO_AUTO[k] = j[k]; });
   } catch (e) { /* first run */ }
   if (!Array.isArray(CRYPTO_AUTO.log)) CRYPTO_AUTO.log = [];
-  if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; }
+  if (!Array.isArray(CRYPTO_AUTO.closed)) CRYPTO_AUTO.closed = [];
+  if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; CRYPTO_AUTO.realizedPnlUsd = 0; CRYPTO_AUTO.closed = []; }
 }
 function saveCryptoAuto() {
   try {
@@ -6361,6 +6561,7 @@ function saveCryptoAuto() {
     fs.writeFileSync(CRYPTO_AUTO_PATH, JSON.stringify({
       on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-60),
       signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct,
+      realizedPnlUsd: CRYPTO_AUTO.realizedPnlUsd || 0, closed: (CRYPTO_AUTO.closed || []).slice(-20),
       dayKey: CRYPTO_AUTO.dayKey, lastRun: CRYPTO_AUTO.lastRun
     }, null, 2), { mode: 0o600 });
   } catch (e) { /* ignore */ }
@@ -6372,9 +6573,19 @@ function cryptoLog(text) {
 function cryptoAutoStatus() {
   const real = CX.autoReady();
   const ex = CX.status();
+  const openUsd = CRYPTO_AUTO.open ? (Number(CRYPTO_AUTO.open.pnlUsd) || 0) : 0;
+  const realizedUsd = Number(CRYPTO_AUTO.realizedPnlUsd) || 0;
+  const totalUsd = realizedUsd + openUsd;
   return {
     ok: true, on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-20),
     signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct, lastRun: CRYPTO_AUTO.lastRun,
+    closed: (CRYPTO_AUTO.closed || []).slice(-10).reverse(),
+    pnl: {
+      realizedUsd: Math.round(realizedUsd * 100) / 100, openUsd: Math.round(openUsd * 100) / 100,
+      totalUsd: Math.round(totalUsd * 100) / 100, totalInr: Math.round(totalUsd * CRYPTO_USD_INR),
+      realizedInr: Math.round(realizedUsd * CRYPTO_USD_INR), openInr: Math.round(openUsd * CRYPTO_USD_INR),
+      usdInr: CRYPTO_USD_INR
+    },
     real: {
       enabled: real, exchange: ex.exchange, label: ex.label, connected: ex.connected,
       autoReal: ex.autoReal, tradeQuote: ex.tradeQuote, quoteLabel: ex.quoteLabel
@@ -6388,6 +6599,7 @@ async function cryptoTick() {
   const hasRealOpen = !!(CRYPTO_AUTO.open && CRYPTO_AUTO.open.real);
   if (!CRYPTO_AUTO.on && !hasRealOpen) return;
   try {
+    if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; CRYPTO_AUTO.realizedPnlUsd = 0; CRYPTO_AUTO.closed = []; }
     const board = await cryptoBoard();
     const coins = board.coins || [];
     const bySym = new Map(coins.map(c => [c.sym, c]));
@@ -6405,6 +6617,9 @@ async function cryptoTick() {
         const long = sig.side === 'BUY';
         const pct = long ? ((px - sig.entry) / sig.entry) * 100 : ((sig.entry - px) / sig.entry) * 100;
         sig.last = px; sig.pnlPct = +pct.toFixed(2);
+        const notional = Number(sig.notional) || (sig.real ? (Number(sig.real.qty) || 0) * (Number(sig.real.avgPrice) || sig.entry) : CX.autoQuote());
+        if (!(Number(sig.notional) > 0)) sig.notional = notional;
+        sig.pnlUsd = Math.round(notional * pct / 100 * 100) / 100;
         if (!(sig.peak > 0) || (long ? px > sig.peak : px < sig.peak)) sig.peak = px;
         const peakPct = long ? ((sig.peak - sig.entry) / sig.entry) * 100 : ((sig.entry - sig.peak) / sig.entry) * 100;
         const giveBack = peakPct - pct;
@@ -6440,8 +6655,15 @@ async function cryptoTick() {
             }
           }
           if (closed) {
-            cryptoLog('CRYPTO ' + why + ' ' + sig.short + ' @ $' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%' + (sig.real ? ' (real spot position closed on ' + sig.real.exchangeLabel + ')' : ' (signal only, no money moved)'));
+            cryptoLog('CRYPTO ' + why + ' ' + sig.short + ' @ $' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%' +
+              ' · ' + ((sig.pnlUsd || 0) >= 0 ? '+$' : '-$') + Math.abs(Number(sig.pnlUsd) || 0).toFixed(2) +
+              ' (≈ ' + ((sig.pnlUsd || 0) >= 0 ? '+₹' : '-₹') + Math.abs(Math.round((Number(sig.pnlUsd) || 0) * CRYPTO_USD_INR)) + ')' +
+              (sig.real ? ' (real spot position closed on ' + sig.real.exchangeLabel + ')' : ' (signal only, no money moved)'));
             CRYPTO_AUTO.realizedPct = Math.round((CRYPTO_AUTO.realizedPct + pct) * 100) / 100;
+            CRYPTO_AUTO.realizedPnlUsd = Math.round(((Number(CRYPTO_AUTO.realizedPnlUsd) || 0) + (Number(sig.pnlUsd) || 0)) * 100) / 100;
+            if (!Array.isArray(CRYPTO_AUTO.closed)) CRYPTO_AUTO.closed = [];
+            CRYPTO_AUTO.closed.push({ short: sig.short, side: sig.side, pct: Math.round(pct * 100) / 100, pnlUsd: Number(sig.pnlUsd) || 0, at: Date.now(), real: !!sig.real, why });
+            if (CRYPTO_AUTO.closed.length > 20) CRYPTO_AUTO.closed = CRYPTO_AUTO.closed.slice(-20);
             CRYPTO_AUTO.open = null;
             if (sig.real) justClosedReal = true;
           } else if (sig.real) {
@@ -6475,7 +6697,8 @@ async function cryptoTick() {
         const sig = {
           sym: best.sym, short: best.short, name: best.name, side: best.signal.side,
           entry: best.signal.entry, stop: best.signal.stop, target: best.signal.target,
-          conf: best.signal.conf, at: Date.now(), last: best.price, pnlPct: 0, peak: best.price
+          conf: best.signal.conf, at: Date.now(), last: best.price, pnlPct: 0, pnlUsd: 0,
+          notional: CX.autoQuote(), peak: best.price
         };
         CRYPTO_AUTO.signalsToday++;
         cryptoLog('CRYPTO SIGNAL ' + best.signal.side + ' ' + best.short + ' @ $' + best.signal.entry + ' · stop $' + best.signal.stop + ' · target $' + best.signal.target + ' · conf ' + best.signal.conf + '%' + (CX.autoReady() ? '' : ' (analysis only)'));
