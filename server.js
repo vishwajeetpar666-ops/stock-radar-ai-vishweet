@@ -7356,7 +7356,7 @@ ${openRows}${fundRows}
 ${dayBlocks}
 <div class="note"><b>Note:</b> ${stmtEsc(d.note)}<br>
 This statement is a record of trades and analysis from this app. It is not a bank statement, not a contract note from your broker, and not investment advice. Real orders are executed by your own broker / exchange; check their official contract note for taxes and charges.</div>
-</div></body></html>`;
+</div>${String(q && q.print) === '1' ? '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.print();}catch(e){}},500);});</script>' : ''}</body></html>`;
 }
 stmtLoad();
 app.get('/api/statement', (req, res) => { try { res.json(stmtData(req.query)); } catch (e) { res.status(500).json({ error: e.message }); } });
