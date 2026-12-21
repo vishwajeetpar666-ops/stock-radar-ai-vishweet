@@ -23,6 +23,7 @@
     brain: null, brainAt: 0, aiVotes: null, aiVotesAt: 0, aiVotesFor: '',
     stmtStock: { range: '6y', from: '', to: '', data: null, at: 0, err: '' },
     stmtCrypto: { range: '6y', from: '', to: '', data: null, at: 0, err: '' },
+    stmtOpen: false, stmtKind: '',
     fundsMsg: '', fundsAmt: '',
     selfUpd: null, selfUpdAt: 0,
     aiSearch: null, aiSearchBusy: false,
@@ -82,6 +83,14 @@
       <div class="tr-card wide" id="trGate">
         <div class="tr-h">CONFIRM PASSWORD <span class="sp"></span><em>trading tab lock</em></div>
         <div id="trGateBody"></div>
+      </div>
+
+      <div class="tr-card wide" id="trStmtBar">
+        <div class="tr-stmtbar">
+          <button class="tr-btn" id="trStmtOpen" type="button">▤ STATEMENT ▼</button>
+          <span class="tr-note">6-year record — Stock Market (stock + option) or Crypto Currency → choose dates → download PDF / Excel.</span>
+        </div>
+        <div id="trStmtPanel" style="display:none"></div>
       </div>
 
       <div class="tr-cols" id="trCols">
@@ -170,11 +179,6 @@
             <div class="tr-h">LIVE ACTIVITY <span class="sp"></span><em>every step on screen</em></div>
             <div class="tr-log" id="trLog"></div>
           </div>
-
-          <div class="tr-card" id="trStmtStockCard">
-            <div class="tr-h">STOCK MARKET STATEMENT · 6 YEARS <span class="sp"></span><em>stock + option · view &amp; download (CSV / PDF)</em></div>
-            <div id="trStmtStockBody"></div>
-          </div>
         </div>
 
         <div class="tr-col crypto" id="trCryptoCol">
@@ -186,11 +190,6 @@
           <div class="tr-card" id="trCryptoCard">
             <div class="tr-h">CRYPTO MARKET <span class="sp"></span><span class="tr-pill" id="trCryptoPill">…</span></div>
             <div id="trCryptoBody"></div>
-          </div>
-
-          <div class="tr-card" id="trStmtCryptoCard">
-            <div class="tr-h">CRYPTO CURRENCY STATEMENT · 6 YEARS <span class="sp"></span><em>crypto spot · view &amp; download (CSV / PDF)</em></div>
-            <div id="trStmtCryptoBody"></div>
           </div>
         </div>
       </div>`;
@@ -232,7 +231,7 @@
     const authed = !!(T.auth && T.auth.authenticated);
     const locked = !authed || !T.reauthed;
     gate.style.display = locked ? '' : 'none';
-    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtStockCard', 'trStmtCryptoCard'].forEach(id => {
+    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtBar'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
     });
     const body = $('trGateBody');
@@ -1475,37 +1474,60 @@
     } catch (e) {
       s.err = e.message || 'Statement could not load.';
     }
-    renderStmt(kind);
+    if (T.stmtKind === kind) renderStmt();
   }
-  function renderStmt(kind) {
+  function renderStmt() {
+    const panel = $('trStmtPanel');
+    if (!panel) return;
+    const openBtn = $('trStmtOpen');
+    if (openBtn) openBtn.textContent = T.stmtOpen ? '▤ STATEMENT ▲' : '▤ STATEMENT ▼';
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) { panel.innerHTML = ''; panel.dataset.sig = ''; panel.style.display = 'none'; return; }
+    if (!T.stmtOpen) { panel.style.display = 'none'; panel.dataset.sig = ''; return; }
+    panel.style.display = '';
+    if (!T.stmtKind) {
+      if (panel.dataset.sig === 'chooser') return;
+      panel.dataset.sig = 'chooser';
+      panel.innerHTML = `<div class="tr-stmt-choose">
+          <div class="tr-stmt-choose-h">WHICH STATEMENT DO YOU WANT? · 6-YEAR RECORD</div>
+          <div class="tr-stmt-choose-btns">
+            <button class="tr-stmt-choice" type="button" data-stmt-kind="stock"><b>STOCK MARKET STATEMENT</b><span>Stock + option · 6 years · buy/sell price, qty, lots, P&amp;L, holding</span></button>
+            <button class="tr-stmt-choice crypto" type="button" data-stmt-kind="crypto"><b>CRYPTO CURRENCY STATEMENT</b><span>Crypto spot · 6 years · coin qty, $ and ₹ P&amp;L, holding</span></button>
+          </div>
+          <div class="tr-note" style="margin-top:6px">Click one → choose period (1 day / 7 days / 30 days / 1 year / 6 years or custom dates) → download PDF or Excel.</div>
+        </div>`;
+      return;
+    }
+    const kind = T.stmtKind;
     const isCrypto = kind === 'crypto';
-    const el = $(isCrypto ? 'trStmtCryptoBody' : 'trStmtStockBody');
-    if (!el) return;
     const s = stmtState(kind);
     const d = s.data;
-    if (!T.auth || !T.auth.authenticated || !T.reauthed) { el.innerHTML = ''; el.dataset.sig = ''; return; }
-    const idFrom = isCrypto ? 'trStmtCryptoFrom' : 'trStmtStockFrom';
-    const idTo = isCrypto ? 'trStmtCryptoTo' : 'trStmtStockTo';
-    const idView = isCrypto ? 'trStmtCryptoView' : 'trStmtStockView';
     const act = document.activeElement && document.activeElement.id;
-    if (act === idFrom || act === idTo) return; // don't wipe the date while typing
-    const sig = JSON.stringify([kind, s.range, s.from, s.to, d ? d.generatedAt : 0, s.err, T.reauthed ? 1 : 0]);
-    if (el.dataset.sig === sig) return;
-    el.dataset.sig = sig;
+    if (act === 'trStmtFrom' || act === 'trStmtTo') return; // don't wipe the date while typing
+    const sig = JSON.stringify(['panel', kind, s.range, s.from, s.to, d ? d.generatedAt : 0, s.err, T.reauthed ? 1 : 0]);
+    if (panel.dataset.sig === sig) return;
+    panel.dataset.sig = sig;
     const q = stmtQuery(kind);
     const range = s.range || '6y';
     const rBtn = (k, label) => `<button type="button" class="tr-mini${range === k ? ' on' : ''}" data-srange="${k}">${label}</button>`;
-    const controls = `<div class="tr-stmt-ctl">
-        <div class="tr-stmt-row"><em>PERIOD</em>${rBtn('today', 'TODAY')}${rBtn('7d', '7 DAYS')}${rBtn('30d', '30 DAYS')}${rBtn('1y', '1 YEAR')}${rBtn('6y', '6 YEARS')}</div>
-        <div class="tr-stmt-row"><em>CUSTOM DATES</em><input id="${idFrom}" type="date" value="${E(s.from || '')}" aria-label="${isCrypto ? 'Crypto' : 'Stock'} statement from date"><span>to</span><input id="${idTo}" type="date" value="${E(s.to || '')}" aria-label="${isCrypto ? 'Crypto' : 'Stock'} statement to date"><button type="button" class="tr-mini${range === 'custom' ? ' on' : ''}" id="${idView}">VIEW THESE DATES</button></div>
-        <div class="tr-stmt-dl">
-          <a class="tr-btn ghost" href="/api/statement.csv?${E(q)}">DOWNLOAD ${isCrypto ? 'CRYPTO ' : 'STOCK '}CSV (EXCEL)</a>
-          <a class="tr-btn ghost" href="/api/statement.html?${E(q)}" target="_blank" rel="noopener">PRINT / SAVE AS PDF</a>
-          <a class="tr-btn ghost" href="/api/statement.json?${E(q)}">DOWNLOAD JSON</a>
+    const controls = `<div class="tr-stmt-head">
+        <div class="tr-stmt-title">${isCrypto ? 'CRYPTO CURRENCY STATEMENT' : 'STOCK MARKET STATEMENT'} <span>· 6 YEARS</span></div>
+        <div class="tr-stmt-head-btns">
+          <button type="button" class="tr-mini" data-stmt-back="1">← CHANGE (STOCK / CRYPTO)</button>
+          <button type="button" class="tr-mini" data-stmt-close="1">CLOSE ✕</button>
         </div>
+      </div>
+      <div class="tr-stmt-ctl">
+        <div class="tr-stmt-row"><em>PERIOD</em>${rBtn('today', '1 DAY')}${rBtn('7d', '7 DAYS')}${rBtn('30d', '30 DAYS')}${rBtn('1y', '1 YEAR')}${rBtn('6y', '6 YEARS')}</div>
+        <div class="tr-stmt-row"><em>CUSTOM DATES</em><input id="trStmtFrom" type="date" value="${E(s.from || '')}" aria-label="Statement from date"><span>to</span><input id="trStmtTo" type="date" value="${E(s.to || '')}" aria-label="Statement to date"><button type="button" class="tr-mini${range === 'custom' ? ' on' : ''}" id="trStmtView">VIEW THESE DATES</button></div>
+        <div class="tr-stmt-dl">
+          <a class="tr-btn" href="/api/statement.html?${E(q)}&print=1" target="_blank" rel="noopener">DOWNLOAD PDF</a>
+          <a class="tr-btn" href="/api/statement.csv?${E(q)}">DOWNLOAD EXCEL (CSV)</a>
+          <a class="tr-btn ghost" href="/api/statement.json?${E(q)}">JSON</a>
+        </div>
+        <div class="tr-note" style="margin-top:3px">PDF: print window khulega → destination me <b>Save as PDF</b> chuniye. Excel: CSV file download hogi jo Excel me khulti hai.</div>
       </div>`;
-    if (s.err) { el.innerHTML = controls + `<div class="tr-note" style="margin-top:6px;color:var(--red)">Statement: ${E(s.err)}</div>`; return; }
-    if (!d) { el.innerHTML = controls + `<div class="tr-empty" style="margin-top:6px">Loading statement…</div>`; return; }
+    if (s.err) { panel.innerHTML = controls + `<div class="tr-note" style="margin-top:6px;color:var(--red)">Statement: ${E(s.err)}</div>`; return; }
+    if (!d) { panel.innerHTML = controls + `<div class="tr-empty" style="margin-top:6px">Loading statement…</div>`; return; }
     const sum = d.summary || {};
     const badge = m => m === 'CRYPTO' ? '<span class="tr-mk cr">CRYPTO</span>' : m === 'OPTION' ? '<span class="tr-mk op">OPTION</span>' : '<span class="tr-mk st">STOCK</span>';
     const pxTxt = (v, m) => v == null || !isFinite(v) ? '—' : (m === 'CRYPTO' ? '$' : '₹') + num(v, m === 'CRYPTO' ? 4 : 2);
@@ -1570,13 +1592,14 @@
         </tbody></table></div>
       </div>`).join('')}` : `<div class="tr-stmt-sec">DAY-BY-DAY</div><div class="tr-note">No closed ${isCrypto ? 'crypto' : 'stock / option'} trades in this period yet. Every closed ${isCrypto ? 'crypto' : 'stock / option'} trade is saved automatically from now on.</div>`;
     const note = isCrypto
-      ? `<b>Saved record:</b> ${E(d.note || '')}<br><b>Honest limit:</b> this is the separate CRYPTO statement (stock trades are in the Stock Market Statement on the left). The permanent record starts from today onward — no old history is invented. Crypto ₹ = USD × 88. SIGNAL = analysis only (no real coin bought); REAL = spot order placed on your own exchange. Not a bank statement or exchange contract note.`
-      : `<b>Saved record:</b> ${E(d.note || '')}<br><b>Honest limit:</b> this is the separate STOCK MARKET statement (stock + option; crypto trades are in the Crypto Currency Statement on the right). The permanent record starts from today onward — no old history is invented. SIGNAL = analysis only (no order sent); REAL = order placed in your own broker account. Not a bank statement or broker contract note.`;
-    el.innerHTML = `${controls}${sumCards}${openSec}${fundsSec}${daySec}
+      ? `<b>Saved record:</b> ${E(d.note || '')}<br><b>Honest limit:</b> this is the separate CRYPTO statement (stock trades are in the Stock Market Statement). The permanent record starts from today onward — no old history is invented. Crypto ₹ = USD × 88. SIGNAL = analysis only (no real coin bought); REAL = spot order placed on your own exchange. Not a bank statement or exchange contract note.`
+      : `<b>Saved record:</b> ${E(d.note || '')}<br><b>Honest limit:</b> this is the separate STOCK MARKET statement (stock + option; crypto trades are in the Crypto Currency Statement). The permanent record starts from today onward — no old history is invented. SIGNAL = analysis only (no order sent); REAL = order placed in your own broker account. Not a bank statement or broker contract note.`;
+    panel.innerHTML = `${controls}${sumCards}${openSec}${fundsSec}${daySec}
       <div class="tr-note" style="margin-top:7px">${note}</div>`;
   }
 
-  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderFunds(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt('stock'); renderStmt('crypto'); }
+  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderFunds(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt(); }
+
 
 
   async function refresh(force) {
@@ -1637,9 +1660,8 @@
         T.brainAt = now;
         apiGet('/api/autopilot/brain').then(d => { T.brain = d; if (d && d.aiSearch) T.aiSearch = d.aiSearch; }).catch(() => {});
       }
-      // Two separate permanent statements (throttled inside fetchStmt to every 10 s).
-      fetchStmt('stock', force);
-      fetchStmt('crypto', force);
+      // Statement panel: fetch only the selected statement while it is open.
+      if (T.stmtOpen && T.stmtKind) fetchStmt(T.stmtKind, force);
       if (force || !T.selfUpdAt || now - T.selfUpdAt > 300000) {
         T.selfUpdAt = now;
         apiGet('/api/self-update').then(d => { T.selfUpd = d; }).catch(() => {});
@@ -1668,6 +1690,7 @@
       T.aiSearch = null; T.aiSearchBusy = false;
       T.stmtStock.data = null; T.stmtStock.at = 0; T.stmtStock.err = '';
       T.stmtCrypto.data = null; T.stmtCrypto.at = 0; T.stmtCrypto.err = '';
+      T.stmtOpen = false; T.stmtKind = '';
       T.tk.sel = null; T.tk.results = []; T.tk.resultsKey = ''; T.tk.result = null; T.tk.err = ''; T.tk.ltp = null; T.tk.ltpFor = '';
     }
     render();
@@ -1707,6 +1730,40 @@
   function bind() {
     const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
     on('trBody', 'click', async e => {
+      if (e.target.closest('#trStmtOpen')) {
+        if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+        T.stmtOpen = !T.stmtOpen;
+        if (!T.stmtOpen) T.stmtKind = '';
+        renderStmt();
+        if (T.stmtOpen && T.stmtKind) fetchStmt(T.stmtKind, true);
+        return;
+      }
+      const sk = e.target.closest('[data-stmt-kind]');
+      if (sk) {
+        if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+        T.stmtKind = sk.dataset.stmtKind === 'crypto' ? 'crypto' : 'stock';
+        T.stmtOpen = true;
+        renderStmt();
+        fetchStmt(T.stmtKind, true);
+        return;
+      }
+      if (e.target.closest('[data-stmt-back]')) { T.stmtKind = ''; renderStmt(); return; }
+      if (e.target.closest('[data-stmt-close]')) { T.stmtOpen = false; T.stmtKind = ''; renderStmt(); return; }
+      const sr = e.target.closest('#trStmtPanel [data-srange]');
+      if (sr && T.stmtKind) {
+        const s = stmtState(T.stmtKind);
+        s.range = sr.dataset.srange; s.from = ''; s.to = ''; s.data = null; s.err = '';
+        renderStmt(); fetchStmt(T.stmtKind, true); return;
+      }
+      if (e.target.closest('#trStmtView') && T.stmtKind) {
+        const from = ($('trStmtFrom') || {}).value || '';
+        const to = ($('trStmtTo') || {}).value || '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) { flash('Pick both dates (from and to) for a custom statement.', false); return; }
+        if (from > to) { flash('The from date must be before the to date.', false); return; }
+        const s = stmtState(T.stmtKind);
+        s.range = 'custom'; s.from = from; s.to = to; s.data = null; s.err = '';
+        renderStmt(); fetchStmt(T.stmtKind, true); return;
+      }
       const gb = e.target.closest('[data-goto-brokers]');
       if (gb) {
         const el = $('trBrokersCard');
@@ -1854,33 +1911,10 @@
     });
     on('trStop', 'click', () => autoAction('off'));
     on('trKill', 'click', () => autoAction('kill'));
-    const stmtClick = (kind, e) => {
-      if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
-      const s = stmtState(kind);
-      const isCrypto = kind === 'crypto';
-      const r = e.target.closest('[data-srange]');
-      if (r) {
-        s.range = r.dataset.srange; s.from = ''; s.to = ''; s.data = null; s.err = '';
-        renderStmt(kind); fetchStmt(kind, true); return;
-      }
-      if (e.target.closest(isCrypto ? '#trStmtCryptoView' : '#trStmtStockView')) {
-        const from = ($(isCrypto ? 'trStmtCryptoFrom' : 'trStmtStockFrom') || {}).value || '';
-        const to = ($(isCrypto ? 'trStmtCryptoTo' : 'trStmtStockTo') || {}).value || '';
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) { flash('Pick both dates (from and to) for a custom statement.', false); return; }
-        if (from > to) { flash('The from date must be before the to date.', false); return; }
-        s.range = 'custom'; s.from = from; s.to = to; s.data = null; s.err = '';
-        renderStmt(kind); fetchStmt(kind, true); return;
-      }
-    };
-    on('trStmtStockCard', 'click', e => stmtClick('stock', e));
-    on('trStmtCryptoCard', 'click', e => stmtClick('crypto', e));
-    on('trStmtStockCard', 'input', e => {
-      if (e.target && e.target.id === 'trStmtStockFrom') T.stmtStock.from = e.target.value;
-      if (e.target && e.target.id === 'trStmtStockTo') T.stmtStock.to = e.target.value;
-    });
-    on('trStmtCryptoCard', 'input', e => {
-      if (e.target && e.target.id === 'trStmtCryptoFrom') T.stmtCrypto.from = e.target.value;
-      if (e.target && e.target.id === 'trStmtCryptoTo') T.stmtCrypto.to = e.target.value;
+    on('trBody', 'input', e => {
+      if (!T.stmtKind) return;
+      if (e.target && e.target.id === 'trStmtFrom') stmtState(T.stmtKind).from = e.target.value;
+      if (e.target && e.target.id === 'trStmtTo') stmtState(T.stmtKind).to = e.target.value;
     });
     on('trCapSave', 'click', async () => {
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
