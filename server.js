@@ -5742,6 +5742,10 @@ async function autoTrackSignal(sig) {
   const profitLock = peakPct >= 7 ? Math.max(7, peakPct - 1) : 0;
   sig.lockPct = profitLock ? +profitLock.toFixed(2) : 0;
   const lockHit = profitLock > 0 && pct <= profitLock;
+  // AUTO BOOK AT +7% PROFIT: as soon as the trade is up 7% (option: premium +7%),
+  // book it immediately and free the slot for the next pick.
+  const profitPct = (sig.real && sig.real.opt && sig.optPct != null) ? Number(sig.optPct) : pct;
+  const hit7 = profitPct >= 7;
   const trendTurnExit = peakPct >= 0.5 && giveBack >= lockAt && pct > 0;
   // Target: t2 (1.8R) so a 7%+ move can be captured when the setup allows it.
   const target = sig.t2 || sig.t1;
@@ -5753,7 +5757,9 @@ async function autoTrackSignal(sig) {
   const heldMin = sig.at ? (Date.now() - sig.at) / 60000 : 0;
   const stallExit = AUTO.rotate !== false && !AUTO.halted && heldMin >= 30 && peakPct < 1.5 && pct < 1 && pct > -1.5;
   let closed = false;
-  if (hitTarget) {
+  if (hit7) {
+    closed = await autoClose(sig, pct, 'SIGNAL 7% PROFIT BOOKED ' + sig.symbol + ' @ ₹' + px + ' · +' + profitPct.toFixed(2) + '% — auto booked at +7% profit, slot freed for the next pick. No money moved.');
+  } else if (hitTarget) {
     closed = await autoClose(sig, pct, 'SIGNAL TARGET HIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% — would exit here. No money moved.');
   } else if (hitStop) {
     closed = await autoClose(sig, pct, 'SIGNAL STOP HIT ' + sig.symbol + ' @ ₹' + px + ' · ' + pct.toFixed(2) + '% — loss capped, would exit here. No money moved.');
@@ -6855,13 +6861,16 @@ async function cryptoTick() {
         const profitLock = peakPct >= 7 ? Math.max(7, peakPct - 1) : 0;
         sig.lockPct = profitLock ? +profitLock.toFixed(2) : 0;
         const lockHit = profitLock > 0 && pct <= profitLock;
+        // AUTO BOOK AT +7% PROFIT: as soon as the coin is up 7%, book it and
+        // search the next coin (24h no-repeat).
+        const hit7 = pct >= 7;
         const trail = peakPct >= 0.8 && giveBack >= Math.max(0.3, peakPct * 0.35) && pct > 0;
         // DAILY RULE for crypto too: nothing is held overnight. Open crypto
         // positions are booked at 23:30 IST (target / stop / trail / profit
         // lock still exit earlier when hit) and no new entry after 23:00 IST.
         const dailyExit = istMinute() >= CRYPTO_DAY_CUTOFF_MIN;
-        if (hitTarget || hitStop || lockHit || trail || sig.exitPending || dailyExit) {
-          const why = sig.exitReason || (hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : trail ? 'TRAIL EXIT' : 'DAILY CLOSE 23:30 IST (no overnight hold)');
+        if (hit7 || hitTarget || hitStop || lockHit || trail || sig.exitPending || dailyExit) {
+          const why = sig.exitReason || (hit7 ? 'PROFIT 7% BOOKED' : hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : trail ? 'TRAIL EXIT' : 'DAILY CLOSE 23:30 IST (no overnight hold)');
           let closed = true;
           if (sig.real) {
             closed = false;
@@ -6885,9 +6894,13 @@ async function cryptoTick() {
             }
           }
           if (closed) {
+            const nCcyC = sig.notionalCcy || (sig.real && sig.real.quote && sig.real.quote !== 'INR' ? 'USD' : 'INR');
+            const pnlInrRaw = nCcyC === 'INR' ? notional * pct / 100 : notional * pct / 100 * CRYPTO_USD_INR;
+            const pnlInrC = Math.round(pnlInrRaw * 100) / 100;
+            const pnlUsdC = Math.round((pnlInrC / CRYPTO_USD_INR) * 100) / 100;
             cryptoLog('CRYPTO ' + why + ' ' + sig.short + ' @ $' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%' +
-              ' · ' + ((sig.pnlUsd || 0) >= 0 ? '+$' : '-$') + Math.abs(Number(sig.pnlUsd) || 0).toFixed(2) +
-              ' (≈ ' + ((sig.pnlUsd || 0) >= 0 ? '+₹' : '-₹') + Math.abs(Math.round((Number(sig.pnlUsd) || 0) * CRYPTO_USD_INR)) + ')' +
+              ' · ' + (pnlInrC >= 0 ? '+₹' : '-₹') + Math.abs(pnlInrC).toFixed(2) +
+              ' (≈ ' + (pnlUsdC >= 0 ? '+$' : '-$') + Math.abs(pnlUsdC).toFixed(2) + ')' +
               (sig.real ? ' (real spot position closed on ' + sig.real.exchangeLabel + ')' : ' (signal only, no money moved)'));
             CRYPTO_AUTO.realizedPct = Math.round((CRYPTO_AUTO.realizedPct + pct) * 100) / 100;
             CRYPTO_AUTO.realizedPnlInr = Math.round(((Number(CRYPTO_AUTO.realizedPnlInr) || 0) + pnlInrC) * 100) / 100;
@@ -6901,10 +6914,6 @@ async function cryptoTick() {
             const qtyEstC = !realQtyC && estQtyC != null;
             const exitPxRaw = (sig.real && sig.real.exit && Number(sig.real.exit.avgPrice) > 0) ? Number(sig.real.exit.avgPrice) : px;
             const exitPxC = Number(exitPxRaw) > 0 ? Number(exitPxRaw) : Number(px);
-            const nCcyC = sig.notionalCcy || (sig.real && sig.real.quote && sig.real.quote !== 'INR' ? 'USD' : 'INR');
-            const pnlInrRaw = nCcyC === 'INR' ? notional * pct / 100 : notional * pct / 100 * CRYPTO_USD_INR;
-            const pnlInrC = Math.round(pnlInrRaw * 100) / 100;
-            const pnlUsdC = Math.round((pnlInrC / CRYPTO_USD_INR) * 100) / 100;
             const holdMinC = sig.at ? Math.max(0, Math.round((nowC - sig.at) / 60000)) : null;
             CRYPTO_AUTO.closed.push({
               short: sig.short, side: sig.side, pct: Math.round(pct * 100) / 100, pnlUsd: pnlUsdC, pnlInr: pnlInrC,
@@ -6924,7 +6933,7 @@ async function cryptoTick() {
                 invested: Math.round((nCcyC === 'INR' ? notional : notional * CRYPTO_USD_INR) * 100) / 100,
                 pnl: pnlInrC, pct: Math.round(pct * 100) / 100, pnlUsd: pnlUsdC,
                 entryAt: sig.at || null, exitAt: nowC, holdMin: holdMinC,
-                real: !!sig.real, reason: why, note: 'Size $' + Number(notional).toFixed(2) + ' (notional)' + (qtyEstC ? ' · est. qty = size ÷ entry (signal only, no real coin bought)' : ''),
+                real: !!sig.real, reason: why, note: 'Size ' + (nCcyC === 'INR' ? '₹' : '$') + Number(notional).toFixed(2) + ' (notional)' + (qtyEstC ? ' · est. qty = size ÷ entry (signal only, no real coin bought)' : ''),
                 dayKey: stmtDayOf(nowC)
               });
             } catch (e) { /* statement record must never block trading */ }
@@ -7068,6 +7077,7 @@ function stmtHoldText(min) {
 }
 function stmtReason(text) {
   const s = String(text || '');
+  if (/7% PROFIT/.test(s)) return '7% PROFIT BOOKED';
   if (/PROFIT LOCK/.test(s)) return 'PROFIT LOCK EXIT';
   if (/TARGET HIT/.test(s)) return 'TARGET HIT';
   if (/STOP HIT|STOP LOSS/.test(s)) return 'STOP LOSS HIT';
