@@ -506,7 +506,9 @@
              const peakPct = Number(sig.peakPct) || 0;
              const lockTxt = lock > 0
                ? 'LOCKED at +' + num(lock) + '% (peak +' + num(peakPct) + '%) — auto exit if profit falls back to +' + num(lock) + '%'
-               : 'Not locked yet — trailing exit starts after peak +0.5% (35% give-back, 25% once peak is +3.5%); hard profit lock starts when peak reaches +7% (then lock = peak − 1%)';
+               : 'AUTO BOOK AT +7% PROFIT — as soon as this trade is up +7%, it books automatically and the slot moves to the next pick. Before that, trailing exit starts after peak +0.5% (35% give-back, 25% once peak is +3.5%).';
+             const profitAt7 = inv * 0.07;
+             const profitAtTgt = (!optReal && tgtPct != null) ? inv * tgtPct / 100 : null;
              const lossTxt = optReal
                ? 'Disaster stop at ₹' + num(sig.real.slTrigger || (Number(sig.real.entry) * 0.75)) + ' premium (−25%) · most you can lose ≈ ₹' + num(inv * 0.25, 0) + ' (premium paid)'
                : (entryPx > 0 && stopPx > 0
@@ -537,6 +539,11 @@
                  <div><em>CURRENT VALUE</em><b>₹${num(curVal, 2)}</b></div>
                  <div><em>RUNNING P&amp;L</em><b class="${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}">${rs(sig.pnlRs || 0)} (${pc(sig.pnlPct || 0)})</b></div>
                  <div><em>PEAK / CONF</em><b>${sig.peak ? '₹' + num(sig.peak) : '—'}${sig.peakPct != null ? ' (' + pc(sig.peakPct) + ')' : ''} · ${sig.conf == null ? '—' : sig.conf + '%'}</b></div>
+               </div>
+               <div class="tr-profit-line ${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}">
+                 <span>RUNNING PROFIT: <b class="run">${rs(sig.pnlRs || 0)} (${pc(sig.pnlPct || 0)})</b></span>
+                 <span>AT +7% AUTO BOOK: <b>+₹${num(profitAt7, 2)}</b></span>
+                 ${profitAtTgt != null ? `<span>AT TARGET ₹${num(tgtPx)}: <b>+₹${num(profitAtTgt, 2)} (${pc(tgtPct)})</b></span>` : ''}
                </div>
                <div class="tr-invest-f">${tm(sig.at)}${optReal && sig.optPct != null ? ' · option ' + pc(sig.optPct) + ' @ prem ₹' + num(sig.real.lastPremium || sig.real.entry) : ''}${lock > 0 ? ' · profit lock +' + num(lock) + '%' : ''}</div>
              </div>
@@ -969,6 +976,11 @@
     const oQty = oQtyReal || (auto.open && Number(auto.open.entry) > 0 && oNotional > 0 ? oNotional / Number(auto.open.entry) : null);
     const oQtyEst = !oQtyReal && oQty != null;
     const oCurVal = oInvestedInr + oInr;
+    const oTgtMove = auto.open && Number(auto.open.entry) > 0 && Number(auto.open.target) > 0
+      ? ((auto.open.side === 'BUY' ? (Number(auto.open.target) - Number(auto.open.entry)) : (Number(auto.open.entry) - Number(auto.open.target))) / Number(auto.open.entry)) * 100
+      : null;
+    const oProfitAt7 = oInvestedInr * 0.07;
+    const oProfitAtTgt = oTgtMove != null ? oInvestedInr * oTgtMove / 100 : null;
     const open = auto.open ? `<div class="cr-open">
         <div class="cr-open-h"><span class="tr-pill ${auto.open.side === 'BUY' ? 'on' : 'off'}">AUTO ${E(auto.open.side)}</span><b>${E(auto.open.short)}</b>
           ${auto.open.real ? `<span class="tr-pill on">REAL · ${E(auto.open.real.exchangeLabel || auto.open.real.exchange || '')}</span>` : ''}
@@ -986,13 +998,18 @@
             <div><em>RUNNING P&amp;L</em><b class="${oInr >= 0 ? 'up' : 'down'}">${rs(oInr)} (${pc(auto.open.pnlPct || 0)})</b></div>
             <div><em>PEAK</em><b>${cryptoPx(auto.open.peak || auto.open.entry)}${oPeak ? ' (' + pc(oPeak) + ')' : ''}</b></div>
           </div>
+          <div class="tr-profit-line ${oInr >= 0 ? 'up' : 'down'}">
+            <span>RUNNING PROFIT: <b class="run">${rs(oInr)} (${pc(auto.open.pnlPct || 0)})</b></span>
+            <span>AT +7% AUTO BOOK: <b>+₹${num(oProfitAt7, 2)}</b></span>
+            ${oProfitAtTgt != null ? `<span>AT TARGET ${cryptoPx(auto.open.target)}: <b>+₹${num(oProfitAtTgt, 2)} (${pc(oTgtMove)})</b></span>` : ''}
+          </div>
           <div class="tr-invest-f">${usd(oUsd)} · ${pc(auto.open.pnlPct || 0)}${oLock ? ' · profit lock +' + num(oLock) + '%' : ''}${auto.open.real ? ' · real spot' : ' · signal (est. qty)'}</div>
         </div>
         <div class="tr-book ${oLock > 0 ? 'locked' : ''}">
           <div class="tr-book-h">CRYPTO PROFIT BOOKING &amp; LOSS PROTECTION</div>
           <div class="tr-book-r"><em>PROFIT LOCK</em><b>${oLock > 0
             ? 'LOCKED at +' + num(oLock) + '% (peak +' + num(oPeak) + '%) — auto exit if profit falls back to +' + num(oLock) + '%'
-            : 'Not locked yet — trail exit starts after peak +0.8% (exits on 35% give-back); hard profit lock starts when peak reaches +7% (then lock = peak − 1%)'}</b></div>
+            : 'AUTO BOOK AT +7% PROFIT — as soon as this coin is up +7%, it books automatically and the engine searches the next coin. Before that, trail exit starts after peak +0.8% (35% give-back).'}</b></div>
           <div class="tr-book-r"><em>STOP / TARGET</em><b><span class="down">Hard stop ${cryptoPx(auto.open.stop)} — auto sells, loss capped</span> · <span class="up">Target ${cryptoPx(auto.open.target)} — auto books when hit</span></b></div>
           <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Auto booked at 23:30 IST (no new entry after 23:00 IST) — never held overnight</b></div>
         </div>
@@ -1508,7 +1525,7 @@
       </div>
       <div class="tr-book" style="margin-top:6px">
         <div class="tr-book-h">PROFIT BOOKING &amp; LOSS PLAN — BEFORE ENTRY (if this setup is taken)</div>
-        <div class="tr-book-r"><em>PROFIT LOCK</em><b>Trailing exit starts after peak +0.5% (35% give-back; 25% once peak is +3.5%); hard profit lock starts at peak +7% → lock = peak − 1%, exits automatically if profit falls to the lock</b></div>
+        <div class="tr-book-r"><em>PROFIT LOCK</em><b>AUTO BOOK AT +7% PROFIT — as soon as the trade is up +7%, profit is booked automatically and the slot moves to the next pick. Before that, trailing exit starts after peak +0.5% (35% give-back; 25% once peak is +3.5%).</b></div>
         <div class="tr-book-r"><em>LOSS LIMIT</em><b class="down">Hard stop ₹${num(lv.stop)} (−${num(riskPct)}%) — exits automatically; size is set so this loss stays inside the per-slot risk budget</b></div>
         <div class="tr-book-r"><em>PROFIT TARGET</em><b class="up">₹${num(lv.t2)} (+${num(rewPct)}%) — auto books when hit</b></div>
         <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Stocks / options auto exit by 15:08 IST · crypto booked at 23:30 IST — nothing carried overnight</b></div>
