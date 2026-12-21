@@ -426,6 +426,9 @@
       } else {
         sn.textContent = "Every connected AI searches the live scan and picks today's strongest stock, option or crypto idea. Runs by itself while AI TRADE is ON.";
       }
+      const aiCfg = ((T.brain && T.brain.ai) || []).filter(x => x.configured);
+      const noAi = (s && s.available === false) || (T.brain && Array.isArray(T.brain.ai) && T.brain.ai.length && !aiCfg.length);
+      if (noAi) sn.innerHTML += ' <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a>';
     }
     const optMode = a.opt === 'mix' ? 'mix' : a.opt ? '1' : '0';
     document.querySelectorAll('#trMode button[data-opt]').forEach(b => {
@@ -1411,7 +1414,7 @@
     const voteRows = votes.map(v => `<div class="br-vote"><b>${E(v.name)}</b><span class="tr-pill ${v.ok ? (v.view === 'BUY' ? 'on' : v.view === 'SELL' ? 'off' : 'warn') : 'off'}">${v.ok ? E(v.view) + ' ' + v.confidence + '%' : 'ERROR'}</span><em>${E(v.ok ? (v.reason || '') : (v.error || ''))}</em></div>`).join('');
     const voteBlock = votes.length
       ? `<div class="br-votes">${voteRows}</div>${av.consensus ? `<div class="tr-note" style="margin-top:5px">Consensus: <b>${E(av.consensus.view)} ${av.consensus.confidence}%</b> · ${E(av.consensus.note || '')}</div>` : ''}`
-      : `<div class="tr-note">${av && av.available === false ? 'No AI keys configured — add keys on the AI setup page to make GPT / Claude / Gemini / Grok / Llama vote on this pick.' : 'Asking the AIs for their vote…'}</div>`;
+      : `<div class="tr-note">${av && av.available === false ? 'No AI keys configured — add keys on the AI setup page to make GPT / Claude / Gemini / Grok / Llama vote on this pick. <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a>' : 'Asking the AIs for their vote…'}</div>`;
     let searchBlock = '';
     if (srch) {
       const sc = Array.isArray(srch.candidates) ? srch.candidates : [];
@@ -1429,7 +1432,7 @@
       searchBlock = `<div class="br-sec">AI SEARCH · ALL AIs · BEST FOR TODAY <small>${srch.at ? tm(srch.at) : ''}</small></div>
         <div class="tr-note" style="margin-bottom:5px">${srch.available
           ? E(okProv.map(p => p.name + ' → best: ' + (p.best || '—') + ' (' + p.confidence + '%)').join(' · '))
-          : 'No AI keys configured yet — the built-in quant engine ranked this list. Add keys on the AI setup page (one OpenRouter key can run GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama).'}</div>
+          : 'No AI keys configured yet — the built-in quant engine ranked this list. Add keys on the AI setup page (one OpenRouter key can run GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama). <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a>'}</div>
         <div class="br-search">${rows || '<div class="tr-empty">No clean candidate in the scan right now.</div>'}</div>
         ${badProv.length ? `<div class="tr-note" style="margin-top:4px">Skipped with error: ${E(badProv.map(p => p.name + ' (' + (p.error || 'error') + ')').join(' · '))}</div>` : ''}
         ${srch.note ? `<div class="tr-note" style="margin-top:4px">${E(srch.note)}</div>` : ''}`;
