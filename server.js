@@ -166,7 +166,7 @@ app.use((req, res, next) => {
   const protectedApi = p === '/api/autopilot' || p.startsWith('/api/autopilot/') || p === '/api/ledger' ||
     p.startsWith('/api/trade/') || p.startsWith('/api/ai/') || p.startsWith('/api/kite/') ||
     p.startsWith('/api/upstox/') || p.startsWith('/api/broker/') || p.startsWith('/api/crypto/auto') ||
-    p.startsWith('/api/crypto/exchange') || p.startsWith('/api/report');
+    p.startsWith('/api/crypto/exchange') || p.startsWith('/api/report') || p.startsWith('/api/statement');
   if (!protectedApi) return next();
   if (AUTH.checkReq(req)) return next();
   res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
@@ -4498,6 +4498,8 @@ app.post('/api/ledger', (req, res) => {
   }
   LEDGER.entries.push({ at: Date.now(), action, amount, capitalAfter: LEDGER.capital });
   saveLedger();
+  // Mirror capital in / out into the permanent account statement.
+  try { stmtAddFund(LEDGER.entries[LEDGER.entries.length - 1]); } catch (e) { /* ignore */ }
   // Keep the auto-pilot sizing in step with the record (deposit / withdraw / set).
   try {
     const prevCap = Number(AUTO.capital) || 0;
@@ -5270,7 +5272,9 @@ async function autoOpenSignal(pick, slotCapital) {
 
   if (!(qty >= 1)) qty = 1; // real option path always has lots × lotSize >= 1
   const sig = {
-    symbol: pick.symbol, exchange: pick.exchange, side: pick.decision, qty,
+    symbol: pick.symbol, name: pick.name || pick.symbol, exchange: pick.exchange, side: pick.decision, qty,
+    lots: (opt && real && real.opt) ? (real.lots || (real.lotSize ? Math.max(1, Math.round(qty / real.lotSize)) : null)) : null,
+    lotSize: (opt && real && real.opt) ? (real.lotSize || opt.lotSize || 1) : 1,
     entry: real ? +real.entry.toFixed(2) : +lv.entry.toFixed(2),
     uEntry: +lv.entry.toFixed(2),
     stop: +lv.stop.toFixed(2),
@@ -5467,6 +5471,45 @@ async function autoClose(sig, pct, text) {
     note: String(text || '').slice(0, 160)
   });
   if (AUTO.closedTrades.length > 40) AUTO.closedTrades = AUTO.closedTrades.slice(-40);
+  // Permanent account statement record (data/statement.json): full entry/exit
+  // detail so the 6-year statement shows which day, which stock / option,
+  // buy price, sell price, qty, lots and exact rupee profit / loss.
+  try {
+    const nowS = Date.now();
+    const isOpt = !!(sig.opt || (sig.real && sig.real.opt));
+    const optMeta = sig.opt || (sig.real && sig.real.contract) || {};
+    const optReal = !!(sig.real && sig.real.opt);
+    const lotsS = isOpt ? (optReal ? ((sig.real.lots) || (sig.real.lotSize && sig.qty ? Math.max(1, Math.round(sig.qty / sig.real.lotSize)) : null)) : null) : null;
+    const lotSizeS = isOpt ? (optReal ? ((sig.real.lotSize) || optMeta.lotSize || 1) : null) : 1;
+    let sEntry = 0, sExit = 0, contractS = '';
+    if (isOpt) {
+      sEntry = Number(optReal ? sig.real.entry : sig.entry) || 0;
+      if (optReal) {
+        sExit = optExitPx > 0 ? optExitPx : (Number(sig.real.lastPremium) || sEntry * (1 + pct / 100));
+        contractS = sig.real.tradingsymbol || optMeta.tradingsymbol || '';
+      } else {
+        sExit = Number(sig.last) > 0 && Number(sig.entry) > 0 ? Number(sig.entry) * (1 + pct / 100) : 0;
+        contractS = (optMeta.tradingsymbol || ((optMeta.underlying || sig.symbol) + ' ' + (optMeta.strike || '') + ' ' + (optMeta.type || ''))).trim() + ' (signal)';
+      }
+    } else {
+      sEntry = Number(sig.real ? sig.real.entry : sig.entry) || Number(sig.entry) || 0;
+      sExit = Number(sig.last) > 0 ? Number(sig.last) : sEntry * (1 + (sig.side === 'LONG' ? pct : -pct) / 100);
+    }
+    const holdMinS = sig.at ? Math.max(0, Math.round((nowS - sig.at) / 60000)) : null;
+    const r2 = v => Math.round((Number(v) || 0) * 100) / 100;
+    stmtAddTrade({
+      market: isOpt ? 'OPTION' : 'STOCK', kind: isOpt ? 'OPTION' : 'STOCK',
+      symbol: sig.symbol, name: sig.name || sig.symbol, exchange: sig.exchange || '',
+      contract: contractS,
+      side: sig.side, action: isOpt ? ('BUY ' + ((sig.real && sig.real.opt && sig.real.contract && sig.real.contract.type) || optMeta.type || 'OPTION')) : (sig.side === 'LONG' ? 'BUY (LONG)' : 'SELL (SHORT)'),
+      qty: Number(sig.qty) || null, lots: lotsS, lotSize: lotSizeS,
+      entry: r2(sEntry), exit: r2(sExit),
+      invested: r2(sig.invested), pnl, pct: Math.round(pct * 100) / 100, pnlUsd: null,
+      entryAt: sig.at || null, exitAt: nowS, holdMin: holdMinS,
+      real: !!sig.real, reason: stmtReason(text), note: String(text || '').slice(0, 200),
+      dayKey: stmtDayOf(nowS)
+    });
+  } catch (e) { /* statement record must never block trading */ }
   AUTO.lastClosed = { key: sig.symbol + ':' + sig.side, at: Date.now() };
   AUTO.realizedPct = Math.round((AUTO.realizedPct + pct) * 100) / 100;
   AUTO.tradesClosed++;
@@ -6545,6 +6588,11 @@ app.get('/api/crypto/board', async (req, res) => {
 /* Crypto auto-signal tracker (analysis only — no real order is sent). */
 const CRYPTO_AUTO_PATH = path.join(__dirname, 'data', 'crypto-auto.json');
 const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, realizedPnlUsd: 0, closed: [], dayKey: '', lastRun: 0 };
+// Daily rule for crypto as well: no overnight hold. No new crypto entry after
+// 23:00 IST and any open crypto position is booked at 23:30 IST (IST day
+// resets at midnight, so the next day starts fresh).
+const CRYPTO_DAY_CUTOFF_MIN = 23 * 60 + 30;
+const CRYPTO_NO_NEW_MIN = 23 * 60;
 const CRYPTO_USD_INR = 88;
 function loadCryptoAuto() {
   try {
@@ -6591,13 +6639,18 @@ function cryptoAutoStatus() {
       autoReal: ex.autoReal, tradeQuote: ex.tradeQuote, quoteLabel: ex.quoteLabel
     },
     note: real
-      ? 'Crypto auto: AI signals place REAL SPOT buy orders on your own ' + ex.label + ' account, and sell automatically on target / stop / trail. Spot only — no futures, options or leverage. 30% tax + 1% TDS applies.'
-      : 'Crypto auto signals are analysis only — no real order is sent. To make them real, connect your own exchange API key (right column) and switch AUTO REAL TRADES ON. Crypto options/derivatives are not permitted for Indian residents under FEMA.'
+      ? 'Crypto auto: AI signals place REAL SPOT buy orders on your own ' + ex.label + ' account, and sell automatically on target / stop / trail / profit lock. Daily rule: nothing is held overnight — any open crypto position is booked at 23:30 IST and no new entry after 23:00 IST. Spot only — no futures, options or leverage. 30% tax + 1% TDS applies.'
+      : 'Crypto auto signals are analysis only — no real order is sent. To make them real, connect your own exchange API key (right column) and switch AUTO REAL TRADES ON. Daily rule: signals are booked at 23:30 IST, nothing held overnight. Crypto options/derivatives are not permitted for Indian residents under FEMA.',
+    dailyClose: { closeAtIST: '23:30', noNewEntryAfterIST: '23:00' }
   };
 }
+let cryptoBusy = false;
 async function cryptoTick() {
+  if (cryptoBusy) return;
   const hasRealOpen = !!(CRYPTO_AUTO.open && CRYPTO_AUTO.open.real);
-  if (!CRYPTO_AUTO.on && !hasRealOpen) return;
+  const exitWanted = !!(CRYPTO_AUTO.open && CRYPTO_AUTO.open.exitPending);
+  if (!CRYPTO_AUTO.on && !hasRealOpen && !exitWanted) return;
+  cryptoBusy = true;
   try {
     if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; CRYPTO_AUTO.realizedPnlUsd = 0; CRYPTO_AUTO.closed = []; }
     const board = await cryptoBoard();
@@ -6622,6 +6675,7 @@ async function cryptoTick() {
         sig.pnlUsd = Math.round(notional * pct / 100 * 100) / 100;
         if (!(sig.peak > 0) || (long ? px > sig.peak : px < sig.peak)) sig.peak = px;
         const peakPct = long ? ((sig.peak - sig.entry) / sig.entry) * 100 : ((sig.entry - sig.peak) / sig.entry) * 100;
+        sig.peakPct = +peakPct.toFixed(2);
         const giveBack = peakPct - pct;
         const hitTarget = long ? px >= sig.target : px <= sig.target;
         const hitStop = long ? px <= sig.stop : px >= sig.stop;
@@ -6630,8 +6684,12 @@ async function cryptoTick() {
         sig.lockPct = profitLock ? +profitLock.toFixed(2) : 0;
         const lockHit = profitLock > 0 && pct <= profitLock;
         const trail = peakPct >= 0.8 && giveBack >= Math.max(0.3, peakPct * 0.35) && pct > 0;
-        if (hitTarget || hitStop || lockHit || trail || sig.exitPending) {
-          const why = sig.exitReason || (hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : 'TRAIL EXIT');
+        // DAILY RULE for crypto too: nothing is held overnight. Open crypto
+        // positions are booked at 23:30 IST (target / stop / trail / profit
+        // lock still exit earlier when hit) and no new entry after 23:00 IST.
+        const dailyExit = istMinute() >= CRYPTO_DAY_CUTOFF_MIN;
+        if (hitTarget || hitStop || lockHit || trail || sig.exitPending || dailyExit) {
+          const why = sig.exitReason || (hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : trail ? 'TRAIL EXIT' : 'DAILY CLOSE 23:30 IST (no overnight hold)');
           let closed = true;
           if (sig.real) {
             closed = false;
@@ -6662,8 +6720,35 @@ async function cryptoTick() {
             CRYPTO_AUTO.realizedPct = Math.round((CRYPTO_AUTO.realizedPct + pct) * 100) / 100;
             CRYPTO_AUTO.realizedPnlUsd = Math.round(((Number(CRYPTO_AUTO.realizedPnlUsd) || 0) + (Number(sig.pnlUsd) || 0)) * 100) / 100;
             if (!Array.isArray(CRYPTO_AUTO.closed)) CRYPTO_AUTO.closed = [];
-            CRYPTO_AUTO.closed.push({ short: sig.short, side: sig.side, pct: Math.round(pct * 100) / 100, pnlUsd: Number(sig.pnlUsd) || 0, at: Date.now(), real: !!sig.real, why });
+            const nowC = Date.now();
+            const realQtyC = sig.real ? (Number(sig.real.qty) || (sig.real.exit && Number(sig.real.exit.qty)) || null) : null;
+            const exitPxRaw = (sig.real && sig.real.exit && Number(sig.real.exit.avgPrice) > 0) ? Number(sig.real.exit.avgPrice) : px;
+            const exitPxC = Number(exitPxRaw) > 0 ? Number(exitPxRaw) : Number(px);
+            const pnlUsdC = Math.round((Number(sig.pnlUsd) || 0) * 100) / 100;
+            const pnlInrC = Math.round(pnlUsdC * CRYPTO_USD_INR * 100) / 100;
+            const holdMinC = sig.at ? Math.max(0, Math.round((nowC - sig.at) / 60000)) : null;
+            CRYPTO_AUTO.closed.push({
+              short: sig.short, side: sig.side, pct: Math.round(pct * 100) / 100, pnlUsd: pnlUsdC, pnlInr: pnlInrC,
+              at: nowC, real: !!sig.real, why, entry: Number(sig.entry) || 0, exit: exitPxC, notional: notional,
+              qty: realQtyC, entryAt: sig.at || null, holdMin: holdMinC
+            });
             if (CRYPTO_AUTO.closed.length > 20) CRYPTO_AUTO.closed = CRYPTO_AUTO.closed.slice(-20);
+            // Permanent account statement record for crypto too.
+            try {
+              stmtAddTrade({
+                market: 'CRYPTO', kind: 'CRYPTO', symbol: sig.short, name: sig.name || sig.short,
+                exchange: sig.real ? (sig.real.exchangeLabel || sig.real.exchange || 'Crypto spot') : 'Crypto spot (signal)',
+                contract: '', side: sig.side, action: sig.side === 'BUY' ? 'BUY (SPOT)' : 'SELL / SHORT',
+                qty: realQtyC, lots: null, lotSize: null,
+                entry: Math.round((Number(sig.entry) || 0) * 1000000) / 1000000,
+                exit: Math.round(exitPxC * 1000000) / 1000000,
+                invested: Math.round(notional * CRYPTO_USD_INR * 100) / 100,
+                pnl: pnlInrC, pct: Math.round(pct * 100) / 100, pnlUsd: pnlUsdC,
+                entryAt: sig.at || null, exitAt: nowC, holdMin: holdMinC,
+                real: !!sig.real, reason: why, note: 'Size $' + Number(notional).toFixed(2) + ' (notional)',
+                dayKey: stmtDayOf(nowC)
+              });
+            } catch (e) { /* statement record must never block trading */ }
             CRYPTO_AUTO.open = null;
             if (sig.real) justClosedReal = true;
           } else if (sig.real) {
@@ -6672,7 +6757,7 @@ async function cryptoTick() {
         }
       }
     }
-    if (!CRYPTO_AUTO.open && CRYPTO_AUTO.on && !justClosedReal) {
+    if (!CRYPTO_AUTO.open && CRYPTO_AUTO.on && !justClosedReal && istMinute() < CRYPTO_NO_NEW_MIN) {
       // Auto picks only from the top 60 coins by market cap (liquid, less scam risk).
       let best = coins.slice(0, 60).filter(c => c.signal && (c.signal.side === 'BUY' || c.signal.side === 'SELL') && c.signal.conf >= 60)
         .sort((a, b) => b.signal.conf - a.signal.conf)[0];
@@ -6725,9 +6810,414 @@ async function cryptoTick() {
     CRYPTO_AUTO.lastRun = Date.now();
     saveCryptoAuto();
   } catch (e) { /* feed down: retry next tick */ }
+  finally { cryptoBusy = false; }
 }
 loadCryptoAuto();
+/* ------------------------------------------------------------------
+   ACCOUNT STATEMENT (data/statement.json, mode 0600)
+   Permanent server-side record of every closed trade (stock, option,
+   crypto), every open position (live P&L + holding time / HOLD) and
+   capital in/out (from the capital record). Nothing is deleted, so a
+   today / 7-day / 30-day / 1-year / 6-year / custom date-range statement
+   can be viewed or downloaded any time as CSV (Excel) or printable
+   HTML / PDF. No fake past is created — the record starts when this
+   feature is switched on and grows with every trade.
+   ------------------------------------------------------------------ */
+const STMT_PATH = path.join(__dirname, 'data', 'statement.json');
+const STMT = { trades: [], funds: [] };
+function stmtDayOf(at) { return new Date(Number(at) + 19800000).toISOString().slice(0, 10); }
+function stmtIstTime(at) { return new Date(Number(at) + 19800000).toISOString().slice(11, 19); }
+function stmtEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function stmtSave() {
+  try {
+    fs.mkdirSync(path.dirname(STMT_PATH), { recursive: true });
+    fs.writeFileSync(STMT_PATH, JSON.stringify({ version: 1, savedAt: Date.now(), trades: STMT.trades, funds: STMT.funds }), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+function stmtHoldText(min) {
+  if (min == null || !isFinite(min)) return '—';
+  const m = Math.max(0, Math.floor(Number(min)));
+  if (m < 1) return 'under 1m';
+  if (m < 60) return m + 'm';
+  if (m < 1440) return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+  return Math.floor(m / 1440) + 'd ' + Math.floor((m % 1440) / 60) + 'h';
+}
+function stmtReason(text) {
+  const s = String(text || '');
+  if (/PROFIT LOCK/.test(s)) return 'PROFIT LOCK EXIT';
+  if (/TARGET HIT/.test(s)) return 'TARGET HIT';
+  if (/STOP HIT|STOP LOSS/.test(s)) return 'STOP LOSS HIT';
+  if (/TREND TURN|TRAIL/.test(s)) return 'TRAIL / TREND TURN EXIT';
+  if (/ROTATE/.test(s)) return 'ROTATE EXIT (no momentum)';
+  if (/MANUAL EXIT|you booked/.test(s)) return 'MANUAL EXIT (you pressed exit)';
+  if (/SAME-DAY|closing|earlier day/i.test(s)) return 'SAME-DAY EXIT';
+  if (/KILL/.test(s)) return 'KILL ALL';
+  return s.replace(/\s+/g, ' ').slice(0, 70);
+}
+function stmtLoad() {
+  try {
+    const j = JSON.parse(fs.readFileSync(STMT_PATH, 'utf8'));
+    if (j && Array.isArray(j.trades)) STMT.trades = j.trades.filter(t => t && t.exitAt && t.market);
+    if (j && Array.isArray(j.funds)) STMT.funds = j.funds.filter(f => f && f.at);
+  } catch (e) { /* first run */ }
+  // Capital in / out seed from the capital record (set / deposit / withdraw).
+  if (!STMT.funds.length) {
+    (LEDGER.entries || []).forEach(e => {
+      if (['set', 'deposit', 'withdraw'].includes(e.action)) STMT.funds.push({ at: e.at, action: e.action, amount: Number(e.amount) || 0, capitalAfter: Number(e.capitalAfter) || 0 });
+    });
+  }
+  // Seed closed trades booked before the statement existed (today).
+  const have = new Set(STMT.trades.map(t => t.market + '|' + t.symbol + '|' + t.exitAt + '|' + t.pnl));
+  (AUTO.closedTrades || []).forEach(x => {
+    if (!x || !x.at) return;
+    const mk = x.opt ? 'OPTION' : 'STOCK';
+    const key = mk + '|' + x.symbol + '|' + x.at + '|' + (Number(x.pnl) || 0);
+    if (have.has(key)) return;
+    have.add(key);
+    STMT.trades.push({
+      id: 'seed-' + mk + '-' + x.at, market: mk, kind: mk, symbol: x.symbol, name: x.name || x.symbol, exchange: x.exchange || '',
+      contract: '', side: x.side || '', action: x.side === 'LONG' ? 'BUY (LONG)' : 'SELL (SHORT)', qty: null, lots: null, lotSize: 1,
+      entry: null, exit: null, invested: Number(x.invested) || 0, pnl: Math.round((Number(x.pnl) || 0) * 100) / 100,
+      pct: Number(x.pct) || 0, pnlUsd: null, entryAt: null, exitAt: x.at, holdMin: null, real: !!x.real,
+      reason: String(x.note || '').slice(0, 100), dayKey: stmtDayOf(x.at), seeded: true
+    });
+  });
+  (CRYPTO_AUTO.closed || []).forEach(x => {
+    if (!x || !x.at) return;
+    const usd = Number(x.pnlUsd) || 0;
+    const pnl = Math.round(usd * CRYPTO_USD_INR * 100) / 100;
+    const key = 'CRYPTO|' + x.short + '|' + x.at + '|' + pnl;
+    if (have.has(key)) return;
+    have.add(key);
+    STMT.trades.push({
+      id: 'seed-CRYPTO-' + x.at, market: 'CRYPTO', kind: 'CRYPTO', symbol: x.short, name: x.short, exchange: 'Crypto spot',
+      contract: '', side: x.side || '', action: x.side || '', qty: null, lots: null, lotSize: null, entry: null, exit: null,
+      invested: 0, pnl, pct: Number(x.pct) || 0, pnlUsd: usd, entryAt: null, exitAt: x.at, holdMin: null, real: !!x.real,
+      reason: String(x.why || '').slice(0, 100), dayKey: stmtDayOf(x.at), seeded: true
+    });
+  });
+  stmtSave();
+}
+function stmtAddTrade(rec) {
+  if (!rec || !rec.symbol) return;
+  const exitAt = Number(rec.exitAt) || Date.now();
+  const pnl = Math.round((Number(rec.pnl) || 0) * 100) / 100;
+  const dup = STMT.trades.some(t => t.market === rec.market && t.symbol === rec.symbol && t.exitAt === exitAt && Math.abs((Number(t.pnl) || 0) - pnl) < 0.005);
+  if (dup) return;
+  STMT.trades.push(Object.assign({
+    id: rec.market + '-' + exitAt + '-' + Math.random().toString(36).slice(2, 7),
+    exitAt, pnl, dayKey: stmtDayOf(exitAt), status: rec.status || 'CLOSED'
+  }, rec));
+  stmtSave();
+}
+function stmtAddFund(rec) {
+  if (!rec || !rec.action) return;
+  STMT.funds.push({
+    at: Number(rec.at) || Date.now(), action: rec.action,
+    amount: Math.round((Number(rec.amount) || 0) * 100) / 100,
+    capitalAfter: Math.round((Number(rec.capitalAfter) || 0) * 100) / 100
+  });
+  stmtSave();
+}
+function stmtRange(q) {
+  q = q || {};
+  const rawM = String(q.market || 'all').toLowerCase();
+  const market = ['all', 'stock', 'crypto'].includes(rawM) ? rawM : 'all';
+  const okDate = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+  let from = okDate(q.from) ? String(q.from) : '';
+  const to = okDate(q.to) ? String(q.to) : stmtDayOf(Date.now());
+  let range = String(q.range || '').toLowerCase();
+  if (!from) {
+    if (!['today', '7d', '30d', '1y', '6y'].includes(range)) range = '6y';
+    const t = Date.now();
+    if (range === 'today') from = stmtDayOf(t);
+    else if (range === '7d') from = stmtDayOf(t - 6 * 86400000);
+    else if (range === '30d') from = stmtDayOf(t - 29 * 86400000);
+    else {
+      const d = new Date(t + 19800000);
+      d.setUTCFullYear(d.getUTCFullYear() - (range === '6y' ? 6 : 1));
+      from = d.toISOString().slice(0, 10);
+    }
+  } else range = 'custom';
+  return { market, from, to, range };
+}
+function stmtOpenRows(market) {
+  const out = [];
+  const now = Date.now();
+  (AUTO.positions || []).forEach(p => {
+    if (market === 'crypto') return;
+    const mk = (p.opt || (p.real && p.real.opt)) ? 'OPTION' : 'STOCK';
+    const inv = Number(p.invested) || ((Number(p.qty) || 0) * (Number(p.entry) || 0));
+    const pnl = Number.isFinite(Number(p.pnlRs)) ? Number(p.pnlRs) : inv * (Number(p.pnlPct) || 0) / 100;
+    const holdMin = p.at ? Math.max(0, Math.round((now - p.at) / 60000)) : null;
+    const omin = p.opt || {};
+    const isHold = holdMin != null && holdMin >= 1440;
+    const optRealO = !!(p.real && p.real.opt);
+    const lotSizeO = optRealO ? ((p.real && p.real.lotSize) || omin.lotSize || 1) : (mk === 'STOCK' ? 1 : null);
+    const lotsO = optRealO ? ((p.real && p.real.lots) || (lotSizeO ? Math.max(1, Math.round((Number(p.qty) || 0) / lotSizeO)) : null)) : null;
+    out.push({
+      market: mk, symbol: p.symbol, name: p.name || p.symbol, exchange: p.exchange || '',
+      contract: (p.real && p.real.tradingsymbol) || omin.tradingsymbol || '',
+      side: p.side, action: mk === 'OPTION' ? ('BUY ' + ((p.real && p.real.contract && p.real.contract.type) || omin.type || 'OPTION')) : (p.side === 'LONG' ? 'BUY (LONG)' : 'SELL (SHORT)'),
+      qty: Number(p.qty) || 0, lots: lotsO, lotSize: lotSizeO,
+      entry: Number(p.real ? p.real.entry : p.entry) || 0, last: Number(p.last) || Number(p.real ? p.real.entry : p.entry) || 0,
+      invested: Math.round(inv * 100) / 100, pnl: Math.round(pnl * 100) / 100, pct: Math.round((Number(p.pnlPct) || 0) * 100) / 100, pnlUsd: null,
+      entryAt: p.at || null, holdMin, holdText: stmtHoldText(holdMin), status: isHold ? 'HOLD' : 'OPEN', real: !!p.real,
+      stop: p.stop, target: p.t2 || p.t1, note: isHold ? 'Kept more than 1 day — HOLD (same-day rule exits by 15:08 IST normally)' : 'Running since entry'
+    });
+  });
+  const c = CRYPTO_AUTO.open;
+  if (c && market !== 'stock') {
+    const holdMin = c.at ? Math.max(0, Math.round((now - c.at) / 60000)) : null;
+    const usd = Number(c.pnlUsd) || 0;
+    const notional = Number(c.notional) || 0;
+    const isHold = holdMin != null && holdMin >= 1440;
+    out.push({
+      market: 'CRYPTO', symbol: c.short, name: c.name || c.short, exchange: (c.real && c.real.exchangeLabel) || 'Crypto spot (signal)',
+      contract: '', side: c.side, action: c.side, qty: (c.real && (c.real.qty || (c.real.exit && c.real.exit.qty))) || null, lots: null, lotSize: null,
+      entry: Number(c.entry) || 0, last: Number(c.last) || Number(c.entry) || 0, invested: Math.round(notional * CRYPTO_USD_INR * 100) / 100,
+      pnl: Math.round(usd * CRYPTO_USD_INR * 100) / 100, pct: Math.round((Number(c.pnlPct) || 0) * 100) / 100, pnlUsd: Math.round(usd * 100) / 100,
+      entryAt: c.at || null, holdMin, holdText: stmtHoldText(holdMin), status: isHold ? 'HOLD' : 'OPEN', real: !!c.real,
+      stop: c.stop, target: c.target, note: 'Size $' + notional.toFixed(2) + (c.lockPct ? ' · profit lock +' + c.lockPct + '%' : '') + (isHold ? ' · kept more than 1 day — HOLD' : '')
+    });
+  }
+  return out;
+}
+function stmtData(q) {
+  const f = stmtRange(q);
+  const inMkt = t => f.market === 'all' || (f.market === 'crypto' ? t.market === 'CRYPTO' : (t.market === 'STOCK' || t.market === 'OPTION'));
+  const inDay = d => (!f.from || d >= f.from) && (!f.to || d <= f.to);
+  const trades = STMT.trades.filter(t => inMkt(t) && inDay(t.dayKey || stmtDayOf(t.exitAt))).sort((a, b) => (b.exitAt || 0) - (a.exitAt || 0));
+  const r2 = v => Math.round((Number(v) || 0) * 100) / 100;
+  const byDay = new Map();
+  trades.forEach(t => {
+    const d = t.dayKey || stmtDayOf(t.exitAt);
+    if (!byDay.has(d)) byDay.set(d, { date: d, total: 0, stock: 0, option: 0, crypto: 0, cryptoUsd: 0, trades: 0, wins: 0, losses: 0, rows: [] });
+    const day = byDay.get(d);
+    const pnl = Number(t.pnl) || 0;
+    day.total += pnl; day.trades++;
+    if (t.market === 'CRYPTO') { day.crypto += pnl; day.cryptoUsd += Number(t.pnlUsd) || 0; }
+    else if (t.market === 'OPTION') day.option += pnl; else day.stock += pnl;
+    if (pnl > 0) day.wins++; else if (pnl < 0) day.losses++;
+    day.rows.push(t);
+  });
+  const days = Array.from(byDay.values()).sort((a, b) => b.date.localeCompare(a.date)).map(d => ({
+    date: d.date, total: r2(d.total), stock: r2(d.stock), option: r2(d.option), crypto: r2(d.crypto), cryptoUsd: r2(d.cryptoUsd),
+    trades: d.trades, wins: d.wins, losses: d.losses, rows: d.rows
+  }));
+  let net = 0, stockPnl = 0, optionPnl = 0, cryptoPnl = 0, cryptoUsd = 0, wins = 0, losses = 0;
+  trades.forEach(t => {
+    const pnl = Number(t.pnl) || 0; net += pnl;
+    if (t.market === 'CRYPTO') { cryptoPnl += pnl; cryptoUsd += Number(t.pnlUsd) || 0; }
+    else if (t.market === 'OPTION') optionPnl += pnl; else stockPnl += pnl;
+    if (pnl > 0) wins++; else if (pnl < 0) losses++;
+  });
+  const profitDays = days.filter(d => d.total > 0.005);
+  const lossDays = days.filter(d => d.total < -0.005);
+  const best = profitDays.slice().sort((a, b) => b.total - a.total)[0] || null;
+  const worst = lossDays.slice().sort((a, b) => a.total - b.total)[0] || null;
+  const funds = STMT.funds
+    .filter(x => { const d = stmtDayOf(x.at); return (!f.from || d >= f.from) && d <= f.to; })
+    .sort((a, b) => b.at - a.at)
+    .map(x => ({ at: x.at, action: x.action, amount: r2(x.amount), capitalAfter: r2(x.capitalAfter) }));
+  const totalIn = funds.filter(x => x.action === 'deposit' || x.action === 'set').reduce((a, x) => a + x.amount, 0);
+  const totalOut = funds.filter(x => x.action === 'withdraw').reduce((a, x) => a + x.amount, 0);
+  const open = stmtOpenRows(f.market);
+  const openPnl = open.reduce((a, x) => a + (Number(x.pnl) || 0), 0);
+  const openPnlUsd = open.filter(x => x.market === 'CRYPTO').reduce((a, x) => a + (Number(x.pnlUsd) || 0), 0);
+  return {
+    ok: true, generatedAt: Date.now(), filters: f,
+    summary: {
+      trades: trades.length, wins, losses, winRate: (wins + losses) ? Math.round((wins / (wins + losses)) * 1000) / 10 : 0,
+      netPnl: r2(net), stockPnl: r2(stockPnl), optionPnl: r2(optionPnl), cryptoPnl: r2(cryptoPnl), cryptoPnlUsd: r2(cryptoUsd),
+      profitDays: profitDays.length, lossDays: lossDays.length, tradingDays: days.length,
+      bestDay: best ? { date: best.date, pnl: best.total } : null, worstDay: worst ? { date: worst.date, pnl: worst.total } : null,
+      avgDayPnl: days.length ? r2(net / days.length) : 0,
+      totalIn: r2(totalIn), totalOut: r2(totalOut), capitalNow: r2(LEDGER.capital),
+      openCount: open.length, openPnl: r2(openPnl), openPnlUsd: r2(openPnlUsd),
+      from: f.from, to: f.to, market: f.market, range: f.range
+    },
+    days, trades, open, funds,
+    note: 'Permanent statement record (' + STMT.trades.length + ' closed trades saved). Every closed stock / option / crypto trade, every open position (live P&L + holding time / HOLD) and capital in/out is saved automatically on the server. The record starts when this feature is switched on and is never deleted, so the 6-year view fills up as trading continues. Crypto ₹ = USD × ' + CRYPTO_USD_INR + '. SIGNAL = analysis only (no money moved); REAL = order actually placed through your broker / exchange.'
+  };
+}
+function stmtCsvCell(v) { const s = String(v == null ? '' : v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+function stmtCsv(q) {
+  const d = stmtData(q);
+  const head = ['Date (IST)', 'Time (IST)', 'Record', 'Market', 'Symbol', 'Name', 'Exchange / Contract', 'Action / Side', 'Qty', 'Lots', 'Lot Size', 'Buy / Entry Price', 'Sell / Current Price', 'Invested (INR)', 'P&L (INR)', 'P&L %', 'P&L (USD)', 'Bought At (IST)', 'Sold / Now At (IST)', 'Holding', 'Status', 'Real / Signal', 'Capital In/Out (INR)', 'Capital After (INR)', 'Reason / Note'];
+  const n2 = v => (v == null || v === '' || !isFinite(v)) ? '' : Number(v).toFixed(2);
+  const rowOf = obj => { const r = new Array(head.length).fill(''); Object.keys(obj).forEach(k => { const i = Number(k); if (i >= 0 && i < head.length) r[i] = obj[k]; }); return r.map(stmtCsvCell).join(','); };
+  const lines = [head.map(stmtCsvCell).join(',')];
+  d.trades.forEach(t => {
+    const bought = t.entryAt ? stmtDayOf(t.entryAt) + ' ' + stmtIstTime(t.entryAt) : '';
+    lines.push(rowOf({
+      0: t.dayKey || stmtDayOf(t.exitAt), 1: stmtIstTime(t.exitAt), 2: 'TRADE', 3: t.market, 4: t.symbol, 5: t.name || t.symbol,
+      6: t.contract ? (t.contract + ' · ' + (t.exchange || '')) : (t.exchange || ''), 7: t.action || t.side || '',
+      8: t.qty == null ? '' : t.qty, 9: t.lots == null ? '' : t.lots, 10: t.lotSize == null ? '' : t.lotSize,
+      11: n2(t.entry), 12: n2(t.exit), 13: n2(t.invested), 14: n2(t.pnl), 15: n2(t.pct), 16: n2(t.pnlUsd),
+      17: bought, 18: stmtDayOf(t.exitAt) + ' ' + stmtIstTime(t.exitAt),
+      19: t.holdMin == null ? '' : stmtHoldText(t.holdMin) + (t.holdMin >= 1440 ? ' HOLD' : ''), 20: t.status || 'CLOSED',
+      21: t.real ? 'REAL' : 'SIGNAL', 24: [t.reason || '', t.note || ''].filter(Boolean).join(' — ')
+    }));
+  });
+  d.open.forEach(o => {
+    lines.push(rowOf({
+      0: o.entryAt ? stmtDayOf(o.entryAt) : '', 1: o.entryAt ? stmtIstTime(o.entryAt) : '', 2: 'OPEN', 3: o.market, 4: o.symbol, 5: o.name || o.symbol,
+      6: o.contract ? (o.contract + ' · ' + (o.exchange || '')) : (o.exchange || ''), 7: o.action || o.side || '',
+      8: o.qty == null ? '' : o.qty, 9: o.lots == null ? '' : o.lots, 10: o.lotSize == null ? '' : o.lotSize,
+      11: n2(o.entry), 12: n2(o.last), 13: n2(o.invested), 14: n2(o.pnl), 15: n2(o.pct), 16: n2(o.pnlUsd),
+      17: o.entryAt ? stmtDayOf(o.entryAt) + ' ' + stmtIstTime(o.entryAt) : '', 18: stmtDayOf(Date.now()) + ' ' + stmtIstTime(Date.now()),
+      19: o.holdText || '', 20: o.status || 'OPEN', 21: o.real ? 'REAL' : 'SIGNAL', 24: 'Still open · running P&L at download time' + (o.note ? ' — ' + o.note : '')
+    }));
+  });
+  d.funds.forEach(x => {
+    lines.push(rowOf({
+      0: stmtDayOf(x.at), 1: stmtIstTime(x.at), 2: 'CAPITAL', 3: 'CASH', 4: String(x.action || '').toUpperCase(), 5: 'Capital record',
+      7: String(x.action || '').toUpperCase(), 18: stmtDayOf(x.at) + ' ' + stmtIstTime(x.at), 20: 'RECORD', 21: '',
+      22: x.action === 'withdraw' ? -x.amount : x.amount, 23: x.capitalAfter, 24: 'Capital record only — no money moved by this app'
+    }));
+  });
+  return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
+function stmtHtml(q) {
+  const d = stmtData(q);
+  const s = d.summary;
+  const f = d.filters;
+  const money = v => (v == null || !isFinite(v)) ? '—' : (Number(v) < 0 ? '-₹' : '₹') + Math.abs(Number(v)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const sr = v => (v == null || !isFinite(v)) ? '—' : (Number(v) >= 0 ? '+₹' : '-₹') + Math.abs(Number(v)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const pct = v => (v == null || !isFinite(v)) ? '—' : (Number(v) > 0 ? '+' : '') + Number(v).toFixed(2) + '%';
+  const cls = v => Number(v) >= 0 ? 'up' : 'dn';
+  const mktName = { all: 'ALL MARKETS (STOCK + OPTION + CRYPTO)', stock: 'STOCK + OPTION', crypto: 'CRYPTO' }[f.market] || f.market;
+  const rgName = { today: 'Today', '7d': 'Last 7 days', '30d': 'Last 30 days', '1y': 'Last 1 year', '6y': 'Last 6 years', custom: 'Custom dates' }[f.range] || f.range;
+  const dt = at => at ? stmtDayOf(at) + ' ' + stmtIstTime(at).slice(0, 5) : '—';
+  const badge = t => t.market === 'CRYPTO' ? '<span class="mk cr">CRYPTO</span>' : t.market === 'OPTION' ? '<span class="mk op">OPTION</span>' : '<span class="mk st">STOCK</span>';
+  const tradeRows = t => `<tr>
+    <td>${dt(t.entryAt)}</td><td>${dt(t.exitAt)}</td><td>${badge(t)}</td>
+    <td><b>${stmtEsc(t.symbol)}</b>${t.contract ? '<br><small>' + stmtEsc(t.contract) + '</small>' : ''}</td>
+    <td>${stmtEsc(t.action || t.side || '')}</td>
+    <td class="r">${t.qty == null ? '—' : stmtEsc(t.qty)}${t.lots != null ? '<br><small>' + t.lots + ' lot' + (Number(t.lots) > 1 ? 's' : '') + (t.lotSize ? ' × ' + t.lotSize : '') + '</small>' : ''}</td>
+    <td class="r">${t.entry == null ? '—' : (t.market === 'CRYPTO' ? '$' : '₹') + Number(t.entry).toLocaleString('en-IN')}</td>
+    <td class="r">${t.exit == null ? '—' : (t.market === 'CRYPTO' ? '$' : '₹') + Number(t.exit).toLocaleString('en-IN')}</td>
+    <td class="r">${t.invested ? money(t.invested) : '—'}</td>
+    <td class="r ${cls(t.pnl)}"><b>${sr(t.pnl)}</b></td>
+    <td class="r ${cls(t.pnl)}">${pct(t.pct)}</td>
+    <td>${t.holdMin == null ? '—' : stmtHoldText(t.holdMin)}${t.holdMin != null && t.holdMin >= 1440 ? ' <span class="hold">HOLD</span>' : ''}</td>
+    <td>${t.real ? '<span class="real">REAL</span>' : '<span class="sig">SIGNAL</span>'}</td>
+    <td><small>${stmtEsc(t.reason || '')}</small></td>
+  </tr>`;
+  const openRows = d.open.length ? `<h2>OPEN / HOLD POSITIONS — running profit / loss (live)</h2>
+    <table><thead><tr><th>Bought</th><th>Market</th><th>Symbol / Contract</th><th>Action</th><th class="r">Qty / Lots</th><th class="r">Buy</th><th class="r">Now</th><th class="r">Invested</th><th class="r">Running P&amp;L</th><th class="r">%</th><th>Holding</th><th>Status</th><th>Real / Signal</th></tr></thead><tbody>
+    ${d.open.map(o => `<tr>
+      <td>${dt(o.entryAt)}</td><td>${badge(o)}</td><td><b>${stmtEsc(o.symbol)}</b>${o.contract ? '<br><small>' + stmtEsc(o.contract) + '</small>' : ''}</td>
+      <td>${stmtEsc(o.action || o.side || '')}</td>
+      <td class="r">${o.qty == null ? '—' : stmtEsc(o.qty)}${o.lots != null ? '<br><small>' + o.lots + ' lot' + (Number(o.lots) > 1 ? 's' : '') + (o.lotSize ? ' × ' + o.lotSize : '') + '</small>' : ''}</td>
+      <td class="r">${o.market === 'CRYPTO' ? '$' : '₹'}${Number(o.entry).toLocaleString('en-IN')}</td>
+      <td class="r">${o.market === 'CRYPTO' ? '$' : '₹'}${Number(o.last).toLocaleString('en-IN')}</td>
+      <td class="r">${money(o.invested)}</td>
+      <td class="r ${cls(o.pnl)}"><b>${sr(o.pnl)}</b>${o.pnlUsd != null ? '<br><small>' + (o.pnlUsd >= 0 ? '+$' : '-$') + Math.abs(o.pnlUsd).toFixed(2) + '</small>' : ''}</td>
+      <td class="r ${cls(o.pnl)}">${pct(o.pct)}</td><td>${o.holdText}</td><td>${o.status === 'HOLD' ? '<span class="hold">HOLD</span>' : 'OPEN'}</td><td>${o.real ? '<span class="real">REAL</span>' : '<span class="sig">SIGNAL</span>'}</td>
+    </tr>`).join('')}</tbody></table>` : '';
+  const dayBlocks = d.days.length ? d.days.map(day => `<h2 class="dayh"><span>${day.date}</span>
+      <b class="${cls(day.total)}">${sr(day.total)}</b>
+      <small>stock ${sr(day.stock)} · option ${sr(day.option)} · crypto ${sr(day.crypto)}${day.cryptoUsd ? ' (' + (day.cryptoUsd >= 0 ? '+$' : '-$') + Math.abs(day.cryptoUsd).toFixed(2) + ')' : ''} · ${day.trades} trade${day.trades > 1 ? 's' : ''} · ${day.wins} win / ${day.losses} loss</small></h2>
+    <table><thead><tr><th>Bought (IST)</th><th>Sold (IST)</th><th>Market</th><th>Symbol / Contract</th><th>Action</th><th class="r">Qty / Lots</th><th class="r">Buy</th><th class="r">Sell</th><th class="r">Invested</th><th class="r">P&amp;L</th><th class="r">P&amp;L %</th><th>Holding</th><th>Real/Signal</th><th>Exit reason</th></tr></thead><tbody>
+    ${day.rows.map(tradeRows).join('')}</tbody></table>`).join('') : '<div class="empty">No closed trades in this period yet. Every trade is saved automatically from now on.</div>';
+  const fundRows = d.funds.length ? `<h2>CAPITAL RECORD — when money was put in / taken out (record only)</h2>
+    <table><thead><tr><th>Date &amp; time (IST)</th><th>Action</th><th class="r">Amount</th><th class="r">Recorded capital after</th></tr></thead><tbody>
+    ${d.funds.map(x => `<tr><td>${dt(x.at)}</td><td>${stmtEsc(String(x.action).toUpperCase())}</td><td class="r ${x.action === 'withdraw' ? 'dn' : 'up'}">${x.action === 'withdraw' ? '-' : '+'}${money(x.amount)}</td><td class="r">${money(x.capitalAfter)}</td></tr>`).join('')}</tbody></table>` : '';
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stock Radar Statement · ${stmtEsc(mktName)} · ${stmtEsc(f.from)} to ${stmtEsc(f.to)}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#111;font:12px/1.45 "Segoe UI",Arial,sans-serif}
+.wrap{max-width:1400px;margin:0 auto;padding:18px}
+.head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;border-bottom:3px solid #111;padding-bottom:10px}
+.brand{font-size:22px;font-weight:900;letter-spacing:.5px}.brand span{color:#b8860b}
+.sub{color:#555;font-size:11px;margin-top:2px}.meta{text-align:right;font-size:11px;color:#333}
+.btn{background:#111;color:#fff;border:0;border-radius:7px;padding:8px 14px;font-weight:800;cursor:pointer;margin-top:6px}
+.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
+.card{border:1px solid #ccd3dc;border-radius:9px;padding:8px 10px;background:#fff}
+.card em{display:block;font-style:normal;font-size:9px;letter-spacing:.4px;color:#5b6572;font-weight:800;text-transform:uppercase}
+.card b{display:block;font-size:17px;font-weight:900;margin-top:2px}.card span{display:block;font-size:10px;color:#5b6572}
+.up{color:#0a8f5b}.dn{color:#c62839}
+h2{font-size:13px;margin:16px 0 6px;padding-bottom:4px;border-bottom:1px solid #c9d1db;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+h2.dayh b{font-size:15px}h2.dayh small{font-weight:500;color:#5b6572;font-size:10px}
+table{width:100%;border-collapse:collapse;background:#fff;font-size:10.5px;table-layout:auto}
+th,td{border:1px solid #d5dce4;padding:4px 5px;text-align:left;vertical-align:top}
+th{background:#eef1f5;font-size:9px;text-transform:uppercase;letter-spacing:.3px;color:#3d4652}
+td.r,th.r{text-align:right;white-space:nowrap}td small{color:#5b6572;font-size:9px}
+.mk{font-size:8px;font-weight:800;border-radius:4px;padding:1px 4px;white-space:nowrap}
+.mk.st{background:#e7f4ec;color:#0a7a4d}.mk.op{background:#fdf1d6;color:#8a6500}.mk.cr{background:#ece9ff;color:#4b3bbd}
+.hold{background:#ffe9c7;color:#8a4b00;font-size:8px;font-weight:800;border-radius:4px;padding:1px 4px}
+.real{background:#dff5ea;color:#0a7a4d;font-size:8px;font-weight:800;border-radius:4px;padding:1px 4px}
+.sig{background:#eef1f5;color:#4a5563;font-size:8px;font-weight:800;border-radius:4px;padding:1px 4px}
+.note{color:#5b6572;font-size:10px;margin-top:10px;line-height:1.5}.empty{padding:14px;background:#fff;border:1px dashed #b8c2ce;border-radius:8px;color:#5b6572}
+@media print{body{background:#fff}.wrap{padding:0;max-width:none}.noprint{display:none!important}.card,table{break-inside:auto}tr{break-inside:avoid}@page{size:A4 landscape;margin:8mm}}
+@media (max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}}
+</style></head><body><div class="wrap">
+<div class="head"><div><div class="brand">STOCK RADAR <span>· ACCOUNT STATEMENT</span></div>
+<div class="sub">VISHWAJEET PARMAR RAJPUT · ${stmtEsc(mktName)} · ${stmtEsc(rgName)} · ${stmtEsc(f.from)} to ${stmtEsc(f.to)} (IST)</div></div>
+<div class="meta">Generated: ${dt(d.generatedAt)} IST<br><button class="btn noprint" onclick="window.print()">PRINT / SAVE AS PDF</button></div></div>
+<div class="cards">
+<div class="card"><em>Net profit / loss (closed)</em><b class="${cls(s.netPnl)}">${sr(s.netPnl)}</b><span>${s.trades} trades · ${s.wins} win / ${s.losses} loss · win rate ${s.winRate}%</span></div>
+<div class="card"><em>Profit days</em><b class="up">${s.profitDays}</b><span>${s.bestDay ? 'Best: ' + s.bestDay.date + ' ' + sr(s.bestDay.pnl) : 'No profit day yet'} · avg ${sr(s.avgDayPnl)}/day</span></div>
+<div class="card"><em>Loss days</em><b class="dn">${s.lossDays}</b><span>${s.worstDay ? 'Worst: ' + s.worstDay.date + ' ' + sr(s.worstDay.pnl) : 'No loss day yet'}</span></div>
+<div class="card"><em>Stock + option P&amp;L</em><b class="${cls(s.stockPnl + s.optionPnl)}">${sr(s.stockPnl + s.optionPnl)}</b><span>stock ${sr(s.stockPnl)} · options ${sr(s.optionPnl)}</span></div>
+<div class="card"><em>Crypto P&amp;L</em><b class="${cls(s.cryptoPnl)}">${sr(s.cryptoPnl)}</b><span>${(s.cryptoPnlUsd >= 0 ? '+$' : '-$') + Math.abs(s.cryptoPnlUsd).toFixed(2)} · $1 = ₹${CRYPTO_USD_INR}</span></div>
+<div class="card"><em>Capital put in (record)</em><b>${money(s.totalIn)}</b><span>withdrawn ${money(s.totalOut)} · now ${money(s.capitalNow)}</span></div>
+<div class="card"><em>Open / hold now</em><b class="${cls(s.openPnl)}">${sr(s.openPnl)}</b><span>${s.openCount} open · crypto part ${s.openPnlUsd >= 0 ? '+$' : '-$'}${Math.abs(s.openPnlUsd).toFixed(2)}</span></div>
+<div class="card"><em>Range</em><b style="font-size:13px">${stmtEsc(f.from)} → ${stmtEsc(f.to)}</b><span>${s.tradingDays} trading day${s.tradingDays === 1 ? '' : 's'} with closed trades</span></div>
+<div class="card"><em>Profit days vs loss days</em><b>${s.profitDays} / ${s.lossDays}</b><span>profit days / loss days in range</span></div>
+<div class="card"><em>Day-wise</em><b style="font-size:12px">See below ↓</b><span>each day: which stock / coin, buy, sell, qty, lots, P&amp;L, holding</span></div>
+</div>
+${openRows}${fundRows}
+<h2>DAY-BY-DAY RECORD — profit / loss on every single day</h2>
+${dayBlocks}
+<div class="note"><b>Note:</b> ${stmtEsc(d.note)}<br>
+This statement is a record of trades and analysis from this app. It is not a bank statement, not a contract note from your broker, and not investment advice. Real orders are executed by your own broker / exchange; check their official contract note for taxes and charges.</div>
+</div></body></html>`;
+}
+stmtLoad();
+app.get('/api/statement', (req, res) => { try { res.json(stmtData(req.query)); } catch (e) { res.status(500).json({ error: e.message }); } });
+app.get('/api/statement.csv', (req, res) => {
+  try {
+    const d = stmtData(req.query);
+    const f = d.filters;
+    const name = 'stock-radar-statement-' + f.market + '-' + f.from + '-to-' + f.to + '.csv';
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', 'attachment; filename="' + name + '"');
+    res.set('Cache-Control', 'no-store');
+    res.send(stmtCsv(req.query));
+  } catch (e) { res.status(500).send('CSV error: ' + e.message); }
+});
+app.get('/api/statement.html', (req, res) => {
+  try {
+    res.set('Content-Type', 'text/html; charset=utf-8');
+    res.set('Cache-Control', 'no-store');
+    res.send(stmtHtml(req.query));
+  } catch (e) { res.status(500).send('Statement error: ' + e.message); }
+});
+app.get('/api/statement.json', (req, res) => {
+  try {
+    const d = stmtData(req.query);
+    res.set('Content-Type', 'application/json; charset=utf-8');
+    res.set('Content-Disposition', 'attachment; filename="stock-radar-statement-' + d.filters.market + '-' + d.filters.from + '-to-' + d.filters.to + '.json"');
+    res.send(JSON.stringify(d, null, 2));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 setInterval(() => { cryptoTick().catch(() => {}); }, 20000).unref();
+app.post('/api/crypto/auto/exit', async (req, res) => {
+  const sig = CRYPTO_AUTO.open;
+  if (!sig) return res.status(400).json({ error: 'No open crypto position to exit.' });
+  sig.exitPending = true;
+  sig.exitReason = 'MANUAL EXIT (BOOK PROFIT / EXIT NOW)';
+  cryptoLog('CRYPTO MANUAL EXIT requested for ' + sig.short + ' — booking now.');
+  saveCryptoAuto();
+  try { await cryptoTick(); } catch (e) { /* reported below */ }
+  const st = cryptoAutoStatus();
+  st.exited = !CRYPTO_AUTO.open || CRYPTO_AUTO.open !== sig;
+  st.message = st.exited ? 'Crypto position ' + sig.short + ' booked.' : 'Exit is pending — the exchange is not connected or AUTO REAL TRADES is off. It will sell when reconnected.';
+  res.json(st);
+});
 app.get('/api/crypto/auto', (req, res) => res.json(cryptoAutoStatus()));
 app.post('/api/crypto/auto', (req, res) => {
   const b = req.body || {};
