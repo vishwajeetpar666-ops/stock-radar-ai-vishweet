@@ -990,6 +990,13 @@
         ${auto.open.exitPending ? '<div class="tr-note" style="margin-top:5px">Exit is pending — waiting for the exchange / next tick.</div>' : ''}
         <div class="tr-actions" style="margin-top:6px"><button class="tr-btn stop" id="trCryptoExit" type="button">BOOK PROFIT / EXIT NOW</button></div>
       </div>` : '';
+    const bg = auto.budget || null;
+    const budgetLine = bg ? `<div class="tr-pnl-sum">
+        <span>AI LIMIT: <b>₹${num(bg.aiLimit || 0, 0)}</b></span>
+        <span>STOCKS USING: <b>₹${num(bg.stockUsed || 0, 0)}</b></span>
+        <span>CRYPTO USING: <b>₹${num(bg.cryptoUsed || 0, 0)}</b></span>
+        <span>FREE: <b>₹${num(bg.free || 0, 0)}</b></span>
+      </div>` : '';
     const cclosed = Array.isArray(auto.closed) ? auto.closed : [];
     const crClosed = `<div class="tr-closed cr-closed">
         <div class="tr-closed-h">CRYPTO BOOKED TODAY — PROFIT / LOSS PER TRADE</div>
@@ -1009,6 +1016,7 @@
         <button class="tr-btn ${auto.on ? 'stop' : ''}" id="trCryptoAuto" type="button">${auto.on ? 'CRYPTO AUTO ON ✓' : 'CRYPTO AUTO ON'}</button>
       </div>
       ${crPnl}
+      ${budgetLine}
       ${open}
       ${crClosed}
       <div class="cr-detail">
@@ -1033,6 +1041,7 @@
       ${log ? `<div class="tr-log" style="margin-top:7px">${log}</div>` : ''}
       <div class="tr-note" style="margin-top:8px">
         <b>All crypto prices are shown in Indian rupees (₹)</b> — converted at 1 USD = ₹88; the $ value is shown small next to P&amp;L.
+        <b>Shared AI limit:</b> stocks + crypto together never invest more than your AI limit (set it in AI TRADING FUNDS) — crypto trade size is capped to the free part of that limit.
         <b>AI search:</b> top 120 coins are checked, ranked by signal + move potential, and the same coin is <b>not bought again for 24 hours</b> (just-closed coin rests 30 min) — after an exit the engine searches the next best coin. When AI keys are configured, every AI is asked before buying.
         <b>Honest limit:</b> crypto spot is legal in India via KYC exchanges (30% tax + 1% TDS).
         Crypto options/derivatives are <b>not permitted</b> for Indian residents under FEMA.
