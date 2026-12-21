@@ -38,6 +38,11 @@
   .test{font-size:9.5px;color:var(--mut);margin-top:6px;line-height:1.5}
   .test.ok{color:var(--grn)}
   .test.err{color:var(--red)}
+  .presets{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
+  .preset{background:transparent;color:var(--acc);border:1px solid rgba(252,213,53,.4);border-radius:20px;padding:2px 8px;font-size:9px;cursor:pointer;font-family:inherit}
+  .preset:hover{background:rgba(252,213,53,.12)}
+  .hint{font-size:9px;color:var(--mut);margin-top:4px;line-height:1.5}
+  code{font-size:9.5px;color:var(--acc)}
   .hidden{display:none!important}
 </style>
 </head>
@@ -47,9 +52,20 @@
   <div class="card">
     <h1>CONNECT THE AIs YOU HAVE</h1>
     <p class="sub">
-      Paste a key for any AI you already pay for. Before every entry the app asks every connected AI
-      for a BUY / SELL / WAIT opinion and writes all votes in the Trading live log.
-      No key = that AI is skipped. Nothing is faked. Keys are stored on this server only and are never shown again.
+      Paste a key for any AI you already pay for. Every connected AI is asked before each entry and again by
+      <b>AI SEARCH</b> (above the AI TRADE switch) to pick today's best stock / option / crypto idea.
+      No key = that AI is skipped. Nothing is faked. Keys are stored on this server only and are never shown again.<br><br>
+      <b>One key, many AIs:</b> OpenRouter gives GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon,
+      Grok 4.7 and Llama with ONE key. Type several model names separated by commas in the Model box —
+      each one is asked separately and counts as its own voter.<br>
+      <b>Model names checked on the official pages (Dec 2026):</b> OpenAI <code>gpt-6.3-astra</code>, <code>gpt-4o</code>, <code>o1</code>;
+      Anthropic <code>claude-fable-5-2</code>, <code>claude-opus-5-5</code>; Google <code>gemini-4-neon</code>, <code>gemini-4-carbon</code>;
+      xAI <code>grok-4.7</code>; OpenRouter <code>openai/gpt-6.3-astra</code>, <code>anthropic/claude-fable-5.2</code>,
+      <code>anthropic/claude-opus-5.5</code>, <code>google/gemini-4-neon</code>, <code>google/gemini-4-carbon</code>,
+      <code>x-ai/grok-4.7</code>, <code>meta-llama/llama-3.1-70b-instruct</code>.
+      <b>TradingAgents / AI Hedge Fund</b> are open-source agent frameworks (not one-call APIs) — this app's own
+    multi-analyst flow (scan → indicators → news → sector → regime → backtest → cross-AI vote → risk check) does the same job here.
+      <b>TrendSpider / Trade Ideas (Holly AI)</b> are paid platforms with no open API; they cannot be called from here.
     </p>
 
     <div id="loginBox" class="hidden">
@@ -59,19 +75,28 @@
 
     <div id="list"></div>
     <datalist id="modelPresets">
+      <option value="gpt-6.3-astra"></option>
       <option value="gpt-4o"></option>
       <option value="o1"></option>
-      <option value="gpt-6.3-astra"></option>
-      <option value="claude-3-5-sonnet-latest"></option>
-      <option value="claude-opus-5-5"></option>
       <option value="claude-fable-5-2"></option>
-      <option value="gemini-1.5-pro"></option>
+      <option value="claude-opus-5-5"></option>
+      <option value="claude-3-5-sonnet-latest"></option>
       <option value="gemini-4-neon"></option>
       <option value="gemini-4-carbon"></option>
+      <option value="gemini-1.5-pro"></option>
+      <option value="grok-4.7"></option>
+      <option value="grok-4.20"></option>
       <option value="grok-2-latest"></option>
       <option value="meta-llama/llama-3.1-70b-instruct"></option>
+      <option value="meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo"></option>
+      <option value="llama-3.3-70b-versatile"></option>
+      <option value="openai/gpt-6.3-astra"></option>
+      <option value="anthropic/claude-fable-5.2"></option>
+      <option value="anthropic/claude-opus-5.5"></option>
+      <option value="google/gemini-4-neon"></option>
+      <option value="google/gemini-4-carbon"></option>
+      <option value="x-ai/grok-4.7"></option>
       <option value="openai/gpt-4o"></option>
-      <option value="anthropic/claude-3.5-sonnet"></option>
     </datalist>
     <div id="msg" class="msg"></div>
     <div class="btns">
@@ -119,8 +144,12 @@
         '<input type="password" autocomplete="off" data-key="' + esc(p.id) + '" placeholder="' + (p.configured ? 'saved — hidden' : 'paste API key') + '"></label>' +
       '<label>Base URL (optional' + (p.id === 'kisan' ? ', required for Kisan' : '') +
         '<input type="text" autocomplete="off" data-base="' + esc(p.id) + '" placeholder="' + (p.id === 'kisan' ? 'https://your-kisan-endpoint/v1' : 'default is fine') + '"></label>' +
-      '<label>Model (optional — pick a preset or type any model your account has)' +
+      '<label>Model (optional — one model, or several models separated by commas; each counts as its own AI voter)' +
         '<input type="text" autocomplete="off" list="modelPresets" data-model="' + esc(p.id) + '" placeholder="' + (p.configured && p.model ? esc(p.model) : 'default model') + '"></label>' +
+      ((p.presets && p.presets.length)
+        ? '<div class="presets">' + p.presets.map(function (m) { return '<button class="preset" type="button" data-preset="' + esc(p.id) + '" data-model-val="' + esc(m) + '">' + esc(m) + '</button>'; }).join('') + '</div>' +
+          '<div class="hint">Tap a preset to fill the Model box, then press SAVE. For OpenRouter you can put several (comma-separated) to ask many AIs with one key.</div>'
+        : '') +
       '<div class="btns">' +
         '<button class="btn" type="button" data-save="' + esc(p.id) + '">SAVE</button>' +
         (p.configured ? '<button class="btn ghost" type="button" data-test="' + esc(p.id) + '">TEST</button>' : '') +
@@ -133,8 +162,9 @@
   function render(list) {
     $('list').innerHTML = (list || []).map(row).join('');
     var ready = (list || []).filter(function (p) { return p.configured; }).length;
-    note(ready ? (ready + ' AI connected. They will be asked before every entry.')
-               : 'No AI key saved yet. Add at least one.', ready ? 'ok' : 'note');
+    var voters = (list || []).reduce(function (n, p) { return n + (p.voters || 0); }, 0);
+    note(ready ? (ready + ' AI provider(s) connected · ' + voters + ' AI voter(s) will be asked before every entry and by AI SEARCH.')
+               : 'No AI key saved yet. Add at least one — OpenRouter alone can run GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama with ONE key.', ready ? 'ok' : 'note');
   }
 
   function load() {
@@ -153,6 +183,24 @@
   }
 
   document.addEventListener('click', function (ev) {
+    var pr = ev.target.closest('[data-preset]');
+    if (pr) {
+      var inp = document.querySelector('[data-model="' + pr.getAttribute('data-preset') + '"]');
+      if (inp) {
+        var val = pr.getAttribute('data-model-val') || '';
+        var cur = inp.value.trim();
+        if (pr.getAttribute('data-preset') === 'openrouter') {
+          // OpenRouter: add to the list instead of replacing, so one key can ask many AIs.
+          var parts = cur ? cur.split(',').map(function (s) { return s.trim(); }).filter(Boolean) : [];
+          if (parts.indexOf(val) < 0) parts.push(val);
+          inp.value = parts.join(', ');
+        } else {
+          inp.value = val;
+        }
+        inp.focus();
+      }
+      return;
+    }
     var b = ev.target.closest('[data-save],[data-clear]');
     if (!b) return;
     var id = b.getAttribute('data-save') || b.getAttribute('data-clear');

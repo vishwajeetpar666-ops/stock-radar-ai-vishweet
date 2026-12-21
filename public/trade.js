@@ -21,6 +21,7 @@
     upx2: null, upx2Funds: null, upx2Pos: null, upx2Hold: null, upx2Msg: '',
     crypto: null, cryptoAuto: null, cryptoAt: 0, cryptoMsg: '',
     brain: null, brainAt: 0, aiVotes: null, aiVotesAt: 0, aiVotesFor: '',
+    aiSearch: null, aiSearchBusy: false,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
     tk: {
@@ -151,6 +152,10 @@
             <div class="tr-auto-grid" style="margin:0 0 8px">
               <label>Capital (₹) — signal mode<input id="trCap" type="number" min="500" step="500" placeholder="e.g. 10000"></label>
               <label>&nbsp;<button class="tr-btn ghost" id="trCapSave" type="button">SET CAPITAL</button></label>
+            </div>
+            <div class="tr-ai-search">
+              <button class="tr-btn ghost" id="trAiSearch" type="button">AI SEARCH · ASK ALL AIs NOW</button>
+              <div class="tr-note" id="trAiSearchNote">Every connected AI searches the live scan and picks today's strongest stock, option or crypto idea. Runs by itself while AI TRADE is ON.</div>
             </div>
             <button class="tr-btn tr-switch" id="trSwitch" type="button">AI TRADE ON</button>
             <div class="tr-mode" id="trMode">
@@ -424,6 +429,27 @@
     sw.textContent = a.on ? 'AI TRADE ON ✓' : 'AI TRADE ON';
     sw.disabled = !authed || !!T.busy;
     sw.title = authed ? '' : 'Login first';
+    const sb = $('trAiSearch');
+    if (sb) {
+      sb.disabled = !authed || !!T.busy || T.aiSearchBusy;
+      sb.textContent = T.aiSearchBusy ? 'AI SEARCH RUNNING… (up to 25s)' : 'AI SEARCH · ASK ALL AIs NOW';
+      sb.title = authed ? '' : 'Login first';
+    }
+    const sn = $('trAiSearchNote');
+    if (sn) {
+      const s = T.aiSearch;
+      if (s && s.best) {
+        const okN = (s.providers || []).filter(p => p.ok).length;
+        sn.innerHTML = 'Last AI search <b>' + tm(s.at) + '</b> · ' + (s.available ? okN + ' AI voter' + (okN > 1 ? 's' : '') : 'built-in quant engine only (no AI keys)') +
+          ' → BEST: <b>' + E(s.best.symbol) + ' ' + E(s.best.decision === 'LONG' ? 'LONG' : 'SHORT') + '</b> · ' + E(String(s.best.conf || 0)) + '% quant' +
+          (s.best.consensus ? ' · AI says ' + E(s.best.consensus.view) + ' ' + E(String(s.best.consensus.confidence)) + '%' : '') +
+          ' — full list in AI BRAIN below.';
+      } else if (s) {
+        sn.textContent = 'Last AI search ' + tm(s.at) + ': no clean candidate right now. ' + (s.note || '');
+      } else {
+        sn.textContent = "Every connected AI searches the live scan and picks today's strongest stock, option or crypto idea. Runs by itself while AI TRADE is ON.";
+      }
+    }
     const optMode = a.opt === 'mix' ? 'mix' : a.opt ? '1' : '0';
     document.querySelectorAll('#trMode button[data-opt]').forEach(b => {
       b.classList.toggle('on', b.dataset.opt === optMode);
@@ -1189,7 +1215,8 @@
     const top = picks[0] || null;
     pill.className = 'tr-pill ' + (top ? (top.decision === 'LONG' ? 'on' : top.decision === 'SHORT' ? 'off' : 'warn') : '');
     pill.textContent = top ? (top.decision === 'LONG' ? 'BULLISH SETUP' : top.decision === 'SHORT' ? 'BEARISH SETUP' : 'SCANNING') : 'WAITING';
-    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length, T.aiVotes && T.aiVotes.symbol, T.aiVotes && T.aiVotes.consensus && T.aiVotes.consensus.view, (T.aiVotes && T.aiVotes.providers || []).length]);
+    const srch = T.aiSearch || b.aiSearch || null;
+    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length, T.aiVotes && T.aiVotes.symbol, T.aiVotes && T.aiVotes.consensus && T.aiVotes.consensus.view, (T.aiVotes && T.aiVotes.providers || []).length, srch && srch.at, srch && srch.best && srch.best.symbol, srch && srch.candidates && srch.candidates.length, srch && srch.available]);
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     if (!top) {
@@ -1242,6 +1269,28 @@
     const voteBlock = votes.length
       ? `<div class="br-votes">${voteRows}</div>${av.consensus ? `<div class="tr-note" style="margin-top:5px">Consensus: <b>${E(av.consensus.view)} ${av.consensus.confidence}%</b> · ${E(av.consensus.note || '')}</div>` : ''}`
       : `<div class="tr-note">${av && av.available === false ? 'No AI keys configured — add keys on the AI setup page to make GPT / Claude / Gemini / Grok / Llama vote on this pick.' : 'Asking the AIs for their vote…'}</div>`;
+    let searchBlock = '';
+    if (srch) {
+      const sc = Array.isArray(srch.candidates) ? srch.candidates : [];
+      const okProv = (srch.providers || []).filter(p => p.ok);
+      const badProv = (srch.providers || []).filter(p => !p.ok);
+      const rows = sc.map(c => {
+        const cons = c.consensus;
+        const isBest = srch.best && srch.best.symbol === c.symbol;
+        const vs = (c.votes || []).map(v => `<span class="br-sv" title="${E(v.reason || '')}">${E(String(v.name || '').split(' · ').pop())} <b class="${v.view === 'BUY' ? 'up' : v.view === 'SELL' ? 'down' : ''}">${E(v.view)} ${E(String(v.confidence))}%</b>${v.best ? ' ★' : ''}</span>`).join('');
+        return `<div class="br-sr${isBest ? ' best' : ''}">
+          <div class="br-sr-h"><b>${isBest ? '★ ' : ''}${E(c.symbol)}</b><span class="ex">${E(c.exchange)}</span><span class="side ${c.decision === 'LONG' ? 'long' : 'short'}">${E(c.decision)}</span><span class="br-sr-c">${E(c.kind === 'CRYPTO' ? 'CRYPTO' : 'STOCK')} · quant ${E(String(c.conf || 0))}%${cons ? ' · AI ' + E(cons.view) + ' ' + E(String(cons.confidence)) + '%' : ''}${c.aiAgree === false ? ' · <em class="down">AIs disagree</em>' : ''}</span></div>
+          <div class="br-sr-v">${vs || '<em>no AI vote</em>'}</div>
+        </div>`;
+      }).join('');
+      searchBlock = `<div class="br-sec">AI SEARCH · ALL AIs · BEST FOR TODAY <small>${srch.at ? tm(srch.at) : ''}</small></div>
+        <div class="tr-note" style="margin-bottom:5px">${srch.available
+          ? E(okProv.map(p => p.name + ' → best: ' + (p.best || '—') + ' (' + p.confidence + '%)').join(' · '))
+          : 'No AI keys configured yet — the built-in quant engine ranked this list. Add keys on the AI setup page (one OpenRouter key can run GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama).'}</div>
+        <div class="br-search">${rows || '<div class="tr-empty">No clean candidate in the scan right now.</div>'}</div>
+        ${badProv.length ? `<div class="tr-note" style="margin-top:4px">Skipped with error: ${E(badProv.map(p => p.name + ' (' + (p.error || 'error') + ')').join(' · '))}</div>` : ''}
+        ${srch.note ? `<div class="tr-note" style="margin-top:4px">${E(srch.note)}</div>` : ''}`;
+    }
     body.innerHTML = `
       <div class="br-top">
         <div class="br-pick">
@@ -1258,6 +1307,7 @@
       <div class="br-sec">INDICATORS &amp; CONTEXT</div>
       <div class="br-chips">${chips}</div>
       ${others ? `<div class="br-sec">TOP PICKS FOR TODAY · MORE CANDIDATES</div><div class="br-others">${others}</div>` : ''}
+      ${searchBlock}
       <div class="br-sec">AI VOTES ON THIS PICK</div>
       ${voteBlock}
       <div class="tr-note" style="margin-top:8px">${E(aiLine)}</div>
@@ -1322,7 +1372,7 @@
       }
       if (force || !T.brainAt || now - T.brainAt > 15000) {
         T.brainAt = now;
-        apiGet('/api/autopilot/brain').then(d => { T.brain = d; }).catch(() => {});
+        apiGet('/api/autopilot/brain').then(d => { T.brain = d; if (d && d.aiSearch) T.aiSearch = d.aiSearch; }).catch(() => {});
       }
       const topPick = T.brain && T.brain.scan && Array.isArray(T.brain.scan.picks) ? T.brain.scan.picks[0] : null;
       if (topPick) {
@@ -1345,6 +1395,7 @@
       T.crypto = null; T.cryptoAuto = null;
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
       T.brain = null; T.brainAt = 0; T.aiVotes = null; T.aiVotesAt = 0; T.aiVotesFor = '';
+      T.aiSearch = null; T.aiSearchBusy = false;
       T.tk.sel = null; T.tk.results = []; T.tk.resultsKey = ''; T.tk.result = null; T.tk.err = ''; T.tk.ltp = null; T.tk.ltpFor = '';
     }
     render();
@@ -1411,6 +1462,24 @@
       post('/api/auth/logout', {}).then(() => refresh(true)).catch(() => {});
     });
     on('trSwitch', 'click', () => { if (!T.auto || !T.auto.on) autoAction('on'); });
+    on('trAiSearch', 'click', async () => {
+      if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+      if (T.aiSearchBusy) return;
+      T.aiSearchBusy = true;
+      renderMain();
+      try {
+        const r = await post('/api/ai/search', {});
+        T.aiSearch = r;
+        if (T.brain) T.brain.aiSearch = r;
+        const okN = (r.providers || []).filter(p => p.ok).length;
+        flash(r.best
+          ? 'AI search done: BEST ' + r.best.symbol + ' · ' + (r.best.decision === 'LONG' ? 'LONG' : 'SHORT') + ' · ' + (r.available ? okN + ' AIs answered' : 'quant engine only') + ' — full list in AI BRAIN.'
+          : 'AI search done: ' + (r.note || 'no clean candidate right now.'), true);
+      } catch (err) { flash('AI search: ' + err.message, false); }
+      T.aiSearchBusy = false;
+      renderMain(); renderBrain();
+      try { T.log = ((await apiGet('/api/trade/log')).items || []).slice().reverse(); renderLog(); } catch (e) { /* ignore */ }
+    });
     on('trBasket', 'click', async () => {
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
       if (T.busy) return;
