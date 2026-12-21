@@ -1674,3 +1674,15 @@ a.tr-btn{text-decoration:none;display:inline-flex;align-items:center;justify-con
 .tr-profit-line.up b.run{color:var(--grn)}
 .tr-profit-line.down b.run{color:var(--red)}
 .tr-profit-line span{white-space:nowrap}
+
+/* v191: compact professional position card — 4 info lines + rule chips */
+.tr-pos{margin-top:5px;padding:5px 7px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.025);display:flex;flex-direction:column;gap:3px}
+.tr-pos-r{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:9px;color:var(--mut);line-height:1.35}
+.tr-pos-r span{white-space:nowrap}
+.tr-pos-r b{color:var(--tx);font-weight:800;font-size:10px}
+.tr-pos-r b.up{color:var(--grn)}
+.tr-pos-r b.down{color:var(--red)}
+.tr-rules{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.tr-rule{font-size:8px;font-weight:800;letter-spacing:.3px;padding:2px 6px;border-radius:5px;background:rgba(255,255,255,.04);border:1px solid var(--line);color:var(--mut);white-space:nowrap}
+.tr-rule.up{color:var(--grn);border-color:rgba(14,203,129,.4);background:rgba(14,203,129,.08)}
+.tr-rule.down{color:var(--red);border-color:rgba(255,107,125,.4);background:rgba(255,107,125,.08)}

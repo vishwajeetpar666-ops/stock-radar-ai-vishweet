@@ -527,31 +527,19 @@
                <span class="side ${sig.side === 'LONG' ? 'long' : 'short'}">${E(sig.side)}</span>
                <span class="tr-pill ${sig.real ? 'on' : 'warn'}" style="margin-left:auto">${sig.real ? String(s.brokerLabel || 'KITE').toUpperCase() + ' LIVE' : 'NO ORDER SENT'}</span></div>
              ${optLine(sig, sig.real)}
-             <div class="tr-invest">
-               <div class="tr-invest-h">INVESTMENT ON THIS TRADE</div>
-               <div class="tr-invest-g">
-                 <div><em>INVESTED</em><b>₹${num(inv, 2)}</b></div>
-                 <div><em>QTY BOUGHT</em><b>${E(qtyLabel)}</b></div>
-                 <div><em>BUY PRICE</em><b>₹${num(sig.entry)}</b></div>
-                 <div><em>NOW</em><b>₹${num(sig.last || sig.entry)}</b></div>
-                 <div><em>STOP</em><b class="down">₹${num(stopPx)}${stopPct != null ? ' (' + pc(stopPct) + ')' : ''}</b></div>
-                 <div><em>TARGET</em><b class="up">₹${num(tgtPx)}${tgtPct != null ? ' (' + pc(tgtPct) + ')' : ''}</b></div>
-                 <div><em>CURRENT VALUE</em><b>₹${num(curVal, 2)}</b></div>
-                 <div><em>RUNNING P&amp;L</em><b class="${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}">${rs(sig.pnlRs || 0)} (${pc(sig.pnlPct || 0)})</b></div>
-                 <div><em>PEAK / CONF</em><b>${sig.peak ? '₹' + num(sig.peak) : '—'}${sig.peakPct != null ? ' (' + pc(sig.peakPct) + ')' : ''} · ${sig.conf == null ? '—' : sig.conf + '%'}</b></div>
-               </div>
-               <div class="tr-profit-line ${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}">
-                 <span>RUNNING PROFIT: <b class="run">${rs(sig.pnlRs || 0)} (${pc(sig.pnlPct || 0)})</b></span>
-                 <span>AT +7% AUTO BOOK: <b>+₹${num(profitAt7, 2)}</b></span>
-                 ${profitAtTgt != null ? `<span>AT TARGET ₹${num(tgtPx)}: <b>+₹${num(profitAtTgt, 2)} (${pc(tgtPct)})</b></span>` : ''}
-               </div>
-               <div class="tr-invest-f">${tm(sig.at)}${optReal && sig.optPct != null ? ' · option ' + pc(sig.optPct) + ' @ prem ₹' + num(sig.real.lastPremium || sig.real.entry) : ''}${lock > 0 ? ' · profit lock +' + num(lock) + '%' : ''}</div>
+             <div class="tr-pos">
+               <div class="tr-pos-r"><span>INVESTED <b>₹${num(inv, 2)}</b></span><span>QTY <b>${E(qtyLabel)}</b></span><span>BUY <b>₹${num(sig.entry)}</b></span></div>
+               <div class="tr-pos-r"><span>NOW <b>₹${num(sig.last || sig.entry)}</b></span><span>STOP <b class="down">₹${num(stopPx)}${stopPct != null ? ' (' + pc(stopPct) + ')' : ''}</b></span><span>TARGET <b class="up">₹${num(tgtPx)}${tgtPct != null ? ' (' + pc(tgtPct) + ')' : ''}</b></span></div>
+               <div class="tr-pos-r"><span>VALUE <b>₹${num(curVal, 2)}</b></span><span>P&amp;L <b class="${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}">${rs(sig.pnlRs || 0)} (${pc(sig.pnlPct || 0)})</b></span><span>PEAK <b>${sig.peak ? '₹' + num(sig.peak) : '—'}${sig.peakPct != null ? ' (' + pc(sig.peakPct) + ')' : ''}</b></span></div>
+               <div class="tr-pos-r"><span>AT +7% BOOK <b class="up">+₹${num(profitAt7, 2)}</b></span>${profitAtTgt != null ? `<span>AT TARGET <b class="up">+₹${num(profitAtTgt, 2)} (${pc(tgtPct)})</b></span>` : ''}<span>CONF <b>${sig.conf == null ? '—' : sig.conf + '%'}</b></span><span>${tm(sig.at)}</span></div>
              </div>
-             <div class="tr-book ${lock > 0 ? 'locked' : ''}">
-               <div class="tr-book-h">PROFIT BOOKING &amp; LOSS PROTECTION</div>
-               <div class="tr-book-r"><em>PROFIT LOCK</em><b>${lockTxt}</b></div>
-               <div class="tr-book-r"><em>STOP / TARGET</em><b><span class="down">${lossTxt}</span> · <span class="up">${tgtTxt}</span></b></div>
-               <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Auto exit by 15:08 IST (same-day rule) — nothing carried overnight</b></div>
+             <div class="tr-rules">
+               <span class="tr-rule up">AUTO BOOK +7%</span>
+               <span class="tr-rule">TRAIL +0.5% PEAK</span>
+               <span class="tr-rule down">STOP ₹${num(stopPx)}</span>
+               <span class="tr-rule">NO OVERNIGHT · 15:08 IST</span>
+               ${lock > 0 ? `<span class="tr-rule up">LOCKED +${num(lock)}%</span>` : ''}
+               ${optReal && sig.optPct != null ? `<span class="tr-rule">OPT ${pc(sig.optPct)}</span>` : ''}
              </div>
              <div class="tr-actions" style="margin-top:6px">
                <button class="tr-btn stop" type="button" data-exit="${E(sig.symbol)}">BOOK PROFIT / EXIT NOW</button>
@@ -985,33 +973,19 @@
         <div class="cr-open-h"><span class="tr-pill ${auto.open.side === 'BUY' ? 'on' : 'off'}">AUTO ${E(auto.open.side)}</span><b>${E(auto.open.short)}</b>
           ${auto.open.real ? `<span class="tr-pill on">REAL · ${E(auto.open.real.exchangeLabel || auto.open.real.exchange || '')}</span>` : ''}
           <span style="margin-left:auto;color:${(auto.open.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${auto.open.pnlPct == null ? '—' : (auto.open.pnlPct > 0 ? '+' : '') + auto.open.pnlPct + '%'}</span></div>
-        <div class="tr-invest">
-          <div class="tr-invest-h">INVESTMENT ON THIS CRYPTO TRADE</div>
-          <div class="tr-invest-g">
-            <div><em>INVESTED</em><b>₹${num(oInvestedInr, 2)}</b></div>
-            <div><em>QTY BOUGHT</em><b>${oQty != null ? num(oQty, 6) + ' ' + E(auto.open.short) + (oQtyEst ? ' (est.)' : '') : '—'}</b></div>
-            <div><em>BUY PRICE</em><b>${cryptoPx(auto.open.entry)}</b></div>
-            <div><em>NOW</em><b>${cryptoPx(auto.open.last || auto.open.entry)}</b></div>
-            <div><em>STOP</em><b class="down">${cryptoPx(auto.open.stop)}</b></div>
-            <div><em>TARGET</em><b class="up">${cryptoPx(auto.open.target)}</b></div>
-            <div><em>CURRENT VALUE</em><b>₹${num(oCurVal, 2)}</b></div>
-            <div><em>RUNNING P&amp;L</em><b class="${oInr >= 0 ? 'up' : 'down'}">${rs(oInr)} (${pc(auto.open.pnlPct || 0)})</b></div>
-            <div><em>PEAK</em><b>${cryptoPx(auto.open.peak || auto.open.entry)}${oPeak ? ' (' + pc(oPeak) + ')' : ''}</b></div>
-          </div>
-          <div class="tr-profit-line ${oInr >= 0 ? 'up' : 'down'}">
-            <span>RUNNING PROFIT: <b class="run">${rs(oInr)} (${pc(auto.open.pnlPct || 0)})</b></span>
-            <span>AT +7% AUTO BOOK: <b>+₹${num(oProfitAt7, 2)}</b></span>
-            ${oProfitAtTgt != null ? `<span>AT TARGET ${cryptoPx(auto.open.target)}: <b>+₹${num(oProfitAtTgt, 2)} (${pc(oTgtMove)})</b></span>` : ''}
-          </div>
-          <div class="tr-invest-f">${usd(oUsd)} · ${pc(auto.open.pnlPct || 0)}${oLock ? ' · profit lock +' + num(oLock) + '%' : ''}${auto.open.real ? ' · real spot' : ' · signal (est. qty)'}</div>
+        <div class="tr-pos">
+          <div class="tr-pos-r"><span>INVESTED <b>₹${num(oInvestedInr, 2)}</b></span><span>QTY <b>${oQty != null ? num(oQty, 6) + ' ' + E(auto.open.short) + (oQtyEst ? ' (est.)' : '') : '—'}</b></span><span>BUY <b>${cryptoPx(auto.open.entry)}</b></span></div>
+          <div class="tr-pos-r"><span>NOW <b>${cryptoPx(auto.open.last || auto.open.entry)}</b></span><span>STOP <b class="down">${cryptoPx(auto.open.stop)}</b></span><span>TARGET <b class="up">${cryptoPx(auto.open.target)}</b></span></div>
+          <div class="tr-pos-r"><span>VALUE <b>₹${num(oCurVal, 2)}</b></span><span>P&amp;L <b class="${oInr >= 0 ? 'up' : 'down'}">${rs(oInr)} (${pc(auto.open.pnlPct || 0)})</b></span><span>PEAK <b>${cryptoPx(auto.open.peak || auto.open.entry)}${oPeak ? ' (' + pc(oPeak) + ')' : ''}</b></span></div>
+          <div class="tr-pos-r"><span>AT +7% BOOK <b class="up">+₹${num(oProfitAt7, 2)}</b></span>${oProfitAtTgt != null ? `<span>AT TARGET <b class="up">+₹${num(oProfitAtTgt, 2)} (${pc(oTgtMove)})</b></span>` : ''}<span>${usd(oUsd)}</span></div>
         </div>
-        <div class="tr-book ${oLock > 0 ? 'locked' : ''}">
-          <div class="tr-book-h">CRYPTO PROFIT BOOKING &amp; LOSS PROTECTION</div>
-          <div class="tr-book-r"><em>PROFIT LOCK</em><b>${oLock > 0
-            ? 'LOCKED at +' + num(oLock) + '% (peak +' + num(oPeak) + '%) — auto exit if profit falls back to +' + num(oLock) + '%'
-            : 'AUTO BOOK AT +7% PROFIT — as soon as this coin is up +7%, it books automatically and the engine searches the next coin. Before that, trail exit starts after peak +0.8% (35% give-back).'}</b></div>
-          <div class="tr-book-r"><em>STOP / TARGET</em><b><span class="down">Hard stop ${cryptoPx(auto.open.stop)} — auto sells, loss capped</span> · <span class="up">Target ${cryptoPx(auto.open.target)} — auto books when hit</span></b></div>
-          <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Auto booked at 23:30 IST (no new entry after 23:00 IST) — never held overnight</b></div>
+        <div class="tr-rules">
+          <span class="tr-rule up">AUTO BOOK +7%</span>
+          <span class="tr-rule">TRAIL +0.8% PEAK</span>
+          <span class="tr-rule down">STOP ${cryptoPx(auto.open.stop)}</span>
+          <span class="tr-rule">NO OVERNIGHT · 23:30 IST</span>
+          ${oLock > 0 ? `<span class="tr-rule up">LOCKED +${num(oLock)}%</span>` : ''}
+          ${auto.open.real ? '<span class="tr-rule">REAL SPOT</span>' : '<span class="tr-rule">SIGNAL</span>'}
         </div>
         ${auto.open.exitPending ? '<div class="tr-note" style="margin-top:5px">Exit is pending — waiting for the exchange / next tick.</div>' : ''}
         <div class="tr-actions" style="margin-top:6px"><button class="tr-btn stop" id="trCryptoExit" type="button">BOOK PROFIT / EXIT NOW</button></div>
