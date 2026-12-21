@@ -21,7 +21,8 @@
     upx2: null, upx2Funds: null, upx2Pos: null, upx2Hold: null, upx2Msg: '',
     crypto: null, cryptoAuto: null, cryptoAt: 0, cryptoMsg: '',
     brain: null, brainAt: 0, aiVotes: null, aiVotesAt: 0, aiVotesFor: '',
-    stmt: { range: '6y', market: 'all', from: '', to: '', data: null, at: 0, err: '', busy: false },
+    stmtStock: { range: '6y', from: '', to: '', data: null, at: 0, err: '' },
+    stmtCrypto: { range: '6y', from: '', to: '', data: null, at: 0, err: '' },
     aiSearch: null, aiSearchBusy: false,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
@@ -208,9 +209,9 @@
             <div class="tr-log" id="trLog"></div>
           </div>
 
-          <div class="tr-card" id="trStmtCard">
-            <div class="tr-h">ACCOUNT STATEMENT · 6 YEARS <span class="sp"></span><em>stock + option + crypto · view &amp; download (CSV / PDF)</em></div>
-            <div id="trStmtBody"></div>
+          <div class="tr-card" id="trStmtStockCard">
+            <div class="tr-h">STOCK MARKET STATEMENT · 6 YEARS <span class="sp"></span><em>stock + option · view &amp; download (CSV / PDF)</em></div>
+            <div id="trStmtStockBody"></div>
           </div>
         </div>
 
@@ -223,6 +224,11 @@
           <div class="tr-card" id="trCryptoCard">
             <div class="tr-h">CRYPTO MARKET <span class="sp"></span><span class="tr-pill" id="trCryptoPill">…</span></div>
             <div id="trCryptoBody"></div>
+          </div>
+
+          <div class="tr-card" id="trStmtCryptoCard">
+            <div class="tr-h">CRYPTO CURRENCY STATEMENT · 6 YEARS <span class="sp"></span><em>crypto spot · view &amp; download (CSV / PDF)</em></div>
+            <div id="trStmtCryptoBody"></div>
           </div>
         </div>
       </div>`;
@@ -264,7 +270,7 @@
     const authed = !!(T.auth && T.auth.authenticated);
     const locked = !authed || !T.reauthed;
     gate.style.display = locked ? '' : 'none';
-    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trTicketCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtCard'].forEach(id => {
+    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trTicketCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtStockCard', 'trStmtCryptoCard'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
     });
     const body = $('trGateBody');
@@ -1420,11 +1426,12 @@
   }
 
   /* ====================================================================
-     ACCOUNT STATEMENT · 6 YEARS (stock + option + crypto)
-     Reads the permanent server record (/api/statement): day-wise profit /
-     loss, every closed trade (buy, sell, qty, lots, P&L ₹ / %), open /
-     HOLD positions with live P&L and capital in / out. Downloads:
-     CSV (Excel), printable HTML / PDF, JSON.
+     TWO SEPARATE STATEMENTS · 6 YEARS
+     1) STOCK MARKET STATEMENT (stock + option) — left column
+     2) CRYPTO CURRENCY STATEMENT (crypto spot) — right column
+     Each has its own period, custom dates, summary, open/HOLD positions,
+     day-wise record and its own CSV / PDF / JSON download. Nothing is
+     mixed between the two statements.
      ==================================================================== */
   const istDate = at => { try { return new Date(Number(at) + 19800000).toISOString().slice(0, 10); } catch (e) { return ''; } };
   const istClock = at => { try { return new Date(Number(at) + 19800000).toISOString().slice(11, 16); } catch (e) { return ''; } };
@@ -1436,51 +1443,53 @@
     if (m < 1440) return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
     return Math.floor(m / 1440) + 'd ' + Math.floor((m % 1440) / 60) + 'h';
   };
-  function stmtQuery() {
-    const s = T.stmt;
+  const stmtState = kind => kind === 'crypto' ? T.stmtCrypto : T.stmtStock;
+  function stmtQuery(kind) {
+    const s = stmtState(kind);
     const p = new URLSearchParams();
-    p.set('market', s.market || 'all');
+    p.set('market', kind === 'crypto' ? 'crypto' : 'stock');
     if (s.range === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(s.from || '') && /^\d{4}-\d{2}-\d{2}$/.test(s.to || '')) {
       p.set('from', s.from); p.set('to', s.to);
     } else p.set('range', s.range || '6y');
     return p.toString();
   }
-  async function fetchStmt(force) {
+  async function fetchStmt(kind, force) {
     if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+    const s = stmtState(kind);
     const now = Date.now();
-    if (!force && T.stmt.at && now - T.stmt.at < 10000) return;
-    T.stmt.at = now;
+    if (!force && s.at && now - s.at < 10000) return;
+    s.at = now;
     try {
-      T.stmt.data = await apiGet('/api/statement?' + stmtQuery());
-      T.stmt.err = '';
+      s.data = await apiGet('/api/statement?' + stmtQuery(kind));
+      s.err = '';
     } catch (e) {
-      T.stmt.err = e.message || 'Statement could not load.';
+      s.err = e.message || 'Statement could not load.';
     }
-    T.stmt.busy = false;
-    renderStmt();
+    renderStmt(kind);
   }
-  function renderStmt() {
-    const el = $('trStmtBody');
+  function renderStmt(kind) {
+    const isCrypto = kind === 'crypto';
+    const el = $(isCrypto ? 'trStmtCryptoBody' : 'trStmtStockBody');
     if (!el) return;
-    const s = T.stmt;
+    const s = stmtState(kind);
     const d = s.data;
     if (!T.auth || !T.auth.authenticated || !T.reauthed) { el.innerHTML = ''; el.dataset.sig = ''; return; }
+    const idFrom = isCrypto ? 'trStmtCryptoFrom' : 'trStmtStockFrom';
+    const idTo = isCrypto ? 'trStmtCryptoTo' : 'trStmtStockTo';
+    const idView = isCrypto ? 'trStmtCryptoView' : 'trStmtStockView';
     const act = document.activeElement && document.activeElement.id;
-    if (act === 'trStmtFrom' || act === 'trStmtTo') return; // don't wipe the date while typing
-    const sig = JSON.stringify([s.range, s.market, s.from, s.to, d ? d.generatedAt : 0, s.err, T.reauthed ? 1 : 0]);
+    if (act === idFrom || act === idTo) return; // don't wipe the date while typing
+    const sig = JSON.stringify([kind, s.range, s.from, s.to, d ? d.generatedAt : 0, s.err, T.reauthed ? 1 : 0]);
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
-    const q = stmtQuery();
+    const q = stmtQuery(kind);
     const range = s.range || '6y';
-    const mkt = s.market || 'all';
     const rBtn = (k, label) => `<button type="button" class="tr-mini${range === k ? ' on' : ''}" data-srange="${k}">${label}</button>`;
-    const mBtn = (k, label) => `<button type="button" class="tr-mini${mkt === k ? ' on' : ''}" data-smkt="${k}">${label}</button>`;
     const controls = `<div class="tr-stmt-ctl">
         <div class="tr-stmt-row"><em>PERIOD</em>${rBtn('today', 'TODAY')}${rBtn('7d', '7 DAYS')}${rBtn('30d', '30 DAYS')}${rBtn('1y', '1 YEAR')}${rBtn('6y', '6 YEARS')}</div>
-        <div class="tr-stmt-row"><em>MARKET</em>${mBtn('all', 'ALL')}${mBtn('stock', 'STOCK + OPTION')}${mBtn('crypto', 'CRYPTO')}</div>
-        <div class="tr-stmt-row"><em>CUSTOM DATES</em><input id="trStmtFrom" type="date" value="${E(s.from || '')}" aria-label="Statement from date"><span>to</span><input id="trStmtTo" type="date" value="${E(s.to || '')}" aria-label="Statement to date"><button type="button" class="tr-mini${range === 'custom' ? ' on' : ''}" id="trStmtView">VIEW THESE DATES</button></div>
+        <div class="tr-stmt-row"><em>CUSTOM DATES</em><input id="${idFrom}" type="date" value="${E(s.from || '')}" aria-label="${isCrypto ? 'Crypto' : 'Stock'} statement from date"><span>to</span><input id="${idTo}" type="date" value="${E(s.to || '')}" aria-label="${isCrypto ? 'Crypto' : 'Stock'} statement to date"><button type="button" class="tr-mini${range === 'custom' ? ' on' : ''}" id="${idView}">VIEW THESE DATES</button></div>
         <div class="tr-stmt-dl">
-          <a class="tr-btn ghost" href="/api/statement.csv?${E(q)}">DOWNLOAD CSV (EXCEL)</a>
+          <a class="tr-btn ghost" href="/api/statement.csv?${E(q)}">DOWNLOAD ${isCrypto ? 'CRYPTO ' : 'STOCK '}CSV (EXCEL)</a>
           <a class="tr-btn ghost" href="/api/statement.html?${E(q)}" target="_blank" rel="noopener">PRINT / SAVE AS PDF</a>
           <a class="tr-btn ghost" href="/api/statement.json?${E(q)}">DOWNLOAD JSON</a>
         </div>
@@ -1491,17 +1500,24 @@
     const badge = m => m === 'CRYPTO' ? '<span class="tr-mk cr">CRYPTO</span>' : m === 'OPTION' ? '<span class="tr-mk op">OPTION</span>' : '<span class="tr-mk st">STOCK</span>';
     const pxTxt = (v, m) => v == null || !isFinite(v) ? '—' : (m === 'CRYPTO' ? '$' : '₹') + num(v, m === 'CRYPTO' ? 4 : 2);
     const lotsTxt = (qty, lots, lotSize, est) => `${qty == null ? '—' : E(qty)}${lots != null ? '<br><small>' + lots + ' lot' + (lotSize && Number(lots) > 0 ? ' × ' + lotSize : '') + '</small>' : ''}${est ? '<br><small>est. (signal)</small>' : ''}`;
-    const sumCards = `<div class="tr-stmt-sum">
-        <div class="tr-stmt-c ${(sum.netPnl || 0) >= 0 ? 'up' : 'down'}"><em>NET PROFIT / LOSS (closed)</em><b>${rs(sum.netPnl || 0)}</b><span>${sum.trades || 0} trades · ${sum.wins || 0} win / ${sum.losses || 0} loss · win rate ${sum.winRate || 0}%</span></div>
+    const sumCards = isCrypto ? `<div class="tr-stmt-sum">
+        <div class="tr-stmt-c ${(sum.netPnl || 0) >= 0 ? 'up' : 'down'}"><em>CRYPTO NET PROFIT / LOSS (closed)</em><b>${rs(sum.netPnl || 0)}</b><span>${usd(sum.cryptoPnlUsd || 0)} · ${sum.trades || 0} trades · ${sum.wins || 0} win / ${sum.losses || 0} loss</span></div>
         <div class="tr-stmt-c up"><em>PROFIT DAYS</em><b>${sum.profitDays || 0}</b><span>${sum.bestDay ? 'best ' + E(sum.bestDay.date) + ' ' + rs(sum.bestDay.pnl) : 'no profit day yet'}</span></div>
         <div class="tr-stmt-c down"><em>LOSS DAYS</em><b>${sum.lossDays || 0}</b><span>${sum.worstDay ? 'worst ' + E(sum.worstDay.date) + ' ' + rs(sum.worstDay.pnl) : 'no loss day yet'}</span></div>
-        <div class="tr-stmt-c ${((sum.stockPnl || 0) + (sum.optionPnl || 0)) >= 0 ? 'up' : 'down'}"><em>STOCK + OPTION P&amp;L</em><b>${rs((sum.stockPnl || 0) + (sum.optionPnl || 0))}</b><span>stock ${rs(sum.stockPnl || 0)} · options ${rs(sum.optionPnl || 0)}</span></div>
-        <div class="tr-stmt-c ${(sum.cryptoPnl || 0) >= 0 ? 'up' : 'down'}"><em>CRYPTO P&amp;L</em><b>${rs(sum.cryptoPnl || 0)}</b><span>${usd(sum.cryptoPnlUsd || 0)} · $1 = ₹88</span></div>
         <div class="tr-stmt-c"><em>CAPITAL IN / OUT (record)</em><b>${money(sum.capitalNow || 0)}</b><span>put in ${money(sum.totalIn || 0)} · taken out ${money(sum.totalOut || 0)}</span></div>
-        <div class="tr-stmt-c ${(sum.openPnl || 0) >= 0 ? 'up' : 'down'}"><em>OPEN / HOLD NOW</em><b>${rs(sum.openPnl || 0)}</b><span>${sum.openCount || 0} open · crypto ${usd(sum.openPnlUsd || 0)}</span></div>
+        <div class="tr-stmt-c ${(sum.openPnl || 0) >= 0 ? 'up' : 'down'}"><em>OPEN / HOLD NOW</em><b>${rs(sum.openPnl || 0)}</b><span>${sum.openCount || 0} open · ${usd(sum.openPnlUsd || 0)}</span></div>
+        <div class="tr-stmt-c"><em>RANGE SHOWN</em><b style="font-size:12px">${E(sum.from || '')} → ${E(sum.to || '')}</b><span>${sum.tradingDays || 0} trading day${sum.tradingDays === 1 ? '' : 's'} · avg ${rs(sum.avgDayPnl || 0)}/day</span></div>
+      </div>` : `<div class="tr-stmt-sum">
+        <div class="tr-stmt-c ${(sum.netPnl || 0) >= 0 ? 'up' : 'down'}"><em>STOCK MARKET NET PROFIT / LOSS (closed)</em><b>${rs(sum.netPnl || 0)}</b><span>${sum.trades || 0} trades · ${sum.wins || 0} win / ${sum.losses || 0} loss · win rate ${sum.winRate || 0}%</span></div>
+        <div class="tr-stmt-c up"><em>PROFIT DAYS</em><b>${sum.profitDays || 0}</b><span>${sum.bestDay ? 'best ' + E(sum.bestDay.date) + ' ' + rs(sum.bestDay.pnl) : 'no profit day yet'}</span></div>
+        <div class="tr-stmt-c down"><em>LOSS DAYS</em><b>${sum.lossDays || 0}</b><span>${sum.worstDay ? 'worst ' + E(sum.worstDay.date) + ' ' + rs(sum.worstDay.pnl) : 'no loss day yet'}</span></div>
+        <div class="tr-stmt-c ${(sum.stockPnl || 0) >= 0 ? 'up' : 'down'}"><em>STOCK P&amp;L</em><b>${rs(sum.stockPnl || 0)}</b><span>cash / intraday equity trades</span></div>
+        <div class="tr-stmt-c ${(sum.optionPnl || 0) >= 0 ? 'up' : 'down'}"><em>OPTION P&amp;L</em><b>${rs(sum.optionPnl || 0)}</b><span>CE / PE trades</span></div>
+        <div class="tr-stmt-c"><em>CAPITAL IN / OUT (record)</em><b>${money(sum.capitalNow || 0)}</b><span>put in ${money(sum.totalIn || 0)} · taken out ${money(sum.totalOut || 0)}</span></div>
+        <div class="tr-stmt-c ${(sum.openPnl || 0) >= 0 ? 'up' : 'down'}"><em>OPEN / HOLD NOW</em><b>${rs(sum.openPnl || 0)}</b><span>${sum.openCount || 0} open</span></div>
         <div class="tr-stmt-c"><em>RANGE SHOWN</em><b style="font-size:12px">${E(sum.from || '')} → ${E(sum.to || '')}</b><span>${sum.tradingDays || 0} trading day${sum.tradingDays === 1 ? '' : 's'} · avg ${rs(sum.avgDayPnl || 0)}/day</span></div>
       </div>`;
-    const openSec = (d.open && d.open.length) ? `<div class="tr-stmt-sec">OPEN / HOLD POSITIONS — running profit / loss (live)</div>
+    const openSec = (d.open && d.open.length) ? `<div class="tr-stmt-sec">${isCrypto ? 'OPEN / HOLD CRYPTO POSITIONS' : 'OPEN / HOLD STOCK + OPTION POSITIONS'} — running profit / loss (live)</div>
       <div class="tr-stmt-tblwrap"><table class="tr-stmt-tbl"><thead><tr><th>Bought (IST)</th><th>Market</th><th>Symbol / Contract</th><th>Action</th><th>Qty / Lots</th><th>Buy</th><th>Now</th><th>Invested</th><th>Running P&amp;L</th><th>%</th><th>Holding</th><th>Status</th></tr></thead><tbody>
       ${d.open.map(o => `<tr>
         <td>${o.entryAt ? istDate(o.entryAt) + ' ' + istClock(o.entryAt) : '—'}</td>
@@ -1524,7 +1540,7 @@
     const daySec = (d.days && d.days.length) ? `<div class="tr-stmt-sec">DAY-BY-DAY — which day profit, which day loss (newest first)</div>
       ${d.days.map(day => `<div class="tr-stmt-day">
         <div class="tr-stmt-dayh"><b>${E(day.date)}</b><span class="${(day.total || 0) >= 0 ? 'up' : 'down'}"><b>${rs(day.total || 0)}</b></span>
-          <small>stock ${rs(day.stock || 0)} · option ${rs(day.option || 0)} · crypto ${rs(day.crypto || 0)}${day.cryptoUsd ? ' (' + usd(day.cryptoUsd) + ')' : ''} · ${day.trades || 0} trade${day.trades === 1 ? '' : 's'} · ${day.wins || 0} win / ${day.losses || 0} loss</small></div>
+          <small>${isCrypto ? 'crypto ' + rs(day.crypto || 0) + (day.cryptoUsd ? ' (' + usd(day.cryptoUsd) + ')' : '') : 'stock ' + rs(day.stock || 0) + ' · option ' + rs(day.option || 0)} · ${day.trades || 0} trade${day.trades === 1 ? '' : 's'} · ${day.wins || 0} win / ${day.losses || 0} loss</small></div>
         <div class="tr-stmt-tblwrap"><table class="tr-stmt-tbl"><thead><tr><th>Bought (IST)</th><th>Sold (IST)</th><th>Market</th><th>Symbol / Contract</th><th>Action</th><th>Qty / Lots</th><th>Buy</th><th>Sell</th><th>Invested</th><th>P&amp;L</th><th>P&amp;L %</th><th>Holding</th><th>Real / Signal</th><th>Exit reason</th></tr></thead><tbody>
         ${day.rows.map(t => `<tr>
           <td>${t.entryAt ? istDate(t.entryAt) + ' ' + istClock(t.entryAt) : '—'}</td>
@@ -1542,13 +1558,16 @@
           <td><small>${E(t.reason || '')}</small></td>
         </tr>`).join('')}
         </tbody></table></div>
-      </div>`).join('')}` : `<div class="tr-stmt-sec">DAY-BY-DAY</div><div class="tr-note">No closed trades in this period yet. Every closed stock / option / crypto trade is saved automatically from now on.</div>`;
+      </div>`).join('')}` : `<div class="tr-stmt-sec">DAY-BY-DAY</div><div class="tr-note">No closed ${isCrypto ? 'crypto' : 'stock / option'} trades in this period yet. Every closed ${isCrypto ? 'crypto' : 'stock / option'} trade is saved automatically from now on.</div>`;
+    const note = isCrypto
+      ? `<b>Saved record:</b> ${E(d.note || '')}<br><b>Honest limit:</b> this is the separate CRYPTO statement (stock trades are in the Stock Market Statement on the left). The permanent record starts from today onward — no old history is invented. Crypto ₹ = USD × 88. SIGNAL = analysis only (no real coin bought); REAL = spot order placed on your own exchange. Not a bank statement or exchange contract note.`
+      : `<b>Saved record:</b> ${E(d.note || '')}<br><b>Honest limit:</b> this is the separate STOCK MARKET statement (stock + option; crypto trades are in the Crypto Currency Statement on the right). The permanent record starts from today onward — no old history is invented. SIGNAL = analysis only (no order sent); REAL = order placed in your own broker account. Not a bank statement or broker contract note.`;
     el.innerHTML = `${controls}${sumCards}${openSec}${fundsSec}${daySec}
-      <div class="tr-note" style="margin-top:7px"><b>Saved record:</b> ${E(d.note || '')}<br>
-      <b>Honest limit:</b> the permanent record starts from today onward — trades before this feature was switched on were never stored, so no old history is invented. The 6-year view fills as trading continues. SIGNAL = analysis only (no money moved); REAL = order actually placed in your own broker / exchange account. This is not a bank statement or a broker contract note.</div>`;
+      <div class="tr-note" style="margin-top:7px">${note}</div>`;
   }
 
-  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt(); }
+  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt('stock'); renderStmt('crypto'); }
+
 
   async function refresh(force) {
     if (!force && document.body.dataset.view !== 'trade') return;
@@ -1608,8 +1627,9 @@
         T.brainAt = now;
         apiGet('/api/autopilot/brain').then(d => { T.brain = d; if (d && d.aiSearch) T.aiSearch = d.aiSearch; }).catch(() => {});
       }
-      // Permanent account statement (throttled inside fetchStmt to every 10 s).
-      fetchStmt(force);
+      // Two separate permanent statements (throttled inside fetchStmt to every 10 s).
+      fetchStmt('stock', force);
+      fetchStmt('crypto', force);
       const topPick = T.brain && T.brain.scan && Array.isArray(T.brain.scan.picks) ? T.brain.scan.picks[0] : null;
       if (topPick) {
         const vkey = topPick.symbol + ':' + topPick.exchange;
@@ -1632,7 +1652,8 @@
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
       T.brain = null; T.brainAt = 0; T.aiVotes = null; T.aiVotesAt = 0; T.aiVotesFor = '';
       T.aiSearch = null; T.aiSearchBusy = false;
-      T.stmt.data = null; T.stmt.at = 0; T.stmt.busy = false; T.stmt.err = '';
+      T.stmtStock.data = null; T.stmtStock.at = 0; T.stmtStock.err = '';
+      T.stmtCrypto.data = null; T.stmtCrypto.at = 0; T.stmtCrypto.err = '';
       T.tk.sel = null; T.tk.results = []; T.tk.resultsKey = ''; T.tk.result = null; T.tk.err = ''; T.tk.ltp = null; T.tk.ltpFor = '';
     }
     render();
@@ -1793,30 +1814,33 @@
     });
     on('trStop', 'click', () => autoAction('off'));
     on('trKill', 'click', () => autoAction('kill'));
-    on('trStmtCard', 'click', async e => {
+    const stmtClick = (kind, e) => {
       if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+      const s = stmtState(kind);
+      const isCrypto = kind === 'crypto';
       const r = e.target.closest('[data-srange]');
       if (r) {
-        T.stmt.range = r.dataset.srange; T.stmt.from = ''; T.stmt.to = ''; T.stmt.data = null; T.stmt.err = '';
-        renderStmt(); fetchStmt(true); return;
+        s.range = r.dataset.srange; s.from = ''; s.to = ''; s.data = null; s.err = '';
+        renderStmt(kind); fetchStmt(kind, true); return;
       }
-      const m = e.target.closest('[data-smkt]');
-      if (m) {
-        T.stmt.market = m.dataset.smkt; T.stmt.data = null; T.stmt.err = '';
-        renderStmt(); fetchStmt(true); return;
-      }
-      if (e.target.closest('#trStmtView')) {
-        const from = ($('trStmtFrom') || {}).value || '';
-        const to = ($('trStmtTo') || {}).value || '';
+      if (e.target.closest(isCrypto ? '#trStmtCryptoView' : '#trStmtStockView')) {
+        const from = ($(isCrypto ? 'trStmtCryptoFrom' : 'trStmtStockFrom') || {}).value || '';
+        const to = ($(isCrypto ? 'trStmtCryptoTo' : 'trStmtStockTo') || {}).value || '';
         if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) { flash('Pick both dates (from and to) for a custom statement.', false); return; }
         if (from > to) { flash('The from date must be before the to date.', false); return; }
-        T.stmt.range = 'custom'; T.stmt.from = from; T.stmt.to = to; T.stmt.data = null; T.stmt.err = '';
-        renderStmt(); fetchStmt(true); return;
+        s.range = 'custom'; s.from = from; s.to = to; s.data = null; s.err = '';
+        renderStmt(kind); fetchStmt(kind, true); return;
       }
+    };
+    on('trStmtStockCard', 'click', e => stmtClick('stock', e));
+    on('trStmtCryptoCard', 'click', e => stmtClick('crypto', e));
+    on('trStmtStockCard', 'input', e => {
+      if (e.target && e.target.id === 'trStmtStockFrom') T.stmtStock.from = e.target.value;
+      if (e.target && e.target.id === 'trStmtStockTo') T.stmtStock.to = e.target.value;
     });
-    on('trStmtCard', 'input', e => {
-      if (e.target && e.target.id === 'trStmtFrom') T.stmt.from = e.target.value;
-      if (e.target && e.target.id === 'trStmtTo') T.stmt.to = e.target.value;
+    on('trStmtCryptoCard', 'input', e => {
+      if (e.target && e.target.id === 'trStmtCryptoFrom') T.stmtCrypto.from = e.target.value;
+      if (e.target && e.target.id === 'trStmtCryptoTo') T.stmtCrypto.to = e.target.value;
     });
     on('trCapSave', 'click', async () => {
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
