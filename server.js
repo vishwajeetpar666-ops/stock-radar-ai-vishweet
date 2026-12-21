@@ -6722,6 +6722,10 @@ async function cryptoTick() {
             if (!Array.isArray(CRYPTO_AUTO.closed)) CRYPTO_AUTO.closed = [];
             const nowC = Date.now();
             const realQtyC = sig.real ? (Number(sig.real.qty) || (sig.real.exit && Number(sig.real.exit.qty)) || null) : null;
+            // Signal-only crypto trades have no real coin fill, so show the
+            // estimated coin quantity = notional size ÷ entry price (clearly marked est.).
+            const estQtyC = realQtyC || (Number(sig.entry) > 0 && notional > 0 ? Math.round((notional / Number(sig.entry)) * 1000000) / 1000000 : null);
+            const qtyEstC = !realQtyC && estQtyC != null;
             const exitPxRaw = (sig.real && sig.real.exit && Number(sig.real.exit.avgPrice) > 0) ? Number(sig.real.exit.avgPrice) : px;
             const exitPxC = Number(exitPxRaw) > 0 ? Number(exitPxRaw) : Number(px);
             const pnlUsdC = Math.round((Number(sig.pnlUsd) || 0) * 100) / 100;
@@ -6730,7 +6734,7 @@ async function cryptoTick() {
             CRYPTO_AUTO.closed.push({
               short: sig.short, side: sig.side, pct: Math.round(pct * 100) / 100, pnlUsd: pnlUsdC, pnlInr: pnlInrC,
               at: nowC, real: !!sig.real, why, entry: Number(sig.entry) || 0, exit: exitPxC, notional: notional,
-              qty: realQtyC, entryAt: sig.at || null, holdMin: holdMinC
+              qty: estQtyC, qtyEst: qtyEstC, entryAt: sig.at || null, holdMin: holdMinC
             });
             if (CRYPTO_AUTO.closed.length > 20) CRYPTO_AUTO.closed = CRYPTO_AUTO.closed.slice(-20);
             // Permanent account statement record for crypto too.
@@ -6739,13 +6743,13 @@ async function cryptoTick() {
                 market: 'CRYPTO', kind: 'CRYPTO', symbol: sig.short, name: sig.name || sig.short,
                 exchange: sig.real ? (sig.real.exchangeLabel || sig.real.exchange || 'Crypto spot') : 'Crypto spot (signal)',
                 contract: '', side: sig.side, action: sig.side === 'BUY' ? 'BUY (SPOT)' : 'SELL / SHORT',
-                qty: realQtyC, lots: null, lotSize: null,
+                qty: estQtyC, qtyEst: qtyEstC, lots: null, lotSize: null,
                 entry: Math.round((Number(sig.entry) || 0) * 1000000) / 1000000,
                 exit: Math.round(exitPxC * 1000000) / 1000000,
                 invested: Math.round(notional * CRYPTO_USD_INR * 100) / 100,
                 pnl: pnlInrC, pct: Math.round(pct * 100) / 100, pnlUsd: pnlUsdC,
                 entryAt: sig.at || null, exitAt: nowC, holdMin: holdMinC,
-                real: !!sig.real, reason: why, note: 'Size $' + Number(notional).toFixed(2) + ' (notional)',
+                real: !!sig.real, reason: why, note: 'Size $' + Number(notional).toFixed(2) + ' (notional)' + (qtyEstC ? ' · est. qty = size ÷ entry (signal only, no real coin bought)' : ''),
                 dayKey: stmtDayOf(nowC)
               });
             } catch (e) { /* statement record must never block trading */ }
@@ -6972,13 +6976,16 @@ function stmtOpenRows(market) {
     const usd = Number(c.pnlUsd) || 0;
     const notional = Number(c.notional) || 0;
     const isHold = holdMin != null && holdMin >= 1440;
+    const realQtyO = (c.real && (c.real.qty || (c.real.exit && c.real.exit.qty))) || null;
+    const estQtyO = realQtyO || (Number(c.entry) > 0 && notional > 0 ? Math.round((notional / Number(c.entry)) * 1000000) / 1000000 : null);
+    const qtyEstO = !realQtyO && estQtyO != null;
     out.push({
       market: 'CRYPTO', symbol: c.short, name: c.name || c.short, exchange: (c.real && c.real.exchangeLabel) || 'Crypto spot (signal)',
-      contract: '', side: c.side, action: c.side, qty: (c.real && (c.real.qty || (c.real.exit && c.real.exit.qty))) || null, lots: null, lotSize: null,
+      contract: '', side: c.side, action: c.side, qty: estQtyO, qtyEst: qtyEstO, lots: null, lotSize: null,
       entry: Number(c.entry) || 0, last: Number(c.last) || Number(c.entry) || 0, invested: Math.round(notional * CRYPTO_USD_INR * 100) / 100,
       pnl: Math.round(usd * CRYPTO_USD_INR * 100) / 100, pct: Math.round((Number(c.pnlPct) || 0) * 100) / 100, pnlUsd: Math.round(usd * 100) / 100,
       entryAt: c.at || null, holdMin, holdText: stmtHoldText(holdMin), status: isHold ? 'HOLD' : 'OPEN', real: !!c.real,
-      stop: c.stop, target: c.target, note: 'Size $' + notional.toFixed(2) + (c.lockPct ? ' · profit lock +' + c.lockPct + '%' : '') + (isHold ? ' · kept more than 1 day — HOLD' : '')
+      stop: c.stop, target: c.target, note: 'Size $' + notional.toFixed(2) + (qtyEstO ? ' · est. qty = size ÷ entry (signal only)' : '') + (c.lockPct ? ' · profit lock +' + c.lockPct + '%' : '') + (isHold ? ' · kept more than 1 day — HOLD' : '')
     });
   }
   return out;
@@ -7095,7 +7102,7 @@ function stmtHtml(q) {
     <td>${dt(t.entryAt)}</td><td>${dt(t.exitAt)}</td><td>${badge(t)}</td>
     <td><b>${stmtEsc(t.symbol)}</b>${t.contract ? '<br><small>' + stmtEsc(t.contract) + '</small>' : ''}</td>
     <td>${stmtEsc(t.action || t.side || '')}</td>
-    <td class="r">${t.qty == null ? '—' : stmtEsc(t.qty)}${t.lots != null ? '<br><small>' + t.lots + ' lot' + (Number(t.lots) > 1 ? 's' : '') + (t.lotSize ? ' × ' + t.lotSize : '') + '</small>' : ''}</td>
+    <td class="r">${t.qty == null ? '—' : stmtEsc(t.qty)}${t.lots != null ? '<br><small>' + t.lots + ' lot' + (Number(t.lots) > 1 ? 's' : '') + (t.lotSize ? ' × ' + t.lotSize : '') + '</small>' : ''}${t.qtyEst ? '<br><small>est. (signal)</small>' : ''}</td>
     <td class="r">${t.entry == null ? '—' : (t.market === 'CRYPTO' ? '$' : '₹') + Number(t.entry).toLocaleString('en-IN')}</td>
     <td class="r">${t.exit == null ? '—' : (t.market === 'CRYPTO' ? '$' : '₹') + Number(t.exit).toLocaleString('en-IN')}</td>
     <td class="r">${t.invested ? money(t.invested) : '—'}</td>
@@ -7110,7 +7117,7 @@ function stmtHtml(q) {
     ${d.open.map(o => `<tr>
       <td>${dt(o.entryAt)}</td><td>${badge(o)}</td><td><b>${stmtEsc(o.symbol)}</b>${o.contract ? '<br><small>' + stmtEsc(o.contract) + '</small>' : ''}</td>
       <td>${stmtEsc(o.action || o.side || '')}</td>
-      <td class="r">${o.qty == null ? '—' : stmtEsc(o.qty)}${o.lots != null ? '<br><small>' + o.lots + ' lot' + (Number(o.lots) > 1 ? 's' : '') + (o.lotSize ? ' × ' + o.lotSize : '') + '</small>' : ''}</td>
+      <td class="r">${o.qty == null ? '—' : stmtEsc(o.qty)}${o.lots != null ? '<br><small>' + o.lots + ' lot' + (Number(o.lots) > 1 ? 's' : '') + (o.lotSize ? ' × ' + o.lotSize : '') + '</small>' : ''}${o.qtyEst ? '<br><small>est. (signal)</small>' : ''}</td>
       <td class="r">${o.market === 'CRYPTO' ? '$' : '₹'}${Number(o.entry).toLocaleString('en-IN')}</td>
       <td class="r">${o.market === 'CRYPTO' ? '$' : '₹'}${Number(o.last).toLocaleString('en-IN')}</td>
       <td class="r">${money(o.invested)}</td>
