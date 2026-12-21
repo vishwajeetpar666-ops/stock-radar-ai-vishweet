@@ -25,6 +25,29 @@ const NAMES = {
   groq: 'Groq (Llama)', together: 'Together AI (Llama)'
 };
 
+/* Model IDs checked on the official pages (Dec 2026).
+   In the Model box you may type ONE model or several separated by commas —
+   each model is asked separately and counts as its own AI voter.
+   Example for OpenRouter (one key, many models):
+   openai/gpt-6.3-astra, anthropic/claude-fable-5.2, anthropic/claude-opus-5.5,
+   google/gemini-4-neon, google/gemini-4-carbon, x-ai/grok-4.7, meta-llama/llama-3.1-70b-instruct */
+const PRESETS = {
+  openai: ['gpt-6.3-astra', 'gpt-4o', 'o1'],
+  anthropic: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-3-5-sonnet-latest'],
+  gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-1.5-pro'],
+  xai: ['grok-4.7', 'grok-4.20', 'grok-2-latest'],
+  openrouter: [
+    'openai/gpt-6.3-astra', 'anthropic/claude-fable-5.2', 'anthropic/claude-opus-5.5',
+    'google/gemini-4-neon', 'google/gemini-4-carbon', 'x-ai/grok-4.7',
+    'meta-llama/llama-3.1-70b-instruct', 'openai/gpt-4o'
+  ],
+  groq: ['llama-3.3-70b-versatile'],
+  together: ['meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo'],
+  deepseek: ['deepseek-chat'],
+  sarvam: ['sarvam-m'],
+  kisan: []
+};
+
 /* Keys can come from the environment or from data/ai.json (owner settings in
    the app). The file is read on every call so a saved key works immediately. */
 function fileCfg() {
@@ -45,14 +68,14 @@ function providerList() {
     };
   };
   const cfg = {
-    openai: pick('openai', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'https://api.openai.com/v1', 'gpt-4o'),
-    anthropic: pick('anthropic', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'https://api.anthropic.com', 'claude-3-5-sonnet-latest'),
-    gemini: pick('gemini', 'GEMINI_API_KEY', 'GEMINI_BASE_URL', 'GEMINI_MODEL', 'https://generativelanguage.googleapis.com', 'gemini-1.5-pro'),
+    openai: pick('openai', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'https://api.openai.com/v1', 'gpt-6.3-astra'),
+    anthropic: pick('anthropic', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'https://api.anthropic.com', 'claude-fable-5-2'),
+    gemini: pick('gemini', 'GEMINI_API_KEY', 'GEMINI_BASE_URL', 'GEMINI_MODEL', 'https://generativelanguage.googleapis.com', 'gemini-4-neon'),
     deepseek: pick('deepseek', 'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'DEEPSEEK_MODEL', 'https://api.deepseek.com/v1', 'deepseek-chat'),
     sarvam: pick('sarvam', 'SARVAM_API_KEY', 'SARVAM_BASE_URL', 'SARVAM_MODEL', 'https://api.sarvam.ai/v1', 'sarvam-m'),
     kisan: pick('kisan', 'KISAN_API_KEY', 'KISAN_BASE_URL', 'KISAN_MODEL', '', 'default'),
-    xai: pick('xai', 'XAI_API_KEY', 'XAI_BASE_URL', 'XAI_MODEL', 'https://api.x.ai/v1', 'grok-2-latest'),
-    openrouter: pick('openrouter', 'OPENROUTER_API_KEY', 'OPENROUTER_BASE_URL', 'OPENROUTER_MODEL', 'https://openrouter.ai/api/v1', 'openai/gpt-4o'),
+    xai: pick('xai', 'XAI_API_KEY', 'XAI_BASE_URL', 'XAI_MODEL', 'https://api.x.ai/v1', 'grok-4.7'),
+    openrouter: pick('openrouter', 'OPENROUTER_API_KEY', 'OPENROUTER_BASE_URL', 'OPENROUTER_MODEL', 'https://openrouter.ai/api/v1', 'openai/gpt-6.3-astra'),
     groq: pick('groq', 'GROQ_API_KEY', 'GROQ_BASE_URL', 'GROQ_MODEL', 'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile'),
     together: pick('together', 'TOGETHER_API_KEY', 'TOGETHER_BASE_URL', 'TOGETHER_MODEL', 'https://api.together.xyz/v1', 'meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo')
   };
@@ -64,11 +87,22 @@ function providerList() {
     { id: 'sarvam', name: 'Sarvam AI', kind: 'openai', ...cfg.sarvam },
     { id: 'kisan', name: 'Kisan AI', kind: 'openai', ...cfg.kisan },
     { id: 'xai', name: 'xAI Grok', kind: 'openai', ...cfg.xai },
-    { id: 'openrouter', name: 'OpenRouter (many models)', kind: 'openai', ...cfg.openrouter },
+    { id: 'openrouter', name: 'OpenRouter', kind: 'openai', ...cfg.openrouter },
     { id: 'groq', name: 'Groq (Llama)', kind: 'openai', ...cfg.groq },
     { id: 'together', name: 'Together AI (Llama)', kind: 'openai', ...cfg.together }
   ];
-  return list.filter(p => p.key);
+  // One key can ask several models: "modelA, modelB" becomes two voters.
+  const out = [];
+  list.forEach(p => {
+    if (!p.key) return;
+    const models = String(p.model || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (models.length <= 1) { out.push(p); return; }
+    models.forEach(m => {
+      const short = m.split('/').pop();
+      out.push(Object.assign({}, p, { id: p.id + ':' + m, baseId: p.id, name: p.name + ' · ' + short, model: m }));
+    });
+  });
+  return out;
 }
 
 function saveConfig(id, body) {
@@ -99,20 +133,26 @@ function saveConfig(id, body) {
 }
 
 function available() {
+  const list = providerList();
   return KNOWN.map(id => {
-    const p = providerList().find(x => x.id === id);
+    const mine = list.filter(x => x.id === id || x.baseId === id);
+    const p = mine[0];
     return {
       id: id,
       name: NAMES[id] || id,
       configured: !!p,
-      model: p ? p.model : ''
+      model: p ? mine.map(x => x.model).join(', ') : '',
+      voters: mine.length,
+      presets: PRESETS[id] || []
     };
   });
 }
 
 function promptFor(ctx) {
   return [
-    'You are a careful Indian stock market analyst. Answer with ONE short JSON object only, no markdown.',
+    ctx.exchange === 'CRYPTO'
+      ? 'You are a careful crypto spot market analyst (no leverage, no futures, spot only). Answer with ONE short JSON object only, no markdown.'
+      : 'You are a careful Indian stock market analyst. Answer with ONE short JSON object only, no markdown.',
     'Context (real data):',
     'symbol: ' + ctx.symbol + ' (' + ctx.exchange + ')',
     'price: ' + ctx.price,
@@ -153,12 +193,13 @@ function parseVerdict(text) {
   return { view: v, confidence: conf, reason: String(j.reason || '').slice(0, 200) };
 }
 
-async function askOne(p, prompt) {
+async function askOne(p, prompt, maxTokens) {
+  const maxOut = Math.max(120, Math.min(1600, Number(maxTokens) || 300));
   if (p.kind === 'anthropic') {
     const j = await httpJson(p.base + '/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': p.key, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: p.model, max_tokens: 300, messages: [{ role: 'user', content: prompt }] })
+      body: JSON.stringify({ model: p.model, max_tokens: maxOut, messages: [{ role: 'user', content: prompt }] })
     });
     const text = (j.content || []).map(c => c.text || '').join(' ');
     return parseVerdict(text);
@@ -166,18 +207,36 @@ async function askOne(p, prompt) {
   if (p.kind === 'gemini') {
     const j = await httpJson(p.base + '/v1beta/models/' + encodeURIComponent(p.model) + ':generateContent?key=' + encodeURIComponent(p.key), {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 300 } })
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: maxOut } })
     });
     const text = ((j.candidates || [])[0] || {}).content && (j.candidates[0].content.parts || []).map(x => x.text || '').join(' ');
     return parseVerdict(text);
   }
   const base = String(p.base || '').replace(/\/$/, '');
   if (!base) throw new Error('missing base URL');
-  const j = await httpJson(base + '/chat/completions', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + p.key },
-    body: JSON.stringify({ model: p.model, temperature: 0.2, max_tokens: 300, messages: [{ role: 'user', content: prompt }] })
-  });
+  const messages = [{ role: 'user', content: prompt }];
+  const model = String(p.model || '');
+  const reasoning = /^(o1|o3|o4)/i.test(model);
+  const body = reasoning
+    ? { model, max_completion_tokens: maxOut, messages }
+    : { model, temperature: 0.2, max_tokens: maxOut, messages };
+  let j;
+  try {
+    j = await httpJson(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + p.key },
+      body: JSON.stringify(body)
+    });
+  } catch (e) {
+    // Some reasoning models reject temperature / max_tokens — retry with the simple shape.
+    const msg = String(e && e.message || '');
+    if (!/HTTP 400/.test(msg) || !/temperature|max_tokens|max_completion|unsupported/i.test(msg)) throw e;
+    j = await httpJson(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + p.key },
+      body: JSON.stringify({ model, max_completion_tokens: maxOut, messages })
+    });
+  }
   const text = (((j.choices || [])[0] || {}).message || {}).content || '';
   return parseVerdict(text);
 }
@@ -237,11 +296,196 @@ async function tradeGate(pick) {
 
 /* Test one saved provider with a tiny question (used by the AI setup page). */
 async function testProvider(id) {
-  const p = providerList().find(x => x.id === id);
+  const list = providerList();
+  const p = list.find(x => x.id === id) || list.find(x => x.baseId === id);
   if (!p) throw new Error('No key saved for ' + (NAMES[id] || id));
   const prompt = 'Reply with ONE short JSON object only, no markdown: {"view":"BUY|SELL|WAIT","confidence":0-100,"reason":"max 80 chars"}. Question: is NIFTY 50 likely to go up, down or sideways today? Never claim guaranteed profit.';
-  const v = await askOne(p, prompt);
+  const v = await askOne(p, prompt, 200);
   return { ok: true, id, name: p.name, model: p.model, view: v.view, confidence: v.confidence, reason: v.reason };
 }
 
-module.exports = { available, consensus, tradeGate, saveConfig, testProvider };
+/* --------------------------------------------------------------------
+   ALL-AI SEARCH: one question to every configured AI about today's
+   shortlist (stocks / options / crypto). Each AI picks its best idea and
+   gives a BUY / SELL / WAIT verdict on every candidate. Opinions only —
+   never a guarantee, and never bigger than the stop-loss / daily loss cap.
+   -------------------------------------------------------------------- */
+function lineFor(c, i) {
+  const lv = c.levels || {};
+  const bits = [
+    (i + 1) + ') [' + (c.kind === 'CRYPTO' ? 'CRYPTO SPOT' : 'STOCK' + (c.optionable ? '/OPTION' : '')) + '] ' + c.symbol + (c.name ? ' (' + c.name + ')' : '') + ' · ' + c.exchange,
+    'engine view: ' + (c.decision === 'LONG' ? 'UP / BUY' : 'DOWN / SELL') + ' · quant confidence ' + c.conf + '%',
+    'price ' + c.price + (c.changePct != null ? ' (' + (c.changePct > 0 ? '+' : '') + c.changePct + '% today)' : ''),
+    'entry ' + lv.entry + ' · stop ' + lv.stop + ' · target1 ' + lv.t1 + ' · target2 ' + lv.t2,
+    c.regime ? 'regime ' + c.regime : '',
+    c.context && c.context.length ? c.context.join(' | ') : ''
+  ];
+  return bits.filter(Boolean).join(' · ');
+}
+
+function promptForSearch(cands, market) {
+  const lines = cands.map(lineFor);
+  return [
+    'You are a top-tier quantitative trader and risk manager for Indian markets (NSE/BSE stocks, stock options, crypto spot).',
+    'Below is today\'s real shortlist from our scan engine (latest prices, indicators, news, sector, market regime).',
+    market ? 'Market context: ' + market : '',
+    lines.join('\n'),
+    'Task: pick the BEST opportunity for today from this list. Then give your verdict on EVERY candidate.',
+    'view = direction you expect: "BUY" (go up / long), "SELL" (go down / short) or "WAIT" (not clear).',
+    'Answer with ONE JSON object only, no markdown:',
+    '{"best":"<SYMBOL from the list>","confidence":0-100,"reason":"max 160 chars","verdicts":[{"symbol":"<SYMBOL>","view":"BUY|SELL|WAIT","confidence":0-100,"reason":"max 100 chars"}]}',
+    'Never claim guaranteed profit or a fixed daily return. If a setup is unclear, say WAIT.'
+  ].filter(Boolean).join('\n');
+}
+
+function parseSearch(text, symbols) {
+  const m = String(text || '').match(/\{[\s\S]*\}/);
+  if (!m) throw new Error('AI did not return JSON');
+  let j = null;
+  try { j = JSON.parse(m[0]); } catch (e) { throw new Error('AI returned unreadable JSON'); }
+  const want = new Map((symbols || []).map(s => [String(s).toUpperCase(), s]));
+  const norm = s => { const u = String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return want.get(String(s || '').toUpperCase()) || Array.from(want.entries()).find(([k]) => k.replace(/[^A-Z0-9]/g, '') === u)?.[1] || null; };
+  const verdicts = [];
+  const seen = new Set();
+  (Array.isArray(j.verdicts) ? j.verdicts : []).forEach(v => {
+    const sym = norm(v && (v.symbol || v.ticker || v.pick));
+    if (!sym || seen.has(sym)) return;
+    seen.add(sym);
+    const view = String((v && (v.view || v.signal || v.decision)) || '').toUpperCase();
+    const w = view.includes('BUY') || view.includes('LONG') || view.includes('UP') ? 'BUY' : view.includes('SELL') || view.includes('SHORT') || view.includes('DOWN') ? 'SELL' : 'WAIT';
+    verdicts.push({ symbol: sym, view: w, confidence: Math.max(0, Math.min(100, Math.round(Number(v.confidence) || 0))), reason: String((v && v.reason) || '').slice(0, 140) });
+  });
+  const best = norm(j.best || j.best_symbol || j.top || j.pick);
+  return { best, confidence: Math.max(0, Math.min(100, Math.round(Number(j.confidence) || 0))), reason: String(j.reason || '').slice(0, 200), verdicts };
+}
+
+async function search(cands, market) {
+  const list = cands || [];
+  const symbols = list.map(c => c.symbol);
+  const clean = list.map(c => ({
+    kind: c.kind || 'STOCK', symbol: c.symbol, name: c.name || '', exchange: c.exchange || '',
+    price: c.price, decision: c.decision || 'LONG', conf: Number(c.conf) || 0,
+    changePct: c.changePct == null ? null : c.changePct, regime: c.regime || '',
+    levels: c.levels || {}, context: c.context || [], optionable: !!c.optionable
+  }));
+  const baseOut = () => ({
+    ok: true, at: Date.now(), market: market || '',
+    candidates: clean.map((c, i) => Object.assign({}, c, {
+      quantRank: i + 1, bestVotes: 0, votes: [], consensus: null, aiScore: c.conf, aiAgree: null
+    }))
+  });
+  const providersAvail = providerList();
+  if (!providersAvail.length) {
+    const out = baseOut();
+    out.available = false;
+    out.providers = [];
+    out.best = out.candidates[0] || null;
+    out.bestSource = 'quant';
+    out.note = 'No AI provider keys are configured, so only the built-in quant engine ranked this list. Add keys on the AI setup page (OpenRouter gives GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama with ONE key).';
+    return out;
+  }
+  const prompt = promptForSearch(clean, market);
+  const settled = await Promise.allSettled(providersAvail.map(async p => {
+    const text = await askRaw(p, prompt, 1100);
+    const r = parseSearch(text, symbols);
+    return { id: p.id, name: p.name, model: p.model, ok: true, best: r.best, confidence: r.confidence, reason: r.reason, verdicts: r.verdicts };
+  }));
+  const providers = settled.map((r, i) => r.status === 'fulfilled'
+    ? r.value
+    : { id: providersAvail[i].id, name: providersAvail[i].name, model: providersAvail[i].model, ok: false, error: String((r.reason && r.reason.message) || r.reason).slice(0, 160) });
+  const good = providers.filter(p => p.ok);
+  const out = baseOut();
+  out.available = good.length > 0;
+  out.providers = providers.map(p => p.ok
+    ? { id: p.id, name: p.name, model: p.model, ok: true, best: p.best || null, confidence: p.confidence, reason: p.reason, verdicts: (p.verdicts || []).length }
+    : p);
+  const providerVerdicts = {};
+  providers.forEach(p => { if (p.ok) providerVerdicts[p.id] = p.verdicts || []; });
+  out.candidates.forEach(c => {
+    const votes = [];
+    good.forEach(p => {
+      const v = (providerVerdicts[p.id] || []).find(x => x.symbol === c.symbol);
+      if (v) votes.push({ id: p.id, name: p.name, model: p.model, view: v.view, confidence: v.confidence, reason: v.reason, best: p.best === c.symbol });
+    });
+    c.votes = votes;
+    const counts = { BUY: 0, SELL: 0, WAIT: 0 }; let confSum = 0;
+    votes.forEach(v => { counts[v.view] = (counts[v.view] || 0) + 1; confSum += v.confidence; });
+    const n = votes.length;
+    const view = counts.BUY === counts.SELL ? 'WAIT' : counts.BUY > counts.SELL ? 'BUY' : 'SELL';
+    c.consensus = n ? { view, confidence: Math.round(confSum / n), votes: counts, asked: n } : null;
+    const want = c.decision === 'LONG' ? 'BUY' : 'SELL';
+    const opp = c.decision === 'LONG' ? 'SELL' : 'BUY';
+    c.aiAgree = n ? (view === want ? true : view === opp ? false : null) : null;
+    c.bestVotes = good.filter(p => p.best === c.symbol).length;
+    let score = c.conf;
+    if (n) {
+      const cc = c.consensus.confidence;
+      score += view === want ? cc * 0.30 : view === opp ? -cc * 0.35 : 0;
+    }
+    score += c.bestVotes * 8;
+    c.aiScore = Math.round(score * 10) / 10;
+    c.consensus.note = !n ? 'No AI gave a verdict for this one.'
+      : view === 'WAIT' ? 'AIs are split or unsure.'
+      : counts[view] + ' of ' + n + ' AIs lean ' + view + '.';
+  });
+  out.candidates.sort((a, b) => b.aiScore - a.aiScore);
+  out.candidates.forEach((c, i) => { c.rank = i + 1; });
+  out.best = good.length ? out.candidates[0] : (out.candidates.find(c => c.quantRank === 1) || out.candidates[0] || null);
+  out.bestSource = good.length ? 'ai+quant' : 'quant';
+  if (out.best) {
+    const votesForBest = out.best.votes.length;
+    out.summary = out.best.symbol + ' · ' + (out.best.decision === 'LONG' ? 'LONG (up)' : 'SHORT (down)') + ' · ' + out.best.conf + '% quant' +
+      (votesForBest ? ' · AI ' + (out.best.consensus ? out.best.consensus.view + ' ' + out.best.consensus.confidence + '%' : 'no verdict') + ' · ' + out.best.bestVotes + ' AI best vote(s)' : '');
+  }
+  out.note = good.length
+    ? good.length + ' AI voter' + (good.length > 1 ? 's' : '') + ' answered (' + good.map(p => p.name).join(', ') + '). Plain-English opinion only — no guarantee of profit; the stop-loss and daily loss cap always win.'
+    : 'Every AI call failed — check the key/model on the AI setup page. The built-in quant engine ranked the list instead.';
+  return out;
+}
+
+/* Like askOne but returns the raw text (search needs the full JSON list). */
+async function askRaw(p, prompt, maxTokens) {
+  const maxOut = Math.max(200, Math.min(2400, Number(maxTokens) || 900));
+  if (p.kind === 'anthropic') {
+    const j = await httpJson(p.base + '/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': p.key, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: p.model, max_tokens: maxOut, messages: [{ role: 'user', content: prompt }] })
+    });
+    return (j.content || []).map(c => c.text || '').join(' ');
+  }
+  if (p.kind === 'gemini') {
+    const j = await httpJson(p.base + '/v1beta/models/' + encodeURIComponent(p.model) + ':generateContent?key=' + encodeURIComponent(p.key), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: maxOut } })
+    });
+    return (((j.candidates || [])[0] || {}).content && (j.candidates[0].content.parts || []).map(x => x.text || '').join(' ')) || '';
+  }
+  const base = String(p.base || '').replace(/\/$/, '');
+  if (!base) throw new Error('missing base URL');
+  const messages = [{ role: 'user', content: prompt }];
+  const model = String(p.model || '');
+  const reasoning = /^(o1|o3|o4)/i.test(model);
+  const body = reasoning
+    ? { model, max_completion_tokens: maxOut, messages }
+    : { model, temperature: 0.2, max_tokens: maxOut, messages };
+  let j;
+  try {
+    j = await httpJson(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + p.key },
+      body: JSON.stringify(body)
+    });
+  } catch (e) {
+    const msg = String(e && e.message || '');
+    if (!/HTTP 400/.test(msg) || !/temperature|max_tokens|max_completion|unsupported/i.test(msg)) throw e;
+    j = await httpJson(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + p.key },
+      body: JSON.stringify({ model, max_completion_tokens: maxOut, messages })
+    });
+  }
+  return (((j.choices || [])[0] || {}).message || {}).content || '';
+}
+
+module.exports = { available, consensus, tradeGate, saveConfig, testProvider, search, PRESETS };
