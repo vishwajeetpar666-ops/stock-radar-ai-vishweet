@@ -148,6 +148,21 @@ function available() {
   });
 }
 
+/* AI LESSONS: short lessons the app writes itself after reviewing closed
+   trades (data/ai-lessons.json). They are added to every AI prompt so all
+   AIs learn from the app's own past mistakes and wins. */
+function aiLessons() {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'ai-lessons.json'), 'utf8'));
+    const l = Array.isArray(j && j.lessons) ? j.lessons : [];
+    return l.map(x => String((x && x.text) || x || '').trim()).filter(Boolean).slice(-6);
+  } catch (e) { return []; }
+}
+function lessonsLine() {
+  const l = aiLessons();
+  return l.length ? 'Lessons learned from past closed trades (auto-updated — follow them): ' + l.join(' | ') : '';
+}
+
 function promptFor(ctx) {
   return [
     ctx.exchange === 'CRYPTO'
@@ -162,10 +177,11 @@ function promptFor(ctx) {
     'Vishwajeet indicator: ' + ctx.vish,
     'entry: ' + ctx.entry + ' stop: ' + ctx.stop + ' target1: ' + ctx.t1,
     'backtest win rate: ' + ctx.winRate + '%  profit factor: ' + ctx.pf,
+    lessonsLine(),
     'Question: for the next 1-3 trading days, is this BUY, SELL or WAIT?',
     'JSON shape: {"view":"BUY|SELL|WAIT","confidence":0-100,"reason":"max 160 chars"}',
     'Never claim guaranteed profit. If the setup is unclear, say WAIT.'
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
 
 async function httpJson(url, opts) {
@@ -351,6 +367,7 @@ function promptForSearch(cands, market) {
     'You are a top-tier quantitative trader and risk manager for Indian markets (NSE/BSE stocks, stock options, crypto spot).',
     'Below is today\'s real shortlist from our scan engine (latest prices, indicators, news, sector, market regime).',
     market ? 'Market context: ' + market : '',
+    lessonsLine(),
     lines.join('\n'),
     'Task: pick the BEST opportunity for today from this list. Then give your verdict on EVERY candidate.',
     'view = direction you expect: "BUY" (go up / long), "SELL" (go down / short) or "WAIT" (not clear).',
