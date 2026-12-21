@@ -623,9 +623,22 @@
     const ai = $('trAutoInfo');
     if (ai) {
       const su = T.selfUpd;
-      ai.textContent = su && su.lastCheck
-        ? 'Auto-update: checked ' + tm(su.lastCheck) + ' · latest version ' + (su.lastSha || '—') + ' · data, caches and learning refresh themselves every 6 h' + (su.aiReview && su.aiReview.text ? ' · AI review: ' + String(su.aiReview.text).slice(0, 160) : '')
-        : 'Auto-update: data, caches and learning refresh themselves automatically every 6 hours.';
+      if (su && su.lastCheck) {
+        const tn = su.tuning || {};
+        const tuneLine = 'SELF-TUNE: min confidence ' + (tn.minConf ? tn.minConf + '%' : 'off') +
+          ' · trail give-back ' + Math.round((Number(tn.trailGive) || 0.35) * 100) + '%' +
+          ' · min ATR ' + (Number(tn.atrMin) || 0.8) + '%' +
+          (tn.updatedAt ? ' · updated ' + tm(tn.updatedAt) + ' by ' + (tn.by || 'auto') : '');
+        const up = (su.modelUpgrades || []).slice(-3).map(x => x.id + ': ' + x.from + ' → ' + x.to).join(' · ');
+        ai.innerHTML = `<div><b>Auto-update:</b> checked ${tm(su.lastCheck)} · latest version ${E(su.lastSha || '—')} · next check ${su.nextCheckAt ? tm(su.nextCheckAt) : '—'}</div>
+          <div>${E(tuneLine)}</div>
+          ${up ? `<div><b>AI model auto-upgrade:</b> ${E(up)}</div>` : ''}
+          ${su.aiReview && su.aiReview.text ? `<div><b>AI review (${E(su.aiReview.provider || 'AI')}):</b> ${E(String(su.aiReview.text).slice(0, 220))}</div>` : ''}
+          <div style="margin-top:5px"><button class="tr-mini" id="trSelfRun" type="button">RUN SELF-UPDATE NOW</button></div>
+          <div class="tr-note" style="margin-top:4px">Data, caches, instrument lists, AI models and trading parameters update themselves every 6 h. Code updates come from GitHub (Railway auto-deploys).</div>`;
+      } else {
+        ai.textContent = 'Auto-update: data, caches, AI models and trading parameters refresh themselves automatically every 6 hours.';
+      }
     }
   }
 
@@ -1861,6 +1874,18 @@
   function bind() {
     const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
     on('trBody', 'click', async e => {
+      if (e.target.closest('#trSelfRun')) {
+        if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+        const btn = e.target.closest('#trSelfRun');
+        btn.disabled = true; btn.textContent = 'RUNNING…';
+        try {
+          const r = await post('/api/self-update/run', {});
+          T.selfUpd = r; T.selfUpdAt = Date.now();
+          flash('Self-update done — data, AI models and tuning refreshed.', true);
+        } catch (err) { flash('Self-update: ' + err.message, false); }
+        render();
+        return;
+      }
       if (e.target.closest('#trStmtOpen')) {
         if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
         T.stmtOpen = !T.stmtOpen;
