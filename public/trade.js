@@ -1497,6 +1497,25 @@
         ${badProv.length ? `<div class="tr-note" style="margin-top:4px">Skipped with error: ${E(badProv.map(p => p.name + ' (' + (p.error || 'error') + ')').join(' · '))}</div>` : ''}
         ${srch.note ? `<div class="tr-note" style="margin-top:4px">${E(srch.note)}</div>` : ''}`;
     }
+    const aiList = Array.isArray(b.ai) ? b.ai : [];
+    const srchProv = (srch && Array.isArray(srch.providers)) ? srch.providers : [];
+    const voterRows = aiList.map(p => {
+      const sp = srchProv.find(x => x.id === p.id || (x.id && String(x.id).startsWith(p.id + ':')));
+      let pill;
+      if (!p.configured) pill = '<span class="tr-pill off">NO KEY</span>';
+      else if (sp) pill = sp.ok ? `<span class="tr-pill on">${E(sp.best || '—')} ${E(String(sp.confidence || 0))}%</span>` : '<span class="tr-pill warn">ERROR</span>';
+      else pill = '<span class="tr-pill warn">READY</span>';
+      return `<div class="br-vote"><b>${E(p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') : 'key nahi hai — /aisetup par daalo'}</em></div>`;
+    }).join('');
+    const notApiRows = [
+      ['TradingAgents', 'open-source framework (GitHub) — API nahi, direct call nahi ho sakta'],
+      ['AI Hedge Fund', 'open-source framework (GitHub) — API nahi, direct call nahi ho sakta'],
+      ['TrendSpider', 'paid platform — public API nahi'],
+      ['Trade Ideas (Holly AI)', 'paid platform — public API nahi']
+    ].map(([n, d]) => `<div class="br-vote"><b>${E(n)}</b><span class="tr-pill off">NOT CALLABLE</span><em>${E(d)}</em></div>`).join('');
+    const voterBlock = `<div class="br-sec">AI SEARCH · LIVE VOTERS — STOCK + OPTION + CRYPTO</div>
+      <div class="tr-note" style="margin-bottom:5px">${aiCfg.length ? 'AI TRADE ON dabate hi ye sab AI apne aap se poochhe jate hain (stock, option aur crypto — dono taraf).' : 'Abhi ek bhi AI key nahi hai — isliye koi AI vote nahi ho raha. Neeche har AI ka status hai.'}</div>
+      <div class="br-votes">${voterRows}${notApiRows}</div>`;
     const noAiBanner = aiCfg.length ? '' : `<div class="tr-warn" style="margin-bottom:7px"><b>AI KEYS NAHI HAIN:</b> abhi koi AI (GPT / Claude / Gemini / Grok / Llama) vote nahi kar raha — sirf built-in quant engine chal raha hai. <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a></div>`;
     body.innerHTML = `
       ${noAiBanner}
@@ -1523,6 +1542,7 @@
       <div class="br-chips">${chips}</div>
       ${others ? `<div class="br-sec">TOP PICKS FOR TODAY · MORE CANDIDATES</div><div class="br-others">${others}</div>` : ''}
       ${searchBlock}
+      ${voterBlock}
       <div class="br-sec">AI VOTES ON THIS PICK</div>
       ${voteBlock}
       <div class="tr-note" style="margin-top:8px">${E(aiLine)}</div>
