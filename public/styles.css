@@ -1660,6 +1660,8 @@ a.tr-btn{text-decoration:none;display:inline-flex;align-items:center;justify-con
 .tr-invest-g b.down{color:var(--red)}
 .tr-pnl-sum{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:5px;padding:5px 8px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid var(--line);font-size:9.5px;color:var(--mut)}
 .tr-pnl-sum b{color:var(--tx)}
+.tr-pnl-sum b.up{color:var(--grn)}
+.tr-pnl-sum b.down{color:var(--red)}
 @media (max-width:560px){.tr-invest-g{grid-template-columns:1fr 1fr}}
 
 /* v189: compact position cards — one investment block holds everything */

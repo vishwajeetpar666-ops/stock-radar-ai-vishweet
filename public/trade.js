@@ -456,6 +456,13 @@
       const invNow = Number(pl.invested) || 0;
       const curValAll = invNow + (Number(pl.unrealized) || 0);
       const cashLeft = Math.max(0, aiLimit - invNow);
+      const winsArr = ct.filter(x => (Number(x.pnl) || 0) > 0);
+      const lossArr = ct.filter(x => (Number(x.pnl) || 0) < 0);
+      const bestT = ct.slice().sort((x, y) => (Number(y.pnl) || 0) - (Number(x.pnl) || 0))[0];
+      const worstT = ct.slice().sort((x, y) => (Number(x.pnl) || 0) - (Number(y.pnl) || 0))[0];
+      const avgWin = winsArr.length ? winsArr.reduce((s, x) => s + (Number(x.pnl) || 0), 0) / winsArr.length : 0;
+      const avgLoss = lossArr.length ? lossArr.reduce((s, x) => s + (Number(x.pnl) || 0), 0) / lossArr.length : 0;
+      const winRate = ct.length ? Math.round(winsArr.length / ct.length * 100) : 0;
       const pnlBlock = `<div class="tr-pnl">
           <div class="tr-pnl-main ${tot >= 0 ? 'up' : 'down'}">
             <em>TODAY'S PROFIT / LOSS (STOCK + OPTION)</em>
@@ -472,7 +479,13 @@
           <span>CAPITAL USED: <b>₹${num(invNow, 2)}</b> in <b>${pl.openCount || 0}</b> position${(pl.openCount || 0) === 1 ? '' : 's'}</span>
           <span>CURRENT VALUE: <b>₹${num(curValAll, 2)}</b></span>
           <span>AI LIMIT: <b>₹${num(aiLimit, 2)}</b> · CASH LEFT: <b>₹${num(cashLeft, 2)}</b></span>
-        </div>`;
+        </div>
+        ${ct.length ? `<div class="tr-pnl-sum">
+          <span>BEST TRADE: <b class="up">${E(bestT.symbol)} ${rs(bestT.pnl)}</b></span>
+          <span>WORST TRADE: <b class="down">${E(worstT.symbol)} ${rs(worstT.pnl)}</b></span>
+          <span>AVG WIN: <b class="up">${rs(avgWin)}</b> · AVG LOSS: <b class="down">${rs(avgLoss)}</b></span>
+          <span>WIN RATE: <b>${winRate}%</b></span>
+        </div>` : ''}`;
       const closedBlock = `<div class="tr-closed">
           <div class="tr-closed-h">BOOKED TODAY — PROFIT / LOSS PER TRADE</div>
           ${ct.length ? ct.map(x => `<div class="tr-closed-row">
@@ -536,6 +549,7 @@
              <div class="tr-rules">
                <span class="tr-rule up">AUTO BOOK +7%</span>
                <span class="tr-rule">TRAIL +0.5% PEAK</span>
+               <span class="tr-rule ${peakPct >= 3 ? 'up' : ''}">${peakPct >= 3 ? 'BREAKEVEN ARMED' : 'BREAKEVEN +3%'}</span>
                <span class="tr-rule down">STOP ₹${num(stopPx)}</span>
                <span class="tr-rule">NO OVERNIGHT · 15:08 IST</span>
                ${lock > 0 ? `<span class="tr-rule up">LOCKED +${num(lock)}%</span>` : ''}
@@ -984,6 +998,7 @@
         <div class="tr-rules">
           <span class="tr-rule up">AUTO BOOK +7%</span>
           <span class="tr-rule">TRAIL +0.8% PEAK</span>
+          <span class="tr-rule ${oPeak >= 3 ? 'up' : ''}">${oPeak >= 3 ? 'BREAKEVEN ARMED' : 'BREAKEVEN +3%'}</span>
           <span class="tr-rule down">STOP ${cryptoPx(auto.open.stop)}</span>
           <span class="tr-rule">NO OVERNIGHT · 23:30 IST</span>
           ${oLock > 0 ? `<span class="tr-rule up">LOCKED +${num(oLock)}%</span>` : ''}
@@ -1532,6 +1547,7 @@
       <div class="tr-book" style="margin-top:6px">
         <div class="tr-book-h">PROFIT BOOKING &amp; LOSS PLAN — BEFORE ENTRY (if this setup is taken)</div>
         <div class="tr-book-r"><em>PROFIT LOCK</em><b>AUTO BOOK AT +7% PROFIT — as soon as the trade is up +7%, profit is booked automatically and the slot moves to the next pick. Before that, trailing exit starts after peak +0.5% (35% give-back; 25% once peak is +3.5%).</b></div>
+        <div class="tr-book-r"><em>BREAKEVEN</em><b>Once the trade is up +3%, the stop moves to entry — it will not be allowed to become a loss.</b></div>
         <div class="tr-book-r"><em>LOSS LIMIT</em><b class="down">Hard stop ₹${num(lv.stop)} (−${num(riskPct)}%) — exits automatically; size is set so this loss stays inside the per-slot risk budget</b></div>
         <div class="tr-book-r"><em>PROFIT TARGET</em><b class="up">₹${num(lv.t2)} (+${num(rewPct)}%) — auto books when hit</b></div>
         <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Stocks / options auto exit by 15:08 IST · crypto booked at 23:30 IST — nothing carried overnight</b></div>
