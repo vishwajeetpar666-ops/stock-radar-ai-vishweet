@@ -4515,13 +4515,45 @@ app.post('/api/ledger', (req, res) => {
 
 app.get('/api/trade/log', (req, res) => res.json({ ok: true, items: TRADE_LOG.slice(-80) }));
 
-/* Combined NSE + BSE scan: keeps the stronger setup when both list it.
-   Default list = 12 large + 18 low-priced names (30 symbols × 2 exchanges).
-   Low-priced stocks get a ranking bonus because they can realistically
-   move 7%+ in a day; the 7%+ target bonus is the biggest factor. */
-function scanList(symbols) {
-  if (Array.isArray(symbols) && symbols.length) return symbols.slice(0, 30);
-  return LARGE_SYMBOLS.slice(0, 12).concat(SMALL_SYMBOLS.slice(0, 18));
+/* Whole-market candidate list: fixed liquid large + low-priced names PLUS
+   today's top movers from the official NSE bhavcopy (all ~2000 stocks),
+   filtered for price (₹15–₹450) and liquidity (turnover ≥ ₹3 crore).
+   Low-priced stocks (< ₹200) get a bonus because a 7%+ day move is
+   realistically possible there. Falls back to the fixed list if the
+   bhavcopy feed is unavailable. */
+async function scanCandidates() {
+  const out = [];
+  const seen = new Set();
+  const add = s => { s = String(s || '').toUpperCase().trim(); if (!s || seen.has(s)) return; seen.add(s); out.push(s); };
+  LARGE_SYMBOLS.slice(0, 10).concat(SMALL_SYMBOLS).forEach(add);
+  try {
+    const rep = await UNIVERSE.marketReport();
+    const all = (rep && rep.nse && rep.nse.all) || [];
+    const skip = /ETF|BEES|GOLD|SILVER|LIQUID|NIFTY|BANKNIFTY|FINNIFTY|MIDCAP|SENSEX|INDEX|REIT|INVIT|NCD|BOND|GILT|TREPS|SGB|MUTUAL|FUND/i;
+    const movers = all.filter(s => {
+      const sym = String(s.symbol || '').toUpperCase();
+      if (!sym || skip.test(sym)) return false;
+      const px = Number(s.close) || 0, turn = Number(s.turnover) || 0;
+      if (px < 15 || px > 450) return false;
+      if (turn < 300) return false; // bhavcopy turnover is in lakhs → at least ₹3 crore traded
+      return true;
+    }).map(s => {
+      const px = Number(s.close) || 0, pct = Math.abs(Number(s.pct) || 0), turn = Number(s.turnover) || 0;
+      const score = pct * 1.2 + Math.min(12, turn / 800) + (px < 200 ? 4 : 0) + (px < 100 ? 2 : 0);
+      return { symbol: String(s.symbol).toUpperCase(), score };
+    }).sort((a, b) => b.score - a.score).slice(0, 40);
+    movers.forEach(m => add(m.symbol));
+  } catch (e) { /* bhavcopy unavailable: fixed list still works */ }
+  return out.slice(0, 75);
+}
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (i < items.length) { const k = i++; try { out[k] = await fn(items[k], k); } catch (e) { out[k] = null; } }
+  });
+  await Promise.all(workers);
+  return out;
 }
 /* Stage-2 intraday confirmation: 15-minute trend + VWAP and 60-minute
    trend must agree with the daily signal. */
@@ -4643,26 +4675,18 @@ async function marketRegime() {
   } catch (e) { return { bias: 0, note: 'NIFTY data unavailable' }; }
 }
 async function tradePicks(profile, capital, symbols) {
-  const list = scanList(symbols);
+  const list = Array.isArray(symbols) && symbols.length ? symbols.slice(0, 30) : await scanCandidates();
   const key = 'trade-scan:' + profile + ':' + capital + ':' + list.join(',');
   return cached(key, 90 * 1000, async () => {
-    const jobs = [];
-    for (const s of list) {
-      const base = await UNIVERSE.resolveSymbol(s).catch(() => s);
-      jobs.push(strategyForSymbol(base, 'NSE', { profile, capital, withNews: false }).catch(() => null));
-      jobs.push(strategyForSymbol(base, 'BSE', { profile, capital, withNews: false }).catch(() => null));
-    }
-    const settled = await Promise.allSettled(jobs);
-    const map = new Map();
+    const bases = Array.from(new Set(await Promise.all(list.map(s => UNIVERSE.resolveSymbol(s).catch(() => s)))));
     const counts = { NSE: 0, BSE: 0 };
-    settled.forEach(r => {
-      const v = r.status === 'fulfilled' ? r.value : null;
-      if (!v || v.decision === 'WAIT' || !v.levels || !v.ai) return;
+    const rankSetup = (v, countIt) => {
+      if (!v || v.decision === 'WAIT' || !v.levels || !v.ai) return null;
       // Quality gate: never show or trade a setup where the indicators fight
       // each other (conflict) or the confluence confidence is below 55%.
-      if (v.ai.conflict) return;
-      if (!(Number(v.ai.confidence) >= 55)) return;
-      if (v.exchange === 'NSE' || v.exchange === 'BSE') counts[v.exchange]++;
+      if (v.ai.conflict) return null;
+      if (!(Number(v.ai.confidence) >= 55)) return null;
+      if (countIt && (v.exchange === 'NSE' || v.exchange === 'BSE')) counts[v.exchange]++;
       const pf = v.backtest && v.backtest.profitFactor ? Math.min(10, (v.backtest.profitFactor - 1) * 10) : 0;
       // Prefer setups whose t2 target can reach 7%+ (the user's daily goal).
       const t2pct = v.levels ? Math.abs((v.levels.t2 - v.levels.entry) / v.levels.entry) * 100 : 0;
@@ -4689,14 +4713,34 @@ async function tradePicks(profile, capital, symbols) {
         if (typeof AUTO !== 'undefined' && AUTO.opt && OPTIONS.pick(v.symbol, v.decision, v.levels.entry)) optBonus = 12;
       } catch (e) { /* option list not ready */ }
       const learn = learnFactorBonus(v.ai.factors);
-      const rank = v.ai.confidence + pf + pot7 + small + optBonus + learn + moverBonus;
-      const prev = map.get(v.symbol);
-      if (!prev || rank > prev._rank) { v._rank = rank; map.set(v.symbol, v); }
+      v._rank = v.ai.confidence + pf + pot7 + small + optBonus + learn + moverBonus;
+      return v;
+    };
+    // Stage 1: NSE daily candles for every candidate (whole-market list), 8 at a time.
+    const nseRes = await mapLimit(bases, 8, async base => {
+      try { return await strategyForSymbol(base, 'NSE', { profile, capital, withNews: false }); } catch (e) { return null; }
     });
-    // Stage 2: intraday 15m/60m confirmation + news sentiment + sector
-    // strength + market regime + extended-move guard for the top 12 daily
-    // candidates only (keeps the scan fast).
-    const top = Array.from(map.values()).sort((a, b) => b._rank - a._rank).slice(0, 12);
+    const map = new Map();
+    nseRes.forEach(v => {
+      const r = rankSetup(v, true);
+      if (!r) return;
+      const prev = map.get(r.symbol);
+      if (!prev || r._rank > prev._rank) map.set(r.symbol, r);
+    });
+    // Stage 2a: BSE check for the top 14 daily candidates — keep the stronger setup.
+    let top = Array.from(map.values()).sort((a, b) => b._rank - a._rank).slice(0, 14);
+    const bseRes = await mapLimit(top.map(v => v.symbol), 6, async sym => {
+      try { return await strategyForSymbol(sym, 'BSE', { profile, capital, withNews: false }); } catch (e) { return null; }
+    });
+    bseRes.forEach(bv => {
+      const r = rankSetup(bv, true);
+      if (!r) return;
+      const cur = map.get(r.symbol);
+      if (cur && r._rank > cur._rank) map.set(r.symbol, r);
+    });
+    top = Array.from(map.values()).sort((a, b) => b._rank - a._rank).slice(0, 12);
+    // Stage 2b: intraday 15m/60m confirmation + news sentiment + sector
+    // strength + market regime + extended-move guard for the top 12 only.
     const [sectorMap, mkt] = await Promise.all([sectorStrengthMap(), marketRegime()]);
     await Promise.all(top.map(async v => {
       const ySym = v.exchange === 'BSE' ? v.symbol + '.BO' : v.symbol;
@@ -4730,10 +4774,11 @@ async function tradePicks(profile, capital, symbols) {
     }));
     const picks = top.sort((a, b) => b._rank - a._rank).slice(0, 10);
     picks.forEach(p => { delete p._rank; });
-    LAST_SCAN = { at: Date.now(), scanned: list.length * 2, counts, picks };
+    const scanned = bases.length + top.length;
+    LAST_SCAN = { at: Date.now(), scanned, counts, picks };
     return {
-      ok: true, scanned: list.length * 2, exchanges: ['NSE', 'BSE'], counts, picks, time: Date.now(),
-      note: 'Both NSE and BSE daily candles were checked (large + low-priced stocks), then the top 12 were confirmed on 15m/60m trend + VWAP, news, sector strength and NIFTY market regime. Stocks are ranked by confidence, candlestick patterns, ATR range, 5-day momentum and move potential (movePotentialPct = ATR-based estimate of the day move, not a promise). Same stock on both exchanges → the stronger setup is kept. Empty list means no clean setup right now.',
+      ok: true, scanned, exchanges: ['NSE', 'BSE'], counts, picks, time: Date.now(),
+      note: 'Whole-market scan: ' + bases.length + ' stocks (fixed liquid + low-priced list + today\'s top movers from the official NSE bhavcopy, price ₹15–₹450, turnover ≥ ₹3 crore) checked on NSE daily candles; top ' + top.length + ' also checked on BSE; top 12 confirmed on 15m/60m trend + VWAP, news, sector strength and NIFTY market regime. Stocks are ranked by confidence, candlestick patterns, ATR range, 5-day momentum and move potential (movePotentialPct = ATR-based estimate of the day move, not a promise). Same stock on both exchanges → the stronger setup is kept. Empty list means no clean setup right now.',
       disclaimer: 'Analysis only. No guarantee of 7% daily or any profit — real orders are your own responsibility.'
     };
   });
@@ -4763,7 +4808,7 @@ const AUTO = {
   basket: false, maxOpen: 1, positions: [],
   dayKey: '', signalsToday: 0, openSignal: null, lastClosed: null, lastScan: null,
   recentPicks: [], preMarket: null, rotate: true, realizedPnl: 0,
-  dayStartCapital: 0, closedTrades: [],
+  dayStartCapital: 0, closedTrades: [], capitalLimit: 0,
   log: [], halted: false, haltReason: '', busy: false, lastRun: 0, lastNote: 0
 };
 function istDay() { return new Date(Date.now() + 19800000).toISOString().slice(0, 10); }
@@ -4775,7 +4820,7 @@ function loadAuto() {
   try {
     const j = JSON.parse(fs.readFileSync(AUTO_PATH, 'utf8'));
     if (j && typeof j === 'object') {
-      ['on', 'profile', 'capital', 'maxTrades', 'dailyLossPct', 'dailyTargetPct', 'realizedPct', 'realizedPnl', 'tradesClosed', 'dayKey', 'dayStartCapital', 'signalsToday', 'openSignal', 'lastClosed', 'lastScan', 'halted', 'haltReason', 'opt', 'basket', 'maxOpen', 'recentPicks', 'preMarket', 'rotate', 'closedTrades']
+      ['on', 'profile', 'capital', 'capitalLimit', 'maxTrades', 'dailyLossPct', 'dailyTargetPct', 'realizedPct', 'realizedPnl', 'tradesClosed', 'dayKey', 'dayStartCapital', 'signalsToday', 'openSignal', 'lastClosed', 'lastScan', 'halted', 'haltReason', 'opt', 'basket', 'maxOpen', 'recentPicks', 'preMarket', 'rotate', 'closedTrades']
         .forEach(k => { if (j[k] !== undefined) AUTO[k] = j[k]; });
       if (Array.isArray(j.positions)) AUTO.positions = j.positions.filter(p => p && p.symbol);
       else if (j.openSignal && j.openSignal.symbol) AUTO.positions = [j.openSignal];
@@ -4834,7 +4879,7 @@ function saveAuto() {
   try {
     AUTO.openSignal = AUTO.positions[0] || null;
     const j = {
-      on: AUTO.on, profile: AUTO.profile, capital: AUTO.capital, maxTrades: AUTO.maxTrades,
+      on: AUTO.on, profile: AUTO.profile, capital: AUTO.capital, capitalLimit: AUTO.capitalLimit || 0, maxTrades: AUTO.maxTrades,
       dailyLossPct: AUTO.dailyLossPct, dailyTargetPct: AUTO.dailyTargetPct,
       realizedPct: AUTO.realizedPct, realizedPnl: AUTO.realizedPnl || 0, tradesClosed: AUTO.tradesClosed,
       closedTrades: (AUTO.closedTrades || []).slice(-40), dayStartCapital: AUTO.dayStartCapital || 0,
@@ -4960,7 +5005,7 @@ function autoStatus() {
   return {
     ok: true, on: AUTO.on, halted: AUTO.halted, haltReason: AUTO.haltReason,
     stage: autoStage(st), opt: AUTO.opt, basket: AUTO.basket, maxOpen: AUTO.maxOpen,
-    profile: AUTO.profile, capital: AUTO.capital, maxTrades: AUTO.maxTrades,
+    profile: AUTO.profile, capital: AUTO.capital, capitalLimit: AUTO.capitalLimit || 0, maxTrades: AUTO.maxTrades,
     dailyLossPct: AUTO.dailyLossPct,
     dailyTargetPct: AUTO.dailyTargetPct, realizedPct: AUTO.realizedPct, tradesClosed: AUTO.tradesClosed,
     realizedPnl: AUTO.realizedPnl || 0,
@@ -5036,14 +5081,34 @@ app.post('/api/autopilot', async (req, res) => {
     saveAuto();
     return res.json(autoStatus());
   }
-  if (action !== 'on') return res.status(400).json({ error: 'action must be on / off / panic / opt / basket' });
+  if (action === 'capital') {
+    // "How much of my broker money should the AI use?" — the owner's own limit.
+    let amt = Math.round((Number(b.capital) || 0) * 100) / 100;
+    if (!(amt >= 500)) return res.status(400).json({ error: 'Capital must be at least ₹500.' });
+    let avail = null;
+    if (EXEC.connected()) {
+      try { const f = await EXEC.funds(); if (f && Number(f.cash) > 0) avail = Math.round(Number(f.cash) * 100) / 100; } catch (e) { /* ignore */ }
+    }
+    if (avail != null && amt > avail) amt = avail;
+    const prev = Number(AUTO.capital) || 0;
+    AUTO.capitalLimit = amt;
+    AUTO.capital = amt;
+    if (AUTO.dayStartCapital > 0) AUTO.dayStartCapital = Math.max(0, Math.round((AUTO.dayStartCapital + (amt - prev)) * 100) / 100);
+    try { LEDGER.capital = amt; saveLedger(); } catch (e) { /* ledger not ready */ }
+    autoLog('AI TRADING LIMIT SET: ₹' + amt + (avail != null ? ' of ₹' + Math.round(avail) + ' broker cash' : '') + ' — the AI will use at most this much. Each trade is sized by stop-loss risk.');
+    saveAuto();
+    return res.json(autoStatus());
+  }
+  if (action !== 'on') return res.status(400).json({ error: 'action must be on / off / panic / opt / basket / capital' });
   if (b.profile && STRATEGY_PROFILES[b.profile]) AUTO.profile = b.profile;
-  AUTO.capital = Math.max(500, Math.min(1000000000, Number(b.capital) || AUTO.capital));
+  const askedCap = Math.max(500, Math.min(1000000000, Number(b.capital) || Number(AUTO.capitalLimit) || AUTO.capital));
+  AUTO.capital = askedCap;
+  if (b.capital) AUTO.capitalLimit = askedCap;
   AUTO.maxTrades = Math.max(1, Math.min(5, Number(b.maxTrades) || AUTO.maxTrades));
   AUTO.dailyLossPct = Math.max(0.5, Math.min(10, Number(b.dailyLossPct) || AUTO.dailyLossPct));
   AUTO.dailyTargetPct = Math.max(1, Math.min(50, Number(b.dailyTargetPct) || AUTO.dailyTargetPct));
-  // When a broker is connected the real money in the account is the capital,
-  // so the engine sizes trades from what is actually there.
+  // When a broker is connected the real money in the account is the ceiling,
+  // but the owner's chosen AI limit (capitalLimit) is what the engine may use.
   if (!Array.isArray(AUTO.closedTrades)) AUTO.closedTrades = [];
   if (!AUTO.closedTrades.length && !(AUTO.positions || []).length) {
     const bodyCap = Math.max(500, Math.min(1000000000, Number(b.capital) || AUTO.capital));
@@ -5053,8 +5118,11 @@ app.post('/api/autopilot', async (req, res) => {
     try {
       const f = await EXEC.funds();
       if (f && f.cash > 0) {
-        AUTO.capital = Math.min(1000000000, Math.round(f.cash * 100) / 100);
-        autoLog(EXEC.brokerLabel().toUpperCase() + ' FUNDS: ₹' + AUTO.capital + ' available in your account is used as capital.');
+        const avail = Math.round(f.cash * 100) / 100;
+        const want = Number(AUTO.capitalLimit) || askedCap || avail;
+        AUTO.capital = Math.max(500, Math.min(1000000000, Math.min(want, avail)));
+        if (want > avail) autoLog('Chosen AI limit ₹' + want + ' is more than broker cash ₹' + avail + ' — using ₹' + AUTO.capital + '.');
+        autoLog(EXEC.brokerLabel().toUpperCase() + ' FUNDS: ₹' + avail + ' available; AI will use at most ₹' + AUTO.capital + '.');
       }
     } catch (e) { autoLog('Could not read ' + EXEC.brokerLabel() + ' funds: ' + e.message); }
   }
@@ -5193,6 +5261,15 @@ async function autoOpenSignal(pick, slotCapital) {
         lots = Math.min(lots, maxLots);
       }
       qty = lots * opt.lotSize;
+      // Never send an order bigger than the cash actually available at the broker.
+      try {
+        const f = await EXEC.funds();
+        const need = prem * opt.lotSize * lots;
+        if (f && Number(f.cash) > 0 && need > Number(f.cash) + 1) {
+          autoLog('CE/PE SKIP ' + opt.tradingsymbol + ' · order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
+          return;
+        }
+      } catch (e) { /* funds unreadable: continue */ }
       const ord = await EXEC.placeOrder({
         symbol: opt.tradingsymbol, exchange: 'NFO', side: 'BUY', qty, orderType: 'MARKET', product: 'MIS',
         instrumentKey: opt.instrumentKey
@@ -5232,6 +5309,15 @@ async function autoOpenSignal(pick, slotCapital) {
     if (!(qty >= 1)) { autoLog(riskBudget > 0 && stopDist > 0 ? riskNote : tooBigNote); return; }
     const side = pick.decision === 'LONG' ? 'BUY' : 'SELL';
     try {
+      // Never send an order bigger than the cash actually available at the broker.
+      try {
+        const f = await EXEC.funds();
+        const need = qty * lv.entry;
+        if (f && Number(f.cash) > 0 && need > Number(f.cash) + 1) {
+          autoLog('SKIP ' + pick.symbol + ' · order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
+          return;
+        }
+      } catch (e) { /* funds unreadable: continue */ }
       const ord = await EXEC.placeOrder({
         symbol: pick.symbol, exchange: pick.exchange, side, qty, orderType: 'MARKET', product: 'MIS'
       });
