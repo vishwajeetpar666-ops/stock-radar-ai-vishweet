@@ -5340,8 +5340,12 @@ async function autoOpenSignal(pick, slotCapital) {
       try {
         const f = await EXEC.funds();
         const need = prem * opt.lotSize * lots;
-        if (f && Number(f.cash) > 0 && need > Number(f.cash) + 1) {
-          autoLog('CE/PE SKIP ' + opt.tradingsymbol + ' · order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
+        if (f && Number(f.cash) <= 0) {
+          autoLog('PAISE NAHI HAIN — ' + EXEC.brokerLabel() + ' account me ₹0 cash hai, ' + opt.tradingsymbol + ' ka order nahi bheja. Broker account me paise daalo.');
+          return;
+        }
+        if (f && need > Number(f.cash) + 1) {
+          autoLog('PAISE KAM HAIN — ' + opt.tradingsymbol + ' order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
           return;
         }
       } catch (e) { /* funds unreadable: continue */ }
@@ -5388,8 +5392,12 @@ async function autoOpenSignal(pick, slotCapital) {
       try {
         const f = await EXEC.funds();
         const need = qty * lv.entry;
-        if (f && Number(f.cash) > 0 && need > Number(f.cash) + 1) {
-          autoLog('SKIP ' + pick.symbol + ' · order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
+        if (f && Number(f.cash) <= 0) {
+          autoLog('PAISE NAHI HAIN — ' + EXEC.brokerLabel() + ' account me ₹0 cash hai, ' + pick.symbol + ' ka order nahi bheja. Broker account me paise daalo.');
+          return;
+        }
+        if (f && need > Number(f.cash) + 1) {
+          autoLog('PAISE KAM HAIN — ' + pick.symbol + ' order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
           return;
         }
       } catch (e) { /* funds unreadable: continue */ }
@@ -5848,6 +5856,19 @@ async function autoTick() {
       saveAuto();
     }
     if (AUTO.halted) return;
+    // Real mode: if the broker account has no cash, say so clearly and do not trade.
+    if (EXEC.connected()) {
+      try {
+        const f = await EXEC.funds();
+        if (f && Number(f.cash) <= 0) {
+          if (Date.now() - AUTO.lastNote > 10 * 60 * 1000) {
+            AUTO.lastNote = Date.now();
+            autoLog('PAISE NAHI HAIN — ' + EXEC.brokerLabel() + ' account me ₹0 cash hai. Broker account me paise daalo, tab hi AI trade lagega.');
+          }
+          return;
+        }
+      } catch (e) { /* funds unreadable: continue */ }
+    }
     if (istMinute() >= SAME_DAY_CUTOFF) {
       if (Date.now() - AUTO.lastNote > 5 * 60 * 1000) {
         AUTO.lastNote = Date.now();
