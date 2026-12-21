@@ -524,11 +524,7 @@
              <div class="tr-pick-h"><b>${E(sig.symbol)}</b><span class="ex">${E(sig.exchange)}</span>
                <span class="side ${sig.side === 'LONG' ? 'long' : 'short'}">${E(sig.side)}</span>
                <span class="tr-pill ${sig.real ? 'on' : 'warn'}" style="margin-left:auto">${sig.real ? String(s.brokerLabel || 'KITE').toUpperCase() + ' LIVE' : 'NO ORDER SENT'}</span></div>
-             <div class="tr-pick-m"><span>${optReal ? 'premium' : 'entry'} <b>₹${num(sig.entry)}</b></span><span>${optReal ? 'underlying stop' : 'stop'} <b>₹${num(sig.stop)}</b>${stopPct != null ? ' <em>(' + pc(stopPct) + ')</em>' : ''}</span><span>${optReal ? 'underlying target' : 'target'} <b>₹${num(sig.t2 || sig.t1)}</b>${tgtPct != null ? ' <em>(' + pc(tgtPct) + ')</em>' : ''}</span></div>
              ${optLine(sig, sig.real)}
-             <div class="tr-pick-m"><span>qty <b>${sig.qty}</b>${sig.lots ? ' <em>(' + sig.lots + ' lot' + (sig.lots > 1 ? 's' : '') + (sig.lotSize ? ' × ' + sig.lotSize : '') + ')</em>' : ''}</span><span>confidence <b>${sig.conf == null ? '—' : sig.conf + '%'}</b></span><span>${tm(sig.at)}</span></div>
-             ${sig.last ? `<div class="tr-pick-m"><span>now <b>₹${num(sig.last)}</b></span><span>move <b style="color:${(sig.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${pc(sig.pnlPct)}</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b>${sig.peakPct != null ? ' (' + pc(sig.peakPct) + ')' : ''}</span>${sig.lockPct ? `<span>profit lock <b style="color:var(--grn)">+${num(sig.lockPct)}%</b></span>` : ''}</div>` : `<div class="tr-pick-m"><span>entry just taken — waiting for the first live price tick…</span></div>`}
-             <div class="tr-pick-pnl ${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}"><em>${(Number(sig.pnlRs) || 0) >= 0 ? 'PROFIT' : 'LOSS'} ON THIS TRADE</em><b>${rs(sig.pnlRs || 0)}</b><span>${pc(sig.pnlPct || 0)}${optReal && sig.optPct != null ? ' · option ' + pc(sig.optPct) + ' @ prem ₹' + num(sig.real.lastPremium || sig.real.entry) : ''} · invested ₹${num(sig.invested || 0, 0)}</span></div>
              <div class="tr-invest">
                <div class="tr-invest-h">INVESTMENT ON THIS TRADE</div>
                <div class="tr-invest-g">
@@ -536,16 +532,19 @@
                  <div><em>QTY BOUGHT</em><b>${E(qtyLabel)}</b></div>
                  <div><em>BUY PRICE</em><b>₹${num(sig.entry)}</b></div>
                  <div><em>NOW</em><b>₹${num(sig.last || sig.entry)}</b></div>
+                 <div><em>STOP</em><b class="down">₹${num(stopPx)}${stopPct != null ? ' (' + pc(stopPct) + ')' : ''}</b></div>
+                 <div><em>TARGET</em><b class="up">₹${num(tgtPx)}${tgtPct != null ? ' (' + pc(tgtPct) + ')' : ''}</b></div>
                  <div><em>CURRENT VALUE</em><b>₹${num(curVal, 2)}</b></div>
                  <div><em>RUNNING P&amp;L</em><b class="${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}">${rs(sig.pnlRs || 0)} (${pc(sig.pnlPct || 0)})</b></div>
+                 <div><em>PEAK / CONF</em><b>${sig.peak ? '₹' + num(sig.peak) : '—'}${sig.peakPct != null ? ' (' + pc(sig.peakPct) + ')' : ''} · ${sig.conf == null ? '—' : sig.conf + '%'}</b></div>
                </div>
+               <div class="tr-invest-f">${tm(sig.at)}${optReal && sig.optPct != null ? ' · option ' + pc(sig.optPct) + ' @ prem ₹' + num(sig.real.lastPremium || sig.real.entry) : ''}${lock > 0 ? ' · profit lock +' + num(lock) + '%' : ''}</div>
              </div>
              <div class="tr-book ${lock > 0 ? 'locked' : ''}">
                <div class="tr-book-h">PROFIT BOOKING &amp; LOSS PROTECTION</div>
                <div class="tr-book-r"><em>PROFIT LOCK</em><b>${lockTxt}</b></div>
-               <div class="tr-book-r"><em>LOSS LIMIT</em><b class="down">${lossTxt}</b></div>
-               <div class="tr-book-r"><em>PROFIT TARGET</em><b class="up">${tgtTxt}</b></div>
-               <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Auto exit by 15:08 IST (same-day rule) — nothing is carried to the next day</b></div>
+               <div class="tr-book-r"><em>STOP / TARGET</em><b><span class="down">${lossTxt}</span> · <span class="up">${tgtTxt}</span></b></div>
+               <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Auto exit by 15:08 IST (same-day rule) — nothing carried overnight</b></div>
              </div>
              <div class="tr-actions" style="margin-top:6px">
                <button class="tr-btn stop" type="button" data-exit="${E(sig.symbol)}">BOOK PROFIT / EXIT NOW</button>
@@ -974,8 +973,6 @@
         <div class="cr-open-h"><span class="tr-pill ${auto.open.side === 'BUY' ? 'on' : 'off'}">AUTO ${E(auto.open.side)}</span><b>${E(auto.open.short)}</b>
           ${auto.open.real ? `<span class="tr-pill on">REAL · ${E(auto.open.real.exchangeLabel || auto.open.real.exchange || '')}</span>` : ''}
           <span style="margin-left:auto;color:${(auto.open.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${auto.open.pnlPct == null ? '—' : (auto.open.pnlPct > 0 ? '+' : '') + auto.open.pnlPct + '%'}</span></div>
-        <div class="cr-open-g"><span>entry <b>${cryptoPx(auto.open.entry)}</b></span><span>now <b>${cryptoPx(auto.open.last || auto.open.entry)}</b></span><span>stop <b>${cryptoPx(auto.open.stop)}</b></span><span>target <b>${cryptoPx(auto.open.target)}</b></span></div>
-        <div class="tr-pick-pnl ${oInr >= 0 ? 'up' : 'down'}"><em>${oInr >= 0 ? 'PROFIT' : 'LOSS'} ON THIS CRYPTO TRADE</em><b>${rs(oInr)}</b><span>${usd(oUsd)} · ${pc(auto.open.pnlPct || 0)}${oLock ? ' · profit lock +' + num(oLock) + '%' : ''}</span></div>
         <div class="tr-invest">
           <div class="tr-invest-h">INVESTMENT ON THIS CRYPTO TRADE</div>
           <div class="tr-invest-g">
@@ -983,17 +980,20 @@
             <div><em>QTY BOUGHT</em><b>${oQty != null ? num(oQty, 6) + ' ' + E(auto.open.short) + (oQtyEst ? ' (est.)' : '') : '—'}</b></div>
             <div><em>BUY PRICE</em><b>${cryptoPx(auto.open.entry)}</b></div>
             <div><em>NOW</em><b>${cryptoPx(auto.open.last || auto.open.entry)}</b></div>
+            <div><em>STOP</em><b class="down">${cryptoPx(auto.open.stop)}</b></div>
+            <div><em>TARGET</em><b class="up">${cryptoPx(auto.open.target)}</b></div>
             <div><em>CURRENT VALUE</em><b>₹${num(oCurVal, 2)}</b></div>
             <div><em>RUNNING P&amp;L</em><b class="${oInr >= 0 ? 'up' : 'down'}">${rs(oInr)} (${pc(auto.open.pnlPct || 0)})</b></div>
+            <div><em>PEAK</em><b>${cryptoPx(auto.open.peak || auto.open.entry)}${oPeak ? ' (' + pc(oPeak) + ')' : ''}</b></div>
           </div>
+          <div class="tr-invest-f">${usd(oUsd)} · ${pc(auto.open.pnlPct || 0)}${oLock ? ' · profit lock +' + num(oLock) + '%' : ''}${auto.open.real ? ' · real spot' : ' · signal (est. qty)'}</div>
         </div>
         <div class="tr-book ${oLock > 0 ? 'locked' : ''}">
           <div class="tr-book-h">CRYPTO PROFIT BOOKING &amp; LOSS PROTECTION</div>
           <div class="tr-book-r"><em>PROFIT LOCK</em><b>${oLock > 0
             ? 'LOCKED at +' + num(oLock) + '% (peak +' + num(oPeak) + '%) — auto exit if profit falls back to +' + num(oLock) + '%'
             : 'Not locked yet — trail exit starts after peak +0.8% (exits on 35% give-back); hard profit lock starts when peak reaches +7% (then lock = peak − 1%)'}</b></div>
-          <div class="tr-book-r"><em>LOSS LIMIT</em><b class="down">Hard stop at ${cryptoPx(auto.open.stop)} — auto sells, loss capped</b></div>
-          <div class="tr-book-r"><em>PROFIT TARGET</em><b class="up">${cryptoPx(auto.open.target)} — auto books when hit</b></div>
+          <div class="tr-book-r"><em>STOP / TARGET</em><b><span class="down">Hard stop ${cryptoPx(auto.open.stop)} — auto sells, loss capped</span> · <span class="up">Target ${cryptoPx(auto.open.target)} — auto books when hit</span></b></div>
           <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Auto booked at 23:30 IST (no new entry after 23:00 IST) — never held overnight</b></div>
         </div>
         ${auto.open.exitPending ? '<div class="tr-note" style="margin-top:5px">Exit is pending — waiting for the exchange / next tick.</div>' : ''}
