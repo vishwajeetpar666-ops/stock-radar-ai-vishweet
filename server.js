@@ -6748,7 +6748,7 @@ app.get('/api/crypto/board', async (req, res) => {
 
 /* Crypto auto-signal tracker (analysis only — no real order is sent). */
 const CRYPTO_AUTO_PATH = path.join(__dirname, 'data', 'crypto-auto.json');
-const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, realizedPnlUsd: 0, closed: [], dayKey: '', lastRun: 0, recentPicks: [], lastClosed: null };
+const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, realizedPnlUsd: 0, realizedPnlInr: 0, closed: [], dayKey: '', lastRun: 0, recentPicks: [], lastClosed: null };
 // Daily rule for crypto as well: no overnight hold. No new crypto entry after
 // 23:00 IST and any open crypto position is booked at 23:30 IST (IST day
 // resets at midnight, so the next day starts fresh).
@@ -6758,12 +6758,12 @@ const CRYPTO_USD_INR = 88;
 function loadCryptoAuto() {
   try {
     const j = JSON.parse(fs.readFileSync(CRYPTO_AUTO_PATH, 'utf8'));
-    if (j && typeof j === 'object') ['on', 'open', 'log', 'signalsToday', 'realizedPct', 'realizedPnlUsd', 'closed', 'dayKey', 'lastRun', 'recentPicks', 'lastClosed'].forEach(k => { if (j[k] !== undefined) CRYPTO_AUTO[k] = j[k]; });
+    if (j && typeof j === 'object') ['on', 'open', 'log', 'signalsToday', 'realizedPct', 'realizedPnlUsd', 'realizedPnlInr', 'closed', 'dayKey', 'lastRun', 'recentPicks', 'lastClosed'].forEach(k => { if (j[k] !== undefined) CRYPTO_AUTO[k] = j[k]; });
   } catch (e) { /* first run */ }
   if (!Array.isArray(CRYPTO_AUTO.log)) CRYPTO_AUTO.log = [];
   if (!Array.isArray(CRYPTO_AUTO.closed)) CRYPTO_AUTO.closed = [];
   if (!Array.isArray(CRYPTO_AUTO.recentPicks)) CRYPTO_AUTO.recentPicks = [];
-  if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; CRYPTO_AUTO.realizedPnlUsd = 0; CRYPTO_AUTO.closed = []; }
+  if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; CRYPTO_AUTO.realizedPnlUsd = 0; CRYPTO_AUTO.realizedPnlInr = 0; CRYPTO_AUTO.closed = []; }
 }
 function saveCryptoAuto() {
   try {
@@ -6771,7 +6771,7 @@ function saveCryptoAuto() {
     fs.writeFileSync(CRYPTO_AUTO_PATH, JSON.stringify({
       on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-60),
       signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct,
-      realizedPnlUsd: CRYPTO_AUTO.realizedPnlUsd || 0, closed: (CRYPTO_AUTO.closed || []).slice(-20),
+      realizedPnlUsd: CRYPTO_AUTO.realizedPnlUsd || 0, realizedPnlInr: CRYPTO_AUTO.realizedPnlInr || 0, closed: (CRYPTO_AUTO.closed || []).slice(-20),
       dayKey: CRYPTO_AUTO.dayKey, lastRun: CRYPTO_AUTO.lastRun,
       recentPicks: (CRYPTO_AUTO.recentPicks || []).slice(-60), lastClosed: CRYPTO_AUTO.lastClosed || null
     }, null, 2), { mode: 0o600 });
@@ -6784,9 +6784,10 @@ function cryptoLog(text) {
 function cryptoAutoStatus() {
   const real = CX.autoReady();
   const ex = CX.status();
-  const openUsd = CRYPTO_AUTO.open ? (Number(CRYPTO_AUTO.open.pnlUsd) || 0) : 0;
-  const realizedUsd = Number(CRYPTO_AUTO.realizedPnlUsd) || 0;
-  const totalUsd = realizedUsd + openUsd;
+  const openInr = CRYPTO_AUTO.open ? (Number(CRYPTO_AUTO.open.pnlInr) || (Number(CRYPTO_AUTO.open.pnlUsd) || 0) * CRYPTO_USD_INR) : 0;
+  const realizedInr = Number(CRYPTO_AUTO.realizedPnlInr) || (Number(CRYPTO_AUTO.realizedPnlUsd) || 0) * CRYPTO_USD_INR;
+  const totalInr = realizedInr + openInr;
+  const openUsd = openInr / CRYPTO_USD_INR, realizedUsd = realizedInr / CRYPTO_USD_INR, totalUsd = totalInr / CRYPTO_USD_INR;
   return {
     ok: true, on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-20),
     signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct, lastRun: CRYPTO_AUTO.lastRun,
@@ -6817,7 +6818,7 @@ async function cryptoTick() {
   if (!CRYPTO_AUTO.on && !hasRealOpen && !exitWanted) return;
   cryptoBusy = true;
   try {
-    if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; CRYPTO_AUTO.realizedPnlUsd = 0; CRYPTO_AUTO.closed = []; }
+    if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; CRYPTO_AUTO.realizedPnlUsd = 0; CRYPTO_AUTO.realizedPnlInr = 0; CRYPTO_AUTO.closed = []; }
     const board = await cryptoBoard();
     const coins = board.coins || [];
     const bySym = new Map(coins.map(c => [c.sym, c]));
@@ -6837,7 +6838,13 @@ async function cryptoTick() {
         sig.last = px; sig.pnlPct = +pct.toFixed(2);
         const notional = Number(sig.notional) || (sig.real ? (Number(sig.real.qty) || 0) * (Number(sig.real.avgPrice) || sig.entry) : CX.autoQuote());
         if (!(Number(sig.notional) > 0)) sig.notional = notional;
-        sig.pnlUsd = Math.round(notional * pct / 100 * 100) / 100;
+        // Notional is in the exchange's quote currency: INR for CoinDCX/WazirX,
+        // USD for Binance/Bybit/OKX. Signal mode uses the default (INR).
+        const nCcy = sig.notionalCcy || (sig.real && sig.real.quote && sig.real.quote !== 'INR' ? 'USD' : 'INR');
+        sig.notionalCcy = nCcy;
+        const pnlInrNow = nCcy === 'INR' ? notional * pct / 100 : notional * pct / 100 * CRYPTO_USD_INR;
+        sig.pnlInr = Math.round(pnlInrNow * 100) / 100;
+        sig.pnlUsd = Math.round((pnlInrNow / CRYPTO_USD_INR) * 100) / 100;
         if (!(sig.peak > 0) || (long ? px > sig.peak : px < sig.peak)) sig.peak = px;
         const peakPct = long ? ((sig.peak - sig.entry) / sig.entry) * 100 : ((sig.entry - sig.peak) / sig.entry) * 100;
         sig.peakPct = +peakPct.toFixed(2);
@@ -6883,7 +6890,8 @@ async function cryptoTick() {
               ' (≈ ' + ((sig.pnlUsd || 0) >= 0 ? '+₹' : '-₹') + Math.abs(Math.round((Number(sig.pnlUsd) || 0) * CRYPTO_USD_INR)) + ')' +
               (sig.real ? ' (real spot position closed on ' + sig.real.exchangeLabel + ')' : ' (signal only, no money moved)'));
             CRYPTO_AUTO.realizedPct = Math.round((CRYPTO_AUTO.realizedPct + pct) * 100) / 100;
-            CRYPTO_AUTO.realizedPnlUsd = Math.round(((Number(CRYPTO_AUTO.realizedPnlUsd) || 0) + (Number(sig.pnlUsd) || 0)) * 100) / 100;
+            CRYPTO_AUTO.realizedPnlInr = Math.round(((Number(CRYPTO_AUTO.realizedPnlInr) || 0) + pnlInrC) * 100) / 100;
+            CRYPTO_AUTO.realizedPnlUsd = Math.round((CRYPTO_AUTO.realizedPnlInr / CRYPTO_USD_INR) * 100) / 100;
             if (!Array.isArray(CRYPTO_AUTO.closed)) CRYPTO_AUTO.closed = [];
             const nowC = Date.now();
             const realQtyC = sig.real ? (Number(sig.real.qty) || (sig.real.exit && Number(sig.real.exit.qty)) || null) : null;
@@ -6893,8 +6901,10 @@ async function cryptoTick() {
             const qtyEstC = !realQtyC && estQtyC != null;
             const exitPxRaw = (sig.real && sig.real.exit && Number(sig.real.exit.avgPrice) > 0) ? Number(sig.real.exit.avgPrice) : px;
             const exitPxC = Number(exitPxRaw) > 0 ? Number(exitPxRaw) : Number(px);
-            const pnlUsdC = Math.round((Number(sig.pnlUsd) || 0) * 100) / 100;
-            const pnlInrC = Math.round(pnlUsdC * CRYPTO_USD_INR * 100) / 100;
+            const nCcyC = sig.notionalCcy || (sig.real && sig.real.quote && sig.real.quote !== 'INR' ? 'USD' : 'INR');
+            const pnlInrRaw = nCcyC === 'INR' ? notional * pct / 100 : notional * pct / 100 * CRYPTO_USD_INR;
+            const pnlInrC = Math.round(pnlInrRaw * 100) / 100;
+            const pnlUsdC = Math.round((pnlInrC / CRYPTO_USD_INR) * 100) / 100;
             const holdMinC = sig.at ? Math.max(0, Math.round((nowC - sig.at) / 60000)) : null;
             CRYPTO_AUTO.closed.push({
               short: sig.short, side: sig.side, pct: Math.round(pct * 100) / 100, pnlUsd: pnlUsdC, pnlInr: pnlInrC,
@@ -6911,7 +6921,7 @@ async function cryptoTick() {
                 qty: estQtyC, qtyEst: qtyEstC, lots: null, lotSize: null,
                 entry: Math.round((Number(sig.entry) || 0) * 1000000) / 1000000,
                 exit: Math.round(exitPxC * 1000000) / 1000000,
-                invested: Math.round(notional * CRYPTO_USD_INR * 100) / 100,
+                invested: Math.round((nCcyC === 'INR' ? notional : notional * CRYPTO_USD_INR) * 100) / 100,
                 pnl: pnlInrC, pct: Math.round(pct * 100) / 100, pnlUsd: pnlUsdC,
                 entryAt: sig.at || null, exitAt: nowC, holdMin: holdMinC,
                 real: !!sig.real, reason: why, note: 'Size $' + Number(notional).toFixed(2) + ' (notional)' + (qtyEstC ? ' · est. qty = size ÷ entry (signal only, no real coin bought)' : ''),
@@ -6994,8 +7004,8 @@ async function cryptoTick() {
         const sig = {
           sym: best.sym, short: best.short, name: best.name, side: best.signal.side,
           entry: best.signal.entry, stop: best.signal.stop, target: best.signal.target,
-          conf: best.signal.conf, at: Date.now(), last: best.price, pnlPct: 0, pnlUsd: 0,
-          notional: CX.autoQuote(), peak: best.price
+          conf: best.signal.conf, at: Date.now(), last: best.price, pnlPct: 0, pnlUsd: 0, pnlInr: 0,
+          notional: CX.autoQuote(), notionalCcy: CX.quote() === 'INR' ? 'INR' : 'USD', peak: best.price
         };
         CRYPTO_AUTO.signalsToday++;
         CRYPTO_AUTO.recentPicks.push({ short: best.short, at: Date.now() });
@@ -7183,8 +7193,11 @@ function stmtOpenRows(market) {
   const c = CRYPTO_AUTO.open;
   if (c && market !== 'stock') {
     const holdMin = c.at ? Math.max(0, Math.round((now - c.at) / 60000)) : null;
-    const usd = Number(c.pnlUsd) || 0;
     const notional = Number(c.notional) || 0;
+    const nCcyO = c.notionalCcy || (c.real && c.real.quote && c.real.quote !== 'INR' ? 'USD' : 'INR');
+    const investedInr = nCcyO === 'INR' ? notional : notional * CRYPTO_USD_INR;
+    const pnlInrO = Number.isFinite(Number(c.pnlInr)) && c.pnlInr != null ? Number(c.pnlInr) : (Number(c.pnlUsd) || 0) * CRYPTO_USD_INR;
+    const pnlUsdO = pnlInrO / CRYPTO_USD_INR;
     const isHold = holdMin != null && holdMin >= 1440;
     const realQtyO = (c.real && (c.real.qty || (c.real.exit && c.real.exit.qty))) || null;
     const estQtyO = realQtyO || (Number(c.entry) > 0 && notional > 0 ? Math.round((notional / Number(c.entry)) * 1000000) / 1000000 : null);
@@ -7192,10 +7205,10 @@ function stmtOpenRows(market) {
     out.push({
       market: 'CRYPTO', symbol: c.short, name: c.name || c.short, exchange: (c.real && c.real.exchangeLabel) || 'Crypto spot (signal)',
       contract: '', side: c.side, action: c.side, qty: estQtyO, qtyEst: qtyEstO, lots: null, lotSize: null,
-      entry: Number(c.entry) || 0, last: Number(c.last) || Number(c.entry) || 0, invested: Math.round(notional * CRYPTO_USD_INR * 100) / 100,
-      pnl: Math.round(usd * CRYPTO_USD_INR * 100) / 100, pct: Math.round((Number(c.pnlPct) || 0) * 100) / 100, pnlUsd: Math.round(usd * 100) / 100,
+      entry: Number(c.entry) || 0, last: Number(c.last) || Number(c.entry) || 0, invested: Math.round(investedInr * 100) / 100,
+      pnl: Math.round(pnlInrO * 100) / 100, pct: Math.round((Number(c.pnlPct) || 0) * 100) / 100, pnlUsd: Math.round(pnlUsdO * 100) / 100,
       entryAt: c.at || null, holdMin, holdText: stmtHoldText(holdMin), status: isHold ? 'HOLD' : 'OPEN', real: !!c.real,
-      stop: c.stop, target: c.target, note: 'Size $' + notional.toFixed(2) + (qtyEstO ? ' · est. qty = size ÷ entry (signal only)' : '') + (c.lockPct ? ' · profit lock +' + c.lockPct + '%' : '') + (isHold ? ' · kept more than 1 day — HOLD' : '')
+      stop: c.stop, target: c.target, note: 'Size ' + (nCcyO === 'INR' ? '₹' : '$') + notional.toFixed(2) + (qtyEstO ? ' · est. qty = size ÷ entry (signal only)' : '') + (c.lockPct ? ' · profit lock +' + c.lockPct + '%' : '') + (isHold ? ' · kept more than 1 day — HOLD' : '')
     });
   }
   return out;
