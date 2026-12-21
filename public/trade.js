@@ -24,6 +24,7 @@
     stmtStock: { range: '6y', from: '', to: '', data: null, at: 0, err: '' },
     stmtCrypto: { range: '6y', from: '', to: '', data: null, at: 0, err: '' },
     fundsMsg: '', fundsAmt: '',
+    selfUpd: null, selfUpdAt: 0,
     aiSearch: null, aiSearchBusy: false,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
@@ -162,6 +163,7 @@
             <div class="tr-scan" id="trScanInfo"></div>
             <div id="trDeskPick"></div>
             <div class="tr-desk-log" id="trDeskLog"></div>
+            <div class="tr-note" id="trAutoInfo" style="margin-top:6px"></div>
           </div>
 
           <div class="tr-card" id="trLogCard">
@@ -578,6 +580,13 @@
       log.innerHTML = rows.length ? rows.map(l =>
         `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('')
         : '<div class="tr-empty">Nothing yet.</div>';
+    }
+    const ai = $('trAutoInfo');
+    if (ai) {
+      const su = T.selfUpd;
+      ai.textContent = su && su.lastCheck
+        ? 'Auto-update: checked ' + tm(su.lastCheck) + ' · latest version ' + (su.lastSha || '—') + ' · data, caches and learning refresh themselves every 6 h' + (su.aiReview && su.aiReview.text ? ' · AI review: ' + String(su.aiReview.text).slice(0, 160) : '')
+        : 'Auto-update: data, caches and learning refresh themselves automatically every 6 hours.';
     }
   }
 
@@ -1628,6 +1637,10 @@
       // Two separate permanent statements (throttled inside fetchStmt to every 10 s).
       fetchStmt('stock', force);
       fetchStmt('crypto', force);
+      if (force || !T.selfUpdAt || now - T.selfUpdAt > 300000) {
+        T.selfUpdAt = now;
+        apiGet('/api/self-update').then(d => { T.selfUpd = d; }).catch(() => {});
+      }
       const topPick = T.brain && T.brain.scan && Array.isArray(T.brain.scan.picks) ? T.brain.scan.picks[0] : null;
       if (topPick) {
         const vkey = topPick.symbol + ':' + topPick.exchange;

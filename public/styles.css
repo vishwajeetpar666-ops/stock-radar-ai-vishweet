@@ -1617,3 +1617,15 @@ a.tr-btn{text-decoration:none;display:inline-flex;align-items:center;justify-con
 .tr-funds-quick .tr-mini{min-width:74px}
 #trFundsMsg{color:var(--mut)}
 #trFundsCard .tr-funds b{font-size:14px}
+
+/* v182: live rates — up/down colour + tick flash */
+.rate-card.up{border-color:rgba(14,203,129,.45)}
+.rate-card.down{border-color:rgba(255,107,125,.45)}
+.rate-card .rate-chg{font-weight:800;font-size:9.5px;margin-top:2px}
+.rate-card .rate-chg.up{color:var(--grn)}
+.rate-card .rate-chg.down{color:var(--red)}
+.rate-card .rate-chg.flat{color:var(--mut)}
+@keyframes rateFlashUp{0%{background:rgba(14,203,129,.28)}100%{background:var(--pnl)}}
+@keyframes rateFlashDown{0%{background:rgba(255,107,125,.28)}100%{background:var(--pnl)}}
+.rate-card.flash-up{animation:rateFlashUp 1.1s ease-out}
+.rate-card.flash-down{animation:rateFlashDown 1.1s ease-out}
