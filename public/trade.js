@@ -845,7 +845,8 @@
     const broker = st.connected ? (st.broker || '') : (liveK ? 'kite' : liveU ? 'upstox' : '');
     const label = broker === 'kite' ? 'Zerodha Kite' : broker === 'upstox' ? 'Upstox' : '';
     const f = broker === 'kite' ? T.upxFunds : broker === 'upstox' ? T.upx2Funds : null;
-    const cash = f && Number(f.cash) > 0 ? Number(f.cash) : null;
+    const cash = f && f.cash != null && isFinite(Number(f.cash)) ? Number(f.cash) : null;
+    const noCash = cash != null && cash <= 0;
     const cap = Number(a.capital) || Number(T.ledger && T.ledger.capital) || 0;
     const sig = JSON.stringify([broker, cash, cap, Number(a.capitalLimit) || 0, a.on ? 1 : 0, T.fundsMsg || '', T.busy ? 1 : 0]);
     if (body.dataset.sig === sig) return;
@@ -863,6 +864,7 @@
         <div><span>AI limit now</span><b>${money(cap)}</b></div>
         <div><span>Share of cash</span><b>${pct != null ? pct + '%' : '—'}</b></div>
       </div>
+      ${noCash ? `<div class="tr-note" style="margin-top:6px;color:var(--red)"><b>PAISE NAHI HAIN</b> — ${E(label)} account me ₹0 cash hai. Pehle broker account me paise daalo, tab hi AI trade lagega. Abhi koi order nahi jayega.</div>` : ''}
       <div class="tr-note" style="margin-top:6px"><b>How much should the AI use?</b> Pick an amount — the AI will never use more than this limit. Each trade is sized by stop-loss risk (2% daily loss cap), and an order is skipped if broker cash is not enough.</div>
       <div class="tr-funds-quick">${quick}${allBtn}</div>
       <div class="tr-auto-grid" style="margin-top:6px">
@@ -1495,7 +1497,9 @@
         ${badProv.length ? `<div class="tr-note" style="margin-top:4px">Skipped with error: ${E(badProv.map(p => p.name + ' (' + (p.error || 'error') + ')').join(' · '))}</div>` : ''}
         ${srch.note ? `<div class="tr-note" style="margin-top:4px">${E(srch.note)}</div>` : ''}`;
     }
+    const noAiBanner = aiCfg.length ? '' : `<div class="tr-warn" style="margin-bottom:7px"><b>AI KEYS NAHI HAIN:</b> abhi koi AI (GPT / Claude / Gemini / Grok / Llama) vote nahi kar raha — sirf built-in quant engine chal raha hai. <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a></div>`;
     body.innerHTML = `
+      ${noAiBanner}
       <div class="br-top">
         <div class="br-pick">
           <div class="br-pick-h"><b>${E(top.symbol)}</b><span class="ex">${E(top.exchange)}</span><span class="side ${decCls}">${E(top.decision)}</span><span class="br-regime">${E(top.regime || '')}</span></div>
