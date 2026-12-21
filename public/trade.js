@@ -478,6 +478,7 @@
              ${a.basket ? 'Basket mode: up to ' + (a.maxOpen || 3) + ' stocks at once, capital split equally.' : ''}
              ${a.rotate !== false ? 'Rotation ON: when a trade closes (target / stop / profit lock / no momentum in 30 min), the freed slot is refilled with the next strong pick automatically.' : ''}
              ${a.marketOpen ? '' : 'Market is closed, so it waits.'}
+             ${!s.connected ? `<div style="margin-top:6px"><button class="tr-mini" type="button" data-goto-brokers="1">CONNECT BROKER (KITE / UPSTOX) →</button></div>` : ''}
            </div>
            ${closedBlock}
            ${positions.map(sig => {
@@ -602,7 +603,7 @@
     if (!k.configured) {
       body.innerHTML = `
         <div class="tr-note">
-          <b>One-time setup (2 min):</b> paste your own Zerodha Kite API key &amp; secret from <b>developers.kite.trade</b> (Kite Connect subscription needed).
+          <b>One-time setup (2 min):</b> paste your own Zerodha Kite API key &amp; secret from <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> (Kite Connect subscription needed).
           Then press <b>SAVE &amp; CONNECT</b> — Kite's own login page opens, you log in there, and you come straight back here connected.
           This app never sees or stores your Zerodha password or TOTP.
         </div>
@@ -678,7 +679,7 @@
     if (!k.configured) {
       body.innerHTML = `
         <div class="tr-note">
-          <b>One-time setup (2 min):</b> paste your own Upstox API key &amp; secret from <b>account.upstox.com/developer/apps</b> (free app).
+          <b>One-time setup (2 min):</b> paste your own Upstox API key &amp; secret from <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> (free app).
           Then press <b>SAVE &amp; CONNECT</b> — Upstox's own login page opens, you log in there, and you come straight back here connected.
           This app never sees or stores your Upstox password, PIN or TOTP.
         </div>
@@ -772,15 +773,17 @@
     const rows = BROKER_DIR.map(b => {
       if (b.id === 'kite') {
         const live = !!k.authenticated;
-        return `<div class="tr-log-row"><time>${live ? 'LIVE' : k.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : k.configured ? 'needs daily login' : 'not set up'} · <button class="tr-mini" type="button" data-broker-go="trUpxCard">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
+        return `<div class="tr-log-row"><time>${live ? 'LIVE' : k.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : k.configured ? 'keys saved · press CONNECT to open Kite login page' : 'one-time API key needed'} · <button class="tr-mini" type="button" data-broker-go="trUpxCard">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
       }
       if (b.id === 'upstox') {
         const live = !!u.authenticated;
-        return `<div class="tr-log-row"><time>${live ? 'LIVE' : u.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : u.configured ? 'needs daily login' : 'not set up'} · <button class="tr-mini" type="button" data-broker-go="trUpx2Card">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
+        return `<div class="tr-log-row"><time>${live ? 'LIVE' : u.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : u.configured ? 'keys saved · press CONNECT to open Upstox login page' : 'one-time API key needed'} · <button class="tr-mini" type="button" data-broker-go="trUpx2Card">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
       }
-      return `<div class="tr-log-row"><time>SOON</time><span><b>${E(b.name)}</b> — API not integrated yet · <a class="tr-mini" href="${E(b.url)}" target="_blank" rel="noopener">OFFICIAL SITE</a></span></div>`;
+      return `<div class="tr-log-row"><time>NO API</time><span><b>${E(b.name)}</b> — not integrated (no public trading API for this app) · <a class="tr-mini" href="${E(b.url)}" target="_blank" rel="noopener">OFFICIAL SITE</a></span></div>`;
     }).join('');
-    body.innerHTML = `<div class="tr-note">Only brokers with an official API can be connected here: <b>Zerodha Kite</b> and <b>Upstox</b> (login happens on the broker's own page; this app never sees your password/PIN/TOTP). For other brokers, open their official app/site — this app cannot log into them and never asks for their password.</div><div class="tr-log" style="margin-top:7px">${rows}</div>`;
+    body.innerHTML = `<div class="tr-note"><b>How connecting works:</b> 1) one-time API key from the broker's developer page (Kite: <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> — subscription needed; Upstox: <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> — free) → 2) press <b>CONNECT</b> → the broker's own login page opens → log in there with your password / PIN / TOTP → 3) you come straight back here connected; funds, positions and AI trading start showing automatically. This app never sees your broker password / PIN / TOTP.</div>
+      <div class="tr-note" style="margin-top:5px"><b>Only Zerodha Kite and Upstox are integrated right now.</b> Other brokers are listed for reference — they either have no public trading API or need a separate integration that is not built yet. No fake CONNECT button.</div>
+      <div class="tr-log" style="margin-top:7px">${rows}</div>`;
   }
 
   /* AI TRADING FUNDS — the owner chooses how much of the broker cash the AI
@@ -1704,6 +1707,12 @@
   function bind() {
     const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
     on('trBody', 'click', async e => {
+      const gb = e.target.closest('[data-goto-brokers]');
+      if (gb) {
+        const el = $('trBrokersCard');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
       const cp = e.target.closest('[data-copy-redir]');
       if (cp) {
         const url = location.origin + cp.dataset.copyRedir;
@@ -1760,11 +1769,31 @@
       } catch (err) { flash('Basket: ' + err.message, false); }
       renderMain();
     });
-    on('trBrokersCard', 'click', e => {
+    on('trBrokersCard', 'click', async e => {
       const b = e.target.closest('[data-broker-go]');
       if (!b) return;
-      const el = $(b.dataset.brokerGo);
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const cardId = b.dataset.brokerGo;
+      const isKite = cardId === 'trUpxCard';
+      const st = isKite ? ((T.upx && T.upx.upstox) || {}) : ((T.upx2 && T.upx2.upstox) || {});
+      if (st.authenticated) {
+        const el = $(cardId); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      if (st.configured) {
+        // Keys already saved → go straight to the broker's own login page.
+        try {
+          const r = await apiGet(isKite ? '/api/kite/login' : '/api/upstox/login');
+          if (r && r.url) {
+            try { sessionStorage.setItem('sr_oauth', JSON.stringify({ broker: isKite ? 'kite' : 'upstox', at: Date.now() })); } catch (err) { /* ignore */ }
+            window.location.href = r.url; return;
+          }
+        } catch (err) { /* fall through to scroll */ }
+      }
+      // One-time setup: scroll to the broker card and focus the API key box.
+      const el = $(cardId); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (isKite) { T.upxMsg = 'One-time setup: paste your Kite API key & secret, then press SAVE & CONNECT TO KITE.'; renderUpx(); }
+      else { T.upx2Msg = 'One-time setup: paste your Upstox API key & secret, then press SAVE & CONNECT TO UPSTOX.'; renderUpx2(); }
+      setTimeout(() => { const inp = $(isKite ? 'trUpxKey' : 'trUpx2Key'); if (inp) { try { inp.focus(); } catch (err) { /* ignore */ } } }, 450);
     });
     on('trCryptoCard', 'click', async e => {
       const cs = e.target.closest('[data-csort]');
