@@ -166,7 +166,8 @@ app.use((req, res, next) => {
   const protectedApi = p === '/api/autopilot' || p.startsWith('/api/autopilot/') || p === '/api/ledger' ||
     p.startsWith('/api/trade/') || p.startsWith('/api/ai/') || p.startsWith('/api/kite/') ||
     p.startsWith('/api/upstox/') || p.startsWith('/api/broker/') || p.startsWith('/api/crypto/auto') ||
-    p.startsWith('/api/crypto/exchange') || p.startsWith('/api/report') || p.startsWith('/api/statement');
+    p.startsWith('/api/crypto/exchange') || p.startsWith('/api/report') || p.startsWith('/api/statement') ||
+    p === '/api/self-update/run';
   if (!protectedApi) return next();
   if (AUTH.checkReq(req)) return next();
   res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
@@ -4771,8 +4772,8 @@ async function tradePicks(profile, capital, symbols) {
       // today's burst, 5-day momentum and small-price elasticity. This is an
       // ATR-based estimate, not a promise — stop-loss and loss cap always apply.
       const atrPct = Number(v.ai.atrPct) || 0;
-      // VOLATILITY FILTER: skip dead stocks (ATR < 0.8% — no move) and too-wild ones (ATR > 12%).
-      if (atrPct > 0 && (atrPct < 0.8 || atrPct > 12)) return null;
+      // VOLATILITY FILTER: skip dead stocks (ATR < self-tuned min — no move) and too-wild ones (ATR > 12%).
+      if (atrPct > 0 && (atrPct < selfTune().atrMin || atrPct > 12)) return null;
       const chgAbs = Math.abs(Number(v.changePercent) || 0);
       const momF = (v.ai.factors || []).find(f => f.name === '5-day momentum');
       const momPts = momF ? Math.abs(Number(momF.pts) || 0) : 0;
@@ -4888,6 +4889,16 @@ const AUTO = {
   dayStartCapital: 0, closedTrades: [], capitalLimit: 0,
   log: [], halted: false, haltReason: '', busy: false, lastRun: 0, lastNote: 0
 };
+/* SELF-TUNE: safe parameters the engine adjusts on its own (AI or quant
+   self-review every 6 h). Hard bounds are enforced in selfApplyTune(). */
+const TUNE = { minConf: 0, trailGive: 0.35, atrMin: 0.8, updatedAt: 0, by: '', reason: '' };
+function selfTune() {
+  return {
+    minConf: Math.max(0, Math.min(85, Number(TUNE.minConf) || 0)),
+    trailGive: Math.max(0.25, Math.min(0.45, Number(TUNE.trailGive) || 0.35)),
+    atrMin: Math.max(0.5, Math.min(1.5, Number(TUNE.atrMin) || 0.8))
+  };
+}
 function istDay() { return new Date(Date.now() + 19800000).toISOString().slice(0, 10); }
 function istMinute() { const d = new Date(Date.now() + 19800000); return d.getUTCHours() * 60 + d.getUTCMinutes(); }
 /* Same-day only: no position is carried overnight. Exit is forced before
@@ -5246,6 +5257,12 @@ app.post('/api/autopilot/exit', async (req, res) => {
 async function autoOpenSignal(pick, slotCapital) {
   const lv = pick.levels;
   if (!lv) return;
+  // SELF-TUNE confidence floor: raised automatically when recent win rate is weak.
+  const tuneNow = selfTune();
+  if (tuneNow.minConf > 0 && pick.ai && Number(pick.ai.confidence) < tuneNow.minConf) {
+    autoLog('TUNE SKIP ' + pick.symbol + ' · confidence ' + pick.ai.confidence + '% < self-tuned minimum ' + tuneNow.minConf + '%');
+    return;
+  }
   const slotCap = Math.max(100, Number(slotCapital) || AUTO.capital);
   // optional multi-AI gate: only blocks when the AIs clearly disagree
   try {
@@ -5746,7 +5763,7 @@ async function autoTrackSignal(sig) {
   // Trailing exit: let profit run, exit when it starts coming down.
   // Once the trade is up 3.5%+, trail tighter (25% give-back) so a 7%+
   // move is locked before it fades; before that 35% give-back, min 0.25%.
-  const lockAt = Math.max(0.25, peakPct * (peakPct >= 3.5 ? 0.25 : 0.35));
+  const lockAt = Math.max(0.25, peakPct * (peakPct >= 3.5 ? 0.25 : selfTune().trailGive));
   // PROFIT LOCK (ratchet): once the trade is up 7%+, lock the profit.
   // peak 7% -> lock 7%, peak 8% -> lock 7%, peak 9% -> lock 8%, peak 10% -> lock 9% ...
   // (lock = max(7, peak - 1)). Exit if profit falls back to the locked level.
@@ -6913,7 +6930,7 @@ async function cryptoTick() {
         // BREAKEVEN PROTECTION: once the coin has been up +3%, never let it become a loss.
         const beArmed = peakPct >= 3;
         const beHit = beArmed && pct <= 0.05;
-        const trail = peakPct >= 0.8 && giveBack >= Math.max(0.3, peakPct * 0.35) && pct > 0;
+        const trail = peakPct >= 0.8 && giveBack >= Math.max(0.3, peakPct * selfTune().trailGive) && pct > 0;
         // DAILY RULE for crypto too: nothing is held overnight. Open crypto
         // positions are booked at 23:30 IST (target / stop / trail / profit
         // lock still exit earlier when hit) and no new entry after 23:00 IST.
@@ -7696,23 +7713,102 @@ app.get('/api/admin/refresh', (req, res) => {
    (Railway auto-deploy); data, caches and learning update themselves.
    ------------------------------------------------------------------ */
 const SELF_PATH = path.join(__dirname, 'data', 'self-update.json');
-const SELF = { lastCheck: 0, lastSha: '', lastMsg: '', lastDate: '', aiReview: null, log: [] };
+const SELF = { lastCheck: 0, lastSha: '', lastMsg: '', lastDate: '', aiReview: null, log: [], tuningHistory: [], modelUpgrades: [], lastHeal: 0 };
 function selfLoad() {
   try {
     const j = JSON.parse(fs.readFileSync(SELF_PATH, 'utf8'));
-    if (j && typeof j === 'object') ['lastCheck', 'lastSha', 'lastMsg', 'lastDate', 'aiReview', 'log'].forEach(k => { if (j[k] !== undefined) SELF[k] = j[k]; });
+    if (j && typeof j === 'object') ['lastCheck', 'lastSha', 'lastMsg', 'lastDate', 'aiReview', 'log', 'tuningHistory', 'modelUpgrades', 'lastHeal'].forEach(k => { if (j[k] !== undefined) SELF[k] = j[k]; });
+    if (j && j.tuning && typeof j.tuning === 'object') {
+      const t = j.tuning;
+      TUNE.minConf = Math.max(0, Math.min(85, Number(t.minConf) || 0));
+      TUNE.trailGive = Math.max(0.25, Math.min(0.45, Number(t.trailGive) || 0.35));
+      TUNE.atrMin = Math.max(0.5, Math.min(1.5, Number(t.atrMin) || 0.8));
+      TUNE.updatedAt = Number(t.updatedAt) || 0;
+      TUNE.by = String(t.by || '');
+      TUNE.reason = String(t.reason || '');
+    }
   } catch (e) { /* first run */ }
   if (!Array.isArray(SELF.log)) SELF.log = [];
+  if (!Array.isArray(SELF.tuningHistory)) SELF.tuningHistory = [];
+  if (!Array.isArray(SELF.modelUpgrades)) SELF.modelUpgrades = [];
 }
 function selfSave() {
   try {
     fs.mkdirSync(path.dirname(SELF_PATH), { recursive: true });
-    fs.writeFileSync(SELF_PATH, JSON.stringify({ lastCheck: SELF.lastCheck, lastSha: SELF.lastSha, lastMsg: SELF.lastMsg, lastDate: SELF.lastDate, aiReview: SELF.aiReview, log: SELF.log.slice(-30) }, null, 2), { mode: 0o600 });
+    fs.writeFileSync(SELF_PATH, JSON.stringify({
+      lastCheck: SELF.lastCheck, lastSha: SELF.lastSha, lastMsg: SELF.lastMsg, lastDate: SELF.lastDate,
+      aiReview: SELF.aiReview, log: SELF.log.slice(-30),
+      tuning: Object.assign({}, selfTune(), { updatedAt: TUNE.updatedAt, by: TUNE.by, reason: TUNE.reason }),
+      tuningHistory: SELF.tuningHistory.slice(-20), modelUpgrades: SELF.modelUpgrades.slice(-20), lastHeal: SELF.lastHeal
+    }, null, 2), { mode: 0o600 });
   } catch (e) { /* ignore */ }
 }
 function selfLog(text) {
   SELF.log.push({ at: Date.now(), text: String(text).slice(0, 220) });
   while (SELF.log.length > 30) SELF.log.shift();
+}
+/* Apply a self-tuned parameter set inside hard safe bounds. Returns the list
+   of changed parameters (or null when nothing changed). */
+function selfApplyTune(next, by, reason) {
+  const cur = selfTune();
+  const out = {
+    minConf: Math.max(0, Math.min(85, Math.round(Number(next.minConf) || 0))),
+    trailGive: Math.max(0.25, Math.min(0.45, Math.round((Number(next.trailGive) || 0.35) * 100) / 100)),
+    atrMin: Math.max(0.5, Math.min(1.5, Math.round((Number(next.atrMin) || 0.8) * 100) / 100))
+  };
+  const diffs = [];
+  ['minConf', 'trailGive', 'atrMin'].forEach(k => { if (out[k] !== cur[k]) diffs.push(k + ' ' + cur[k] + ' → ' + out[k]); });
+  if (!diffs.length) return null;
+  TUNE.minConf = out.minConf; TUNE.trailGive = out.trailGive; TUNE.atrMin = out.atrMin;
+  TUNE.updatedAt = Date.now(); TUNE.by = String(by || 'auto').slice(0, 60); TUNE.reason = String(reason || '').slice(0, 200);
+  SELF.tuningHistory = (SELF.tuningHistory || []).concat([{ at: TUNE.updatedAt, by: TUNE.by, reason: TUNE.reason, changes: diffs.join(', '), tuning: out }]).slice(-20);
+  selfLog('SELF-TUNE (' + TUNE.by + '): ' + diffs.join(', ') + (TUNE.reason ? ' — ' + TUNE.reason.slice(0, 120) : ''));
+  return diffs;
+}
+/* Quant self-tune: works even with no AI keys — learns from closed trades. */
+function selfQuantTune() {
+  const st = LEARN.stats || {};
+  const n = Number(st.n) || 0;
+  if (n < 8) return null;
+  const cur = selfTune();
+  const next = Object.assign({}, cur);
+  const wr = Number(st.winRate) || 0;
+  const aw = Math.abs(Number(st.avgWin) || 0);
+  const al = Math.abs(Number(st.avgLoss) || 0);
+  const why = [];
+  if (wr < 45) { next.minConf = Math.min(80, Math.max(55, cur.minConf ? cur.minConf + 3 : 58)); why.push('win rate ' + wr + '% < 45% → stricter confidence'); }
+  else if (wr > 60 && cur.minConf > 55) { next.minConf = Math.max(55, cur.minConf - 2); why.push('win rate ' + wr + '% > 60% → slightly easier entry'); }
+  if (al > aw && aw > 0) { next.trailGive = Math.max(0.25, +(cur.trailGive - 0.02).toFixed(2)); why.push('avg loss bigger than avg win → tighter trail'); }
+  else if (aw > al * 1.5 && cur.trailGive < 0.45) { next.trailGive = Math.min(0.45, +(cur.trailGive + 0.01).toFixed(2)); why.push('avg win much bigger → let winners run a bit more'); }
+  if (!why.length) return null;
+  return selfApplyTune(next, 'quant', why.join('; '));
+}
+/* AI self-tune: asks a configured AI for small safe parameter changes. */
+async function selfAiTune() {
+  const cfg = AI.available().filter(p => p.configured);
+  if (!cfg.length || typeof AI.selfReview !== 'function') return null;
+  const st = LEARN.stats || {};
+  const cur = selfTune();
+  const recent = (LEARN.trades || []).slice(-15).map(t => t.symbol + ' ' + t.side + ' ' + t.pnlPct + '%').join(', ');
+  const prompt = 'You are the self-tuning engine of an Indian stock + crypto trading app. Current safe parameters: minConf=' + cur.minConf + ' (0=off, allowed 55-80), trailGive=' + cur.trailGive + ' (allowed 0.25-0.45), atrMin=' + cur.atrMin + ' (allowed 0.5-1.5). Recent stats: trades=' + (st.n || 0) + ', winRate=' + (st.winRate || 0) + '%, avgWin=' + (st.avgWin || 0) + '%, avgLoss=' + (st.avgLoss || 0) + '%. Recent trades: ' + (recent || 'none') + '. Suggest small safe adjustments to improve discipline and avoid losses. Reply with ONE JSON object only: {"minConf":number,"trailGive":number,"atrMin":number,"reason":"max 120 chars"}. Never promise profit.';
+  const rev = await AI.selfReview(prompt);
+  if (!rev || !rev.ok) return null;
+  const m = String(rev.text || '').match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  let j = null; try { j = JSON.parse(m[0]); } catch (e) { return null; }
+  const next = {
+    minConf: j.minConf !== undefined ? Number(j.minConf) : cur.minConf,
+    trailGive: j.trailGive !== undefined ? Number(j.trailGive) : cur.trailGive,
+    atrMin: j.atrMin !== undefined ? Number(j.atrMin) : cur.atrMin
+  };
+  // Only accept small steps so one bad AI reply cannot swing the engine.
+  const rawConf = Number(next.minConf);
+  if (!isFinite(rawConf) || rawConf <= 0) next.minConf = 0;
+  else if (cur.minConf === 0) next.minConf = Math.max(55, Math.min(80, rawConf));
+  else next.minConf = Math.max(55, Math.min(80, Math.max(cur.minConf - 8, Math.min(cur.minConf + 8, rawConf))));
+  next.trailGive = Math.max(0.25, Math.min(0.45, Math.max(cur.trailGive - 0.05, Math.min(cur.trailGive + 0.05, next.trailGive))));
+  next.atrMin = Math.max(0.5, Math.min(1.5, Math.max(cur.atrMin - 0.3, Math.min(cur.atrMin + 0.3, next.atrMin))));
+  return selfApplyTune(next, 'ai:' + rev.provider, j.reason || 'AI self-tune');
 }
 let selfBusy = false;
 async function selfMaintain(reason) {
@@ -7746,7 +7842,19 @@ async function selfMaintain(reason) {
         }
       }
     } catch (e) { selfLog('Version check failed: ' + e.message); }
-    // 3) AI daily self-review (only when AI keys are configured)
+    // 2.5) AI model auto-upgrade: move to the newest model each provider offers
+    try {
+      if (typeof AI.autoUpgradeModels === 'function') {
+        const up = await AI.autoUpgradeModels();
+        if (up && up.changed && up.changed.length) {
+          SELF.modelUpgrades = (SELF.modelUpgrades || []).concat(up.changed.map(c => ({ at: Date.now(), id: c.id, from: c.from, to: c.to, reason: c.reason }))).slice(-20);
+          up.changed.forEach(c => selfLog('AI MODEL AUTO-UPGRADE: ' + c.id + ' ' + c.from + ' → ' + c.to + ' (' + c.reason + ')'));
+        } else if (up && up.checked) {
+          selfLog('AI models checked (' + up.checked + ' provider' + (up.checked > 1 ? 's' : '') + ') — already on the newest available model');
+        }
+      }
+    } catch (e) { selfLog('AI model check error: ' + e.message); }
+    // 3) AI daily self-review + self-tune (AI when keys exist, quant otherwise)
     try {
       const cfg = AI.available().filter(p => p.configured);
       if (cfg.length && typeof AI.selfReview === 'function') {
@@ -7754,20 +7862,46 @@ async function selfMaintain(reason) {
         const rev = await AI.selfReview(prompt);
         if (rev && rev.ok) { SELF.aiReview = { at: Date.now(), provider: rev.provider, text: rev.text }; selfLog('AI self-review done by ' + rev.provider); }
         else if (rev) selfLog('AI self-review failed: ' + (rev.error || rev.note || 'error'));
+        const aiCh = await selfAiTune();
+        if (!aiCh) selfLog('AI self-tune: no parameter change needed');
       } else {
         selfLog('AI self-review skipped — no AI keys configured (quant engine only)');
+        const qCh = selfQuantTune();
+        if (!qCh) selfLog('Quant self-tune: not enough closed trades yet (need 8+) — learning continues');
       }
     } catch (e) { selfLog('AI self-review error: ' + e.message); }
+    // 4) self-heal: if the market is open and the scan cache is stale, re-warm it
+    try {
+      const mins = istMinute();
+      const wd = new Date(Date.now() + 19800000).getUTCDay();
+      const mkt = wd >= 1 && wd <= 5 && mins >= 555 && mins <= 930;
+      if (mkt) {
+        const stale = !AUTO.lastScan || !AUTO.lastScan.at || Date.now() - AUTO.lastScan.at > 30 * 60 * 1000;
+        if (stale) { await tradePicks(AUTO.profile, SCAN_CAP, null).catch(() => null); selfLog('Self-heal: market open and scan was stale — scan cache re-warmed'); }
+      }
+      SELF.lastHeal = Date.now();
+    } catch (e) { /* ignore */ }
     selfSave();
   } finally { selfBusy = false; }
 }
 selfLoad();
-app.get('/api/self-update', (req, res) => res.json({
-  ok: true, lastCheck: SELF.lastCheck, lastSha: SELF.lastSha, lastMsg: SELF.lastMsg, lastDate: SELF.lastDate,
-  aiReview: SELF.aiReview, log: SELF.log.slice(-10),
-  nextCheckAt: SELF.lastCheck ? SELF.lastCheck + 6 * 3600 * 1000 : Date.now() + 90 * 1000,
-  note: 'Auto-maintenance runs every 6 hours: refreshes data caches + instrument lists, checks GitHub main for a new version (Railway auto-deploys every commit), and asks the AI for a daily review when AI keys are configured. The app cannot rewrite its own code or push to GitHub by itself — code updates come from GitHub; data, caches and learning update automatically.'
-}));
+function selfStatus() {
+  return {
+    ok: true, lastCheck: SELF.lastCheck, lastSha: SELF.lastSha, lastMsg: SELF.lastMsg, lastDate: SELF.lastDate,
+    aiReview: SELF.aiReview, log: SELF.log.slice(-10),
+    tuning: Object.assign({}, selfTune(), { updatedAt: TUNE.updatedAt, by: TUNE.by, reason: TUNE.reason }),
+    tuningHistory: (SELF.tuningHistory || []).slice(-10),
+    modelUpgrades: (SELF.modelUpgrades || []).slice(-10),
+    lastHeal: SELF.lastHeal,
+    nextCheckAt: SELF.lastCheck ? SELF.lastCheck + 6 * 3600 * 1000 : Date.now() + 90 * 1000,
+    note: 'Auto-maintenance runs every 6 hours: refreshes data caches + instrument lists, checks GitHub main for a new version (Railway auto-deploys every commit), auto-upgrades AI models to the newest ones each provider offers, self-tunes safe trading parameters (confidence floor, trail give-back, min ATR) from recent results, and re-warms a stale scan during market hours. The app cannot rewrite its own code or push to GitHub by itself — code updates come from GitHub; data, caches, AI models and parameters update automatically.'
+  };
+}
+app.get('/api/self-update', (req, res) => res.json(selfStatus()));
+app.post('/api/self-update/run', async (req, res) => {
+  try { await selfMaintain('manual'); res.json(Object.assign({ ran: true }, selfStatus())); }
+  catch (e) { res.status(500).json({ ok: false, error: String((e && e.message) || e) }); }
+});
 setTimeout(() => { selfMaintain('boot').catch(() => {}); }, 90 * 1000).unref();
 setInterval(() => { selfMaintain('scheduled').catch(() => {}); }, 6 * 3600 * 1000).unref();
 

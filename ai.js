@@ -504,4 +504,84 @@ async function selfReview(prompt) {
   } catch (e) { return { ok: false, provider: p.name, error: String((e && e.message) || e).slice(0, 200), at: Date.now() }; }
 }
 
-module.exports = { available, consensus, tradeGate, saveConfig, testProvider, search, PRESETS, selfReview };
+/* SELF-UPDATE: ask each configured provider for its live model list and move
+   to the newest model it actually offers. Only the model name in data/ai.json
+   is changed — keys and base URLs are never touched. */
+async function listModels(p) {
+  const base = String(p.base || '').replace(/\/$/, '');
+  if (!base) return [];
+  if (p.kind === 'anthropic') {
+    const j = await httpJson(base + '/v1/models?limit=100', { headers: { 'x-api-key': p.key, 'anthropic-version': '2023-06-01' } });
+    return (j.data || []).map(x => String(x.id || '')).filter(Boolean);
+  }
+  if (p.kind === 'gemini') {
+    const j = await httpJson(base + '/v1beta/models?key=' + encodeURIComponent(p.key) + '&pageSize=200', {});
+    return (j.models || []).map(x => String(x.name || '').replace(/^models\//, '')).filter(Boolean);
+  }
+  const j = await httpJson(base + '/models', { headers: { Authorization: 'Bearer ' + p.key } });
+  return (j.data || []).map(x => String(x.id || '')).filter(Boolean);
+}
+
+function pickBestModel(id, current, list) {
+  const cur = String(current || '').split(',').map(s => s.trim()).filter(Boolean);
+  const presets = PRESETS[id] || [];
+  const has = m => list.includes(m);
+  const curOk = cur.filter(has);
+  if (curOk.length) {
+    // Single-model config: if a newer preset (earlier in the preset list) is
+    // offered, upgrade to it. Multi-model configs are kept as they are.
+    if (cur.length === 1) {
+      const idx = presets.indexOf(cur[0]);
+      const newer = presets.find((m, i) => has(m) && (idx < 0 || i < idx));
+      if (newer && newer !== cur[0]) return { model: newer, changed: true, reason: 'newer preset model available' };
+    }
+    return { model: cur.join(', '), changed: false, reason: 'current model still available' };
+  }
+  // Current model is gone — pick the first preset that exists, else a heuristic best.
+  const presetOk = presets.find(has);
+  if (presetOk) return { model: presetOk, changed: true, reason: 'current model not listed — switched to available preset' };
+  const bad = /embed|tts|whisper|audio|image|dall|realtime|moderation|transcribe|guard|safety/i;
+  const good = list.filter(m => !bad.test(m));
+  const rank = m => {
+    let s = 0;
+    if (/gpt-6|gpt-5|o[34]|claude|gemini-[4-9]|grok-[4-9]|llama-[4-9]|deepseek-(v[3-9]|r[2-9]|chat)/i.test(m)) s += 10;
+    if (/latest|pro|opus|sonnet|max|ultra|astra|neon|carbon/i.test(m)) s += 3;
+    if (/mini|nano|flash-lite|small|tiny|lite/i.test(m)) s -= 4;
+    return s;
+  };
+  const best = good.slice().sort((a, b) => rank(b) - rank(a) || a.localeCompare(b))[0];
+  if (best) return { model: best, changed: true, reason: 'current model not listed — picked best available' };
+  return { model: cur.join(', '), changed: false, reason: 'model list empty' };
+}
+
+async function autoUpgradeModels() {
+  const f = fileCfg();
+  const changes = [];
+  const ids = Object.keys(f).filter(id => KNOWN.includes(id) && f[id] && f[id].key);
+  for (const id of ids) {
+    const p = providerList().find(x => x.id === id || x.baseId === id);
+    if (!p) continue;
+    try {
+      const list = await listModels(p);
+      if (!list.length) { changes.push({ id, ok: false, note: 'empty model list' }); continue; }
+      const cur = f[id].model || p.model || '';
+      const pick = pickBestModel(id, cur, list);
+      if (pick.changed && pick.model) {
+        f[id].model = pick.model;
+        changes.push({ id, ok: true, from: cur, to: pick.model, reason: pick.reason, count: list.length });
+      } else {
+        changes.push({ id, ok: true, from: cur, to: cur, reason: pick.reason, count: list.length });
+      }
+    } catch (e) {
+      changes.push({ id, ok: false, note: String((e && e.message) || e).slice(0, 120) });
+    }
+  }
+  const changed = changes.filter(c => c.ok && c.from !== c.to);
+  if (changed.length) {
+    fs.mkdirSync(path.dirname(AI_PATH), { recursive: true });
+    fs.writeFileSync(AI_PATH, JSON.stringify(f, null, 2), { mode: 0o600 });
+  }
+  return { ok: true, checked: ids.length, changed, changes };
+}
+
+module.exports = { available, consensus, tradeGate, saveConfig, testProvider, search, PRESETS, selfReview, autoUpgradeModels };
