@@ -1490,7 +1490,7 @@
     const sum = d.summary || {};
     const badge = m => m === 'CRYPTO' ? '<span class="tr-mk cr">CRYPTO</span>' : m === 'OPTION' ? '<span class="tr-mk op">OPTION</span>' : '<span class="tr-mk st">STOCK</span>';
     const pxTxt = (v, m) => v == null || !isFinite(v) ? '—' : (m === 'CRYPTO' ? '$' : '₹') + num(v, m === 'CRYPTO' ? 4 : 2);
-    const lotsTxt = (qty, lots, lotSize) => `${qty == null ? '—' : E(qty)}${lots != null ? '<br><small>' + lots + ' lot' + (lotSize && Number(lots) > 0 ? ' × ' + lotSize : '') + '</small>' : ''}`;
+    const lotsTxt = (qty, lots, lotSize, est) => `${qty == null ? '—' : E(qty)}${lots != null ? '<br><small>' + lots + ' lot' + (lotSize && Number(lots) > 0 ? ' × ' + lotSize : '') + '</small>' : ''}${est ? '<br><small>est. (signal)</small>' : ''}`;
     const sumCards = `<div class="tr-stmt-sum">
         <div class="tr-stmt-c ${(sum.netPnl || 0) >= 0 ? 'up' : 'down'}"><em>NET PROFIT / LOSS (closed)</em><b>${rs(sum.netPnl || 0)}</b><span>${sum.trades || 0} trades · ${sum.wins || 0} win / ${sum.losses || 0} loss · win rate ${sum.winRate || 0}%</span></div>
         <div class="tr-stmt-c up"><em>PROFIT DAYS</em><b>${sum.profitDays || 0}</b><span>${sum.bestDay ? 'best ' + E(sum.bestDay.date) + ' ' + rs(sum.bestDay.pnl) : 'no profit day yet'}</span></div>
@@ -1508,7 +1508,7 @@
         <td>${badge(o.market)}</td>
         <td><b>${E(o.symbol)}</b>${o.name && o.name !== o.symbol ? '<br><small>' + E(o.name) + '</small>' : ''}${o.contract ? '<br><small>' + E(o.contract) + '</small>' : ''}</td>
         <td>${E(o.action || o.side || '')}</td>
-        <td>${lotsTxt(o.qty, o.lots, o.lotSize)}</td>
+        <td>${lotsTxt(o.qty, o.lots, o.lotSize, o.qtyEst)}</td>
         <td>${pxTxt(o.entry, o.market)}</td><td>${pxTxt(o.last, o.market)}</td>
         <td>${money(o.invested || 0)}</td>
         <td class="${(o.pnl || 0) >= 0 ? 'up' : 'down'}"><b>${rs(o.pnl || 0)}</b>${o.pnlUsd != null ? '<br><small>' + usd(o.pnlUsd) + '</small>' : ''}</td>
@@ -1532,7 +1532,7 @@
           <td>${badge(t.market)}</td>
           <td><b>${E(t.symbol)}</b>${t.name && t.name !== t.symbol ? '<br><small>' + E(t.name) + '</small>' : ''}${t.contract ? '<br><small>' + E(t.contract) + '</small>' : ''}</td>
           <td>${E(t.action || t.side || '')}</td>
-          <td>${lotsTxt(t.qty, t.lots, t.lotSize)}</td>
+          <td>${lotsTxt(t.qty, t.lots, t.lotSize, t.qtyEst)}</td>
           <td>${pxTxt(t.entry, t.market)}</td><td>${pxTxt(t.exit, t.market)}</td>
           <td>${t.invested ? money(t.invested) : '—'}</td>
           <td class="${(t.pnl || 0) >= 0 ? 'up' : 'down'}"><b>${rs(t.pnl || 0)}</b>${t.pnlUsd != null ? '<br><small>' + usd(t.pnlUsd) + '</small>' : ''}</td>
