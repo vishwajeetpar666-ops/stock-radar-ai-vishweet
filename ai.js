@@ -289,8 +289,13 @@ async function tradeGate(pick) {
     .map(p => p.name.replace('Anthropic ', '').replace('OpenAI ', '').replace('Google ', '') + ' ' + p.view + ' ' + p.confidence + '%')
     .join(' · ').slice(0, 400);
   if (!c) return { ok: true, note: r.note, detail };
-  const opposite = (pick.decision === 'LONG' && c.view === 'SELL') || (pick.decision === 'SHORT' && c.view === 'BUY');
-  if (opposite && c.confidence >= 60) return { ok: false, note: 'AI consensus is ' + c.view + ' ' + c.confidence + '% against ' + pick.decision, detail };
+  const want = pick.decision === 'LONG' ? 'BUY' : 'SELL';
+  const opposite = (want === 'BUY' && c.view === 'SELL') || (want === 'SELL' && c.view === 'BUY');
+  // The AIs must actually confirm the trade direction before the engine buys:
+  // opposite view, a clear WAIT, or a different view with high confidence blocks it.
+  if (opposite && c.confidence >= 55) return { ok: false, note: 'AI consensus is ' + c.view + ' ' + c.confidence + '% against ' + pick.decision, detail };
+  if (c.view === 'WAIT' && c.confidence >= 55) return { ok: false, note: 'AIs are not convinced (WAIT ' + c.confidence + '%) — skipping this trade', detail };
+  if (c.view !== want && c.confidence >= 60) return { ok: false, note: 'AI consensus ' + c.view + ' ' + c.confidence + '% does not confirm ' + pick.decision, detail };
   return { ok: true, note: 'AI consensus ' + c.view + ' ' + c.confidence + '%', detail };
 }
 
