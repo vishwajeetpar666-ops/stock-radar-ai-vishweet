@@ -6748,7 +6748,7 @@ app.get('/api/crypto/board', async (req, res) => {
 
 /* Crypto auto-signal tracker (analysis only — no real order is sent). */
 const CRYPTO_AUTO_PATH = path.join(__dirname, 'data', 'crypto-auto.json');
-const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, realizedPnlUsd: 0, closed: [], dayKey: '', lastRun: 0 };
+const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, realizedPnlUsd: 0, closed: [], dayKey: '', lastRun: 0, recentPicks: [], lastClosed: null };
 // Daily rule for crypto as well: no overnight hold. No new crypto entry after
 // 23:00 IST and any open crypto position is booked at 23:30 IST (IST day
 // resets at midnight, so the next day starts fresh).
@@ -6758,10 +6758,11 @@ const CRYPTO_USD_INR = 88;
 function loadCryptoAuto() {
   try {
     const j = JSON.parse(fs.readFileSync(CRYPTO_AUTO_PATH, 'utf8'));
-    if (j && typeof j === 'object') ['on', 'open', 'log', 'signalsToday', 'realizedPct', 'realizedPnlUsd', 'closed', 'dayKey', 'lastRun'].forEach(k => { if (j[k] !== undefined) CRYPTO_AUTO[k] = j[k]; });
+    if (j && typeof j === 'object') ['on', 'open', 'log', 'signalsToday', 'realizedPct', 'realizedPnlUsd', 'closed', 'dayKey', 'lastRun', 'recentPicks', 'lastClosed'].forEach(k => { if (j[k] !== undefined) CRYPTO_AUTO[k] = j[k]; });
   } catch (e) { /* first run */ }
   if (!Array.isArray(CRYPTO_AUTO.log)) CRYPTO_AUTO.log = [];
   if (!Array.isArray(CRYPTO_AUTO.closed)) CRYPTO_AUTO.closed = [];
+  if (!Array.isArray(CRYPTO_AUTO.recentPicks)) CRYPTO_AUTO.recentPicks = [];
   if (CRYPTO_AUTO.dayKey !== istDay()) { CRYPTO_AUTO.dayKey = istDay(); CRYPTO_AUTO.signalsToday = 0; CRYPTO_AUTO.realizedPct = 0; CRYPTO_AUTO.realizedPnlUsd = 0; CRYPTO_AUTO.closed = []; }
 }
 function saveCryptoAuto() {
@@ -6771,7 +6772,8 @@ function saveCryptoAuto() {
       on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-60),
       signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct,
       realizedPnlUsd: CRYPTO_AUTO.realizedPnlUsd || 0, closed: (CRYPTO_AUTO.closed || []).slice(-20),
-      dayKey: CRYPTO_AUTO.dayKey, lastRun: CRYPTO_AUTO.lastRun
+      dayKey: CRYPTO_AUTO.dayKey, lastRun: CRYPTO_AUTO.lastRun,
+      recentPicks: (CRYPTO_AUTO.recentPicks || []).slice(-60), lastClosed: CRYPTO_AUTO.lastClosed || null
     }, null, 2), { mode: 0o600 });
   } catch (e) { /* ignore */ }
 }
@@ -6789,6 +6791,8 @@ function cryptoAutoStatus() {
     ok: true, on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-20),
     signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct, lastRun: CRYPTO_AUTO.lastRun,
     closed: (CRYPTO_AUTO.closed || []).slice(-10).reverse(),
+    recentPicks: (CRYPTO_AUTO.recentPicks || []).slice(-10).reverse(),
+    lastClosed: CRYPTO_AUTO.lastClosed || null,
     pnl: {
       realizedUsd: Math.round(realizedUsd * 100) / 100, openUsd: Math.round(openUsd * 100) / 100,
       totalUsd: Math.round(totalUsd * 100) / 100, totalInr: Math.round(totalUsd * CRYPTO_USD_INR),
@@ -6800,8 +6804,8 @@ function cryptoAutoStatus() {
       autoReal: ex.autoReal, tradeQuote: ex.tradeQuote, quoteLabel: ex.quoteLabel
     },
     note: real
-      ? 'Crypto auto: AI signals place REAL SPOT buy orders on your own ' + ex.label + ' account, and sell automatically on target / stop / trail / profit lock. Daily rule: nothing is held overnight — any open crypto position is booked at 23:30 IST and no new entry after 23:00 IST. Spot only — no futures, options or leverage. 30% tax + 1% TDS applies.'
-      : 'Crypto auto signals are analysis only — no real order is sent. To make them real, connect your own exchange API key (right column) and switch AUTO REAL TRADES ON. Daily rule: signals are booked at 23:30 IST, nothing held overnight. Crypto options/derivatives are not permitted for Indian residents under FEMA.',
+      ? 'Crypto auto: AI signals place REAL SPOT buy orders on your own ' + ex.label + ' account, and sell automatically on target / stop / trail / profit lock. Daily rule: nothing is held overnight — any open crypto position is booked at 23:30 IST and no new entry after 23:00 IST. No-repeat rule: the same coin is not bought again for 24 hours; after an exit the engine searches the next best coin. Spot only — no futures, options or leverage. 30% tax + 1% TDS applies.'
+      : 'Crypto auto signals are analysis only — no real order is sent. To make them real, connect your own exchange API key (right column) and switch AUTO REAL TRADES ON. Daily rule: signals are booked at 23:30 IST, nothing held overnight. No-repeat rule: the same coin is not bought again for 24 hours; after an exit the engine searches the next best coin. Crypto options/derivatives are not permitted for Indian residents under FEMA.',
     dailyClose: { closeAtIST: '23:30', noNewEntryAfterIST: '23:00' }
   };
 }
@@ -6915,6 +6919,7 @@ async function cryptoTick() {
               });
             } catch (e) { /* statement record must never block trading */ }
             CRYPTO_AUTO.open = null;
+            CRYPTO_AUTO.lastClosed = { short: sig.short, at: nowC };
             if (sig.real) justClosedReal = true;
           } else if (sig.real) {
             sig.exitPending = true; sig.exitReason = why;
@@ -6923,10 +6928,52 @@ async function cryptoTick() {
       }
     }
     if (!CRYPTO_AUTO.open && CRYPTO_AUTO.on && !justClosedReal && istMinute() < CRYPTO_NO_NEW_MIN) {
-      // Auto picks only from the top 60 coins by market cap (liquid, less scam risk).
-      let best = coins.slice(0, 60).filter(c => c.signal && (c.signal.side === 'BUY' || c.signal.side === 'SELL') && c.signal.conf >= 60)
-        .sort((a, b) => b.signal.conf - a.signal.conf)[0];
-      // Optional multi-AI gate for crypto too: only blocks when the AIs clearly disagree.
+      // Whole-market crypto search: top 120 liquid coins by market cap, ranked by
+      // signal confidence + move potential (24h change + 7-day range) + AI votes.
+      // NO-REPEAT: a coin bought in the last 24 hours is skipped, and the coin
+      // that just closed is skipped for 30 minutes — so after an exit the engine
+      // searches the NEXT best coin instead of buying the same one again.
+      const nowP = Date.now();
+      CRYPTO_AUTO.recentPicks = (CRYPTO_AUTO.recentPicks || []).filter(x => x && nowP - x.at < 24 * 60 * 60 * 1000);
+      const recentSet = new Set(CRYPTO_AUTO.recentPicks.map(x => String(x.short || '').toUpperCase()));
+      const lc = CRYPTO_AUTO.lastClosed;
+      const cooling = lc && nowP - lc.at < 30 * 60 * 1000 ? String(lc.short || '').toUpperCase() : '';
+      const pool = coins.slice(0, 120).filter(c => {
+        const sh = String(c.short || '').toUpperCase();
+        if (!sh || recentSet.has(sh) || sh === cooling) return false;
+        if (!c.signal || (c.signal.side !== 'BUY' && c.signal.side !== 'SELL')) return false;
+        if (!(Number(c.signal.conf) >= 55)) return false;
+        return true;
+      }).map(c => {
+        const conf = Number(c.signal.conf) || 0;
+        const chg = Math.abs(Number(c.changePct) || 0);
+        const sp = Array.isArray(c.spark) ? c.spark.filter(x => Number.isFinite(x) && x > 0) : [];
+        let rangePct = 0;
+        if (sp.length >= 2) { const mn = Math.min(...sp), mx = Math.max(...sp); if (mn > 0) rangePct = ((mx - mn) / mn) * 100; }
+        const movePot = Math.min(20, rangePct * 0.6 + chg * 0.8);
+        const moveBonus = movePot >= 8 ? 10 : movePot >= 5 ? 5 : movePot >= 3 ? 2 : 0;
+        // Real spot can only BUY (no shorting without holding the coin).
+        const spotBonus = CX.autoReady() && c.signal.side === 'BUY' ? 8 : 0;
+        return { c, score: conf + moveBonus + spotBonus, movePot: Math.round(movePot * 10) / 10 };
+      }).sort((a, b) => b.score - a.score);
+      let best = pool.length ? pool[0].c : null;
+      if (best) best._score = pool[0].score;
+      // If the ALL-AI SEARCH (fresh, last 15 min) picked a crypto coin that is
+      // still a valid setup and not in the 24h no-repeat list, prefer it.
+      if (LAST_AI_SEARCH && LAST_AI_SEARCH.best && LAST_AI_SEARCH.best.kind === 'CRYPTO' && Date.now() - LAST_AI_SEARCH.at < 15 * 60 * 1000) {
+        const b = LAST_AI_SEARCH.best;
+        const hit = pool.find(x => String(x.c.short).toUpperCase() === String(b.symbol || '').toUpperCase());
+        if (hit) {
+          best = hit.c;
+          cryptoLog('AI SEARCH best crypto ' + best.short + ' → chosen for entry.');
+        }
+      }
+      if (best) {
+        cryptoLog('CRYPTO SCAN: ' + pool.length + ' fresh coin setup(s) checked (top 120 coins, 24h no-repeat) — best ' + best.short + ' ' + best.signal.side + ' conf ' + best.signal.conf + '%' + (best._score ? ' score ' + best._score : ''));
+      } else if (coins.length) {
+        cryptoLog('CRYPTO SCAN: no fresh coin setup right now (24h no-repeat + confidence ≥ 55%) — waiting, not buying the same coin again.');
+      }
+      // Optional multi-AI gate for crypto too: asks every configured AI; only blocks when the AIs clearly disagree.
       if (best && AI.available().some(p => p.configured)) {
         try {
           const gate = await AI.tradeGate({
@@ -6951,6 +6998,8 @@ async function cryptoTick() {
           notional: CX.autoQuote(), peak: best.price
         };
         CRYPTO_AUTO.signalsToday++;
+        CRYPTO_AUTO.recentPicks.push({ short: best.short, at: Date.now() });
+        if (CRYPTO_AUTO.recentPicks.length > 60) CRYPTO_AUTO.recentPicks = CRYPTO_AUTO.recentPicks.slice(-60);
         cryptoLog('CRYPTO SIGNAL ' + best.signal.side + ' ' + best.short + ' @ $' + best.signal.entry + ' · stop $' + best.signal.stop + ' · target $' + best.signal.target + ' · conf ' + best.signal.conf + '%' + (CX.autoReady() ? '' : ' (analysis only)'));
         if (CX.autoReady()) {
           if (best.signal.side === 'BUY') {
