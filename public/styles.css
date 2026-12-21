@@ -1648,3 +1648,16 @@ a.tr-btn{text-decoration:none;display:inline-flex;align-items:center;justify-con
 .tr-stmt-head-btns{display:flex;gap:5px;flex-wrap:wrap}
 #trStmtPanel .tr-stmt-ctl{margin-top:8px}
 @media (max-width:560px){.tr-stmt-choose-btns{grid-template-columns:1fr}}
+
+/* v188: clear investment summary (stock/option + crypto) in ₹ */
+.tr-invest{margin-top:6px;padding:7px 8px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.025)}
+.tr-invest-h{font-size:8.5px;letter-spacing:.5px;font-weight:800;color:var(--mut);margin-bottom:4px}
+.tr-invest-g{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.tr-invest-g>div{padding:4px 6px;border-radius:7px;background:rgba(255,255,255,.03);border:1px solid var(--line);min-width:0}
+.tr-invest-g em{display:block;font-style:normal;font-size:7.5px;letter-spacing:.4px;color:var(--mut);font-weight:800}
+.tr-invest-g b{display:block;font-size:11px;font-weight:800;margin-top:1px;word-break:break-word}
+.tr-invest-g b.up{color:var(--grn)}
+.tr-invest-g b.down{color:var(--red)}
+.tr-pnl-sum{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:5px;padding:5px 8px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid var(--line);font-size:9.5px;color:var(--mut)}
+.tr-pnl-sum b{color:var(--tx)}
+@media (max-width:560px){.tr-invest-g{grid-template-columns:1fr 1fr}}
