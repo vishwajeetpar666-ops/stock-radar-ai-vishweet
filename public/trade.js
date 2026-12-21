@@ -21,6 +21,7 @@
     upx2: null, upx2Funds: null, upx2Pos: null, upx2Hold: null, upx2Msg: '',
     crypto: null, cryptoAuto: null, cryptoAt: 0, cryptoMsg: '',
     brain: null, brainAt: 0, aiVotes: null, aiVotesAt: 0, aiVotesFor: '',
+    stmt: { range: '6y', market: 'all', from: '', to: '', data: null, at: 0, err: '', busy: false },
     aiSearch: null, aiSearchBusy: false,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
@@ -206,6 +207,11 @@
             <div class="tr-h">LIVE ACTIVITY <span class="sp"></span><em>every step on screen</em></div>
             <div class="tr-log" id="trLog"></div>
           </div>
+
+          <div class="tr-card" id="trStmtCard">
+            <div class="tr-h">ACCOUNT STATEMENT · 6 YEARS <span class="sp"></span><em>stock + option + crypto · view &amp; download (CSV / PDF)</em></div>
+            <div id="trStmtBody"></div>
+          </div>
         </div>
 
         <div class="tr-col crypto" id="trCryptoCol">
@@ -258,7 +264,7 @@
     const authed = !!(T.auth && T.auth.authenticated);
     const locked = !authed || !T.reauthed;
     gate.style.display = locked ? '' : 'none';
-    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trTicketCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard'].forEach(id => {
+    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trTicketCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtCard'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
     });
     const body = $('trGateBody');
@@ -506,19 +512,47 @@
              ${a.marketOpen ? '' : 'Market is closed, so it waits.'}
            </div>
            ${closedBlock}
-           ${positions.map(sig => `<div class="tr-pick" style="margin-top:8px">
+           ${positions.map(sig => {
+             const optReal = !!(sig.real && sig.real.opt);
+             const long = sig.side === 'LONG';
+             const entryPx = Number(sig.entry) || 0;
+             const tgtPx = Number(sig.t2 || sig.t1) || 0;
+             const stopPx = Number(sig.stop) || 0;
+             const inv = Number(sig.invested) || (Number(sig.qty) || 0) * entryPx;
+             const tgtPct = (!optReal && entryPx > 0 && tgtPx > 0) ? ((long ? (tgtPx - entryPx) : (entryPx - tgtPx)) / entryPx) * 100 : null;
+             const stopPct = (!optReal && entryPx > 0 && stopPx > 0) ? ((long ? (stopPx - entryPx) : (entryPx - stopPx)) / entryPx) * 100 : null;
+             const lock = Number(sig.lockPct) || 0;
+             const peakPct = Number(sig.peakPct) || 0;
+             const lockTxt = lock > 0
+               ? 'LOCKED at +' + num(lock) + '% (peak +' + num(peakPct) + '%) — auto exit if profit falls back to +' + num(lock) + '%'
+               : 'Not locked yet — trailing exit starts after peak +0.5% (35% give-back, 25% once peak is +3.5%); hard profit lock starts when peak reaches +7% (then lock = peak − 1%)';
+             const lossTxt = optReal
+               ? 'Disaster stop at ₹' + num(sig.real.slTrigger || (Number(sig.real.entry) * 0.75)) + ' premium (−25%) · most you can lose ≈ ₹' + num(inv * 0.25, 0) + ' (premium paid)'
+               : (entryPx > 0 && stopPx > 0
+                 ? 'Hard stop at ₹' + num(stopPx) + (stopPct != null ? ' (' + pc(stopPct) + ')' : '') + ' — auto exit, max loss on this trade ≈ ' + rs(-Math.abs(inv * (stopPct || 0) / 100))
+                 : 'Hard stop order is placed with the broker');
+             const tgtTxt = (tgtPx > 0 ? (optReal ? 'Underlying target ₹' : 'Target ₹') + num(tgtPx) + (tgtPct != null ? ' (' + pc(tgtPct) + ')' : '') + ' — auto books when hit' : 'Target follows the trend');
+             return `<div class="tr-pick" style="margin-top:8px">
              <div class="tr-pick-h"><b>${E(sig.symbol)}</b><span class="ex">${E(sig.exchange)}</span>
                <span class="side ${sig.side === 'LONG' ? 'long' : 'short'}">${E(sig.side)}</span>
                <span class="tr-pill ${sig.real ? 'on' : 'warn'}" style="margin-left:auto">${sig.real ? String(s.brokerLabel || 'KITE').toUpperCase() + ' LIVE' : 'NO ORDER SENT'}</span></div>
-             <div class="tr-pick-m"><span>entry <b>₹${num(sig.entry)}</b></span><span>stop <b>₹${num(sig.stop)}</b></span><span>target <b>₹${num(sig.t2 || sig.t1)}</b></span></div>
+             <div class="tr-pick-m"><span>${optReal ? 'premium' : 'entry'} <b>₹${num(sig.entry)}</b></span><span>${optReal ? 'underlying stop' : 'stop'} <b>₹${num(sig.stop)}</b>${stopPct != null ? ' <em>(' + pc(stopPct) + ')</em>' : ''}</span><span>${optReal ? 'underlying target' : 'target'} <b>₹${num(sig.t2 || sig.t1)}</b>${tgtPct != null ? ' <em>(' + pc(tgtPct) + ')</em>' : ''}</span></div>
              ${optLine(sig, sig.real)}
-             <div class="tr-pick-m"><span>qty <b>${sig.qty}</b></span><span>confidence <b>${sig.conf == null ? '—' : sig.conf + '%'}</b></span><span>${tm(sig.at)}</span></div>
-             ${sig.last ? `<div class="tr-pick-m"><span>last <b>₹${num(sig.last)}</b></span><span>move <b style="color:${(sig.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${pc(sig.pnlPct)}</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b></span>${sig.lockPct ? `<span>profit lock <b style="color:var(--grn)">+${num(sig.lockPct)}%</b></span>` : ''}</div>` : ''}
-             <div class="tr-pick-pnl ${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}"><em>${(Number(sig.pnlRs) || 0) >= 0 ? 'PROFIT' : 'LOSS'} ON THIS TRADE</em><b>${rs(sig.pnlRs || 0)}</b><span>${pc(sig.pnlPct || 0)}${sig.real && sig.real.opt && sig.optPct != null ? ' · option ' + pc(sig.optPct) + ' @ prem ₹' + num(sig.real.lastPremium || sig.real.entry) : ''} · invested ₹${num(sig.invested || 0, 0)}</span></div>
+             <div class="tr-pick-m"><span>qty <b>${sig.qty}</b>${sig.lots ? ' <em>(' + sig.lots + ' lot' + (sig.lots > 1 ? 's' : '') + (sig.lotSize ? ' × ' + sig.lotSize : '') + ')</em>' : ''}</span><span>confidence <b>${sig.conf == null ? '—' : sig.conf + '%'}</b></span><span>${tm(sig.at)}</span></div>
+             ${sig.last ? `<div class="tr-pick-m"><span>now <b>₹${num(sig.last)}</b></span><span>move <b style="color:${(sig.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${pc(sig.pnlPct)}</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b>${sig.peakPct != null ? ' (' + pc(sig.peakPct) + ')' : ''}</span>${sig.lockPct ? `<span>profit lock <b style="color:var(--grn)">+${num(sig.lockPct)}%</b></span>` : ''}</div>` : `<div class="tr-pick-m"><span>entry just taken — waiting for the first live price tick…</span></div>`}
+             <div class="tr-pick-pnl ${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}"><em>${(Number(sig.pnlRs) || 0) >= 0 ? 'PROFIT' : 'LOSS'} ON THIS TRADE</em><b>${rs(sig.pnlRs || 0)}</b><span>${pc(sig.pnlPct || 0)}${optReal && sig.optPct != null ? ' · option ' + pc(sig.optPct) + ' @ prem ₹' + num(sig.real.lastPremium || sig.real.entry) : ''} · invested ₹${num(sig.invested || 0, 0)}</span></div>
+             <div class="tr-book ${lock > 0 ? 'locked' : ''}">
+               <div class="tr-book-h">PROFIT BOOKING &amp; LOSS PROTECTION</div>
+               <div class="tr-book-r"><em>PROFIT LOCK</em><b>${lockTxt}</b></div>
+               <div class="tr-book-r"><em>LOSS LIMIT</em><b class="down">${lossTxt}</b></div>
+               <div class="tr-book-r"><em>PROFIT TARGET</em><b class="up">${tgtTxt}</b></div>
+               <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Auto exit by 15:08 IST (same-day rule) — nothing is carried to the next day</b></div>
+             </div>
              <div class="tr-actions" style="margin-top:6px">
                <button class="tr-btn stop" type="button" data-exit="${E(sig.symbol)}">BOOK PROFIT / EXIT NOW</button>
              </div>
-           </div>`).join('')}
+           </div>`;
+           }).join('')}
            <div class="tr-note" style="margin-top:7px">${E(s.note || '')}</div>`;
     }
 
@@ -561,6 +595,7 @@
           ${optLine(sig, sig.real)}
           <div class="tr-pick-m"><span>last <b>₹${num(sig.last || sig.entry)}</b></span><span>move <b style="color:${(sig.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${pc(sig.pnlPct || 0)}</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b></span>${sig.lockPct ? `<span>profit lock <b style="color:var(--grn)">+${num(sig.lockPct)}%</b></span>` : ''}</div>
           <div class="tr-pick-pnl ${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}"><em>${(Number(sig.pnlRs) || 0) >= 0 ? 'RUNNING PROFIT' : 'RUNNING LOSS'}</em><b>${rs(sig.pnlRs || 0)}</b><span>${pc(sig.pnlPct || 0)} on ₹${num(sig.invested || 0, 0)}</span></div>
+          <div class="tr-note" style="margin-top:4px">Profit lock: ${sig.lockPct ? '<b style="color:var(--grn)">LOCKED +' + num(sig.lockPct) + '%</b>' : 'not active yet (starts at peak +7%)'} · Hard stop ₹${num(sig.stop)} · Target ₹${num(sig.t2 || sig.t1)} · Auto exit 15:08 IST</div>
         </div>` : '';
     }
     const si = $('trScanInfo');
@@ -808,7 +843,9 @@
     }
     const sort = T.cryptoSort || 'cap';
     const q = String(T.cryptoQ || '').trim().toLowerCase();
-    const sig = String(b.at || 0) + '|' + (T.cryptoSel || '') + '|' + sort + '|' + q + '|' + (auto.on ? 1 : 0) + '|' + (auto.open ? auto.open.sym + ':' + auto.open.pnlPct + ':' + (auto.open.pnlUsd || 0) + ':' + (auto.open.real ? 1 : 0) : '') + '|' + ((auto.pnl && auto.pnl.totalUsd) || 0) + '|' + (auto.closed || []).length + '|' + (T.cryptoMsg || '');
+    const sig = JSON.stringify([b.at || 0, T.cryptoSel || '', sort, q, auto.on ? 1 : 0,
+      auto.open ? { s: auto.open.sym, p: auto.open.pnlPct, u: auto.open.pnlUsd, l: auto.open.last, k: auto.open.lockPct, pk: auto.open.peakPct, r: auto.open.real ? 1 : 0, e: auto.open.exitPending ? 1 : 0 } : null,
+      auto.pnl || null, (auto.closed || []).length, T.cryptoMsg || '', T.busy ? 1 : 0]);
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     const upN = coins.filter(c => (c.changePct || 0) > 0).length;
@@ -849,13 +886,35 @@
         </div>
       </div>`;
     const oUsd = auto.open ? (Number(auto.open.pnlUsd) || 0) : 0;
+    const oLock = auto.open ? (Number(auto.open.lockPct) || 0) : 0;
+    const oPeak = auto.open ? (Number(auto.open.peakPct) || 0) : 0;
     const open = auto.open ? `<div class="cr-open">
         <div class="cr-open-h"><span class="tr-pill ${auto.open.side === 'BUY' ? 'on' : 'off'}">AUTO ${E(auto.open.side)}</span><b>${E(auto.open.short)}</b>
           ${auto.open.real ? `<span class="tr-pill on">REAL · ${E(auto.open.real.exchangeLabel || auto.open.real.exchange || '')}</span>` : ''}
           <span style="margin-left:auto;color:${(auto.open.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${auto.open.pnlPct == null ? '—' : (auto.open.pnlPct > 0 ? '+' : '') + auto.open.pnlPct + '%'}</span></div>
-        <div class="cr-open-g"><span>entry <b>${cryptoPx(auto.open.entry)}</b></span><span>stop <b>${cryptoPx(auto.open.stop)}</b></span><span>target <b>${cryptoPx(auto.open.target)}</b></span></div>
-        <div class="tr-pick-pnl ${oUsd >= 0 ? 'up' : 'down'}"><em>${oUsd >= 0 ? 'PROFIT' : 'LOSS'} ON THIS CRYPTO TRADE</em><b>${usd(oUsd)} ≈ ${rs(oUsd * (cp.usdInr || 88))}</b><span>size $${num(auto.open.notional || 0, 2)} · ${pc(auto.open.pnlPct || 0)}${auto.open.lockPct ? ' · profit lock +' + num(auto.open.lockPct) + '%' : ''}</span></div>
+        <div class="cr-open-g"><span>entry <b>${cryptoPx(auto.open.entry)}</b></span><span>now <b>${cryptoPx(auto.open.last || auto.open.entry)}</b></span><span>stop <b>${cryptoPx(auto.open.stop)}</b></span><span>target <b>${cryptoPx(auto.open.target)}</b></span></div>
+        <div class="tr-pick-pnl ${oUsd >= 0 ? 'up' : 'down'}"><em>${oUsd >= 0 ? 'PROFIT' : 'LOSS'} ON THIS CRYPTO TRADE</em><b>${usd(oUsd)} ≈ ${rs(oUsd * (cp.usdInr || 88))}</b><span>size $${num(auto.open.notional || 0, 2)} · ${pc(auto.open.pnlPct || 0)}${oLock ? ' · profit lock +' + num(oLock) + '%' : ''}</span></div>
+        <div class="tr-book ${oLock > 0 ? 'locked' : ''}">
+          <div class="tr-book-h">CRYPTO PROFIT BOOKING &amp; LOSS PROTECTION</div>
+          <div class="tr-book-r"><em>PROFIT LOCK</em><b>${oLock > 0
+            ? 'LOCKED at +' + num(oLock) + '% (peak +' + num(oPeak) + '%) — auto exit if profit falls back to +' + num(oLock) + '%'
+            : 'Not locked yet — trail exit starts after peak +0.8% (exits on 35% give-back); hard profit lock starts when peak reaches +7% (then lock = peak − 1%)'}</b></div>
+          <div class="tr-book-r"><em>LOSS LIMIT</em><b class="down">Hard stop at ${cryptoPx(auto.open.stop)} — auto sells, loss capped</b></div>
+          <div class="tr-book-r"><em>PROFIT TARGET</em><b class="up">${cryptoPx(auto.open.target)} — auto books when hit</b></div>
+          <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Auto booked at 23:30 IST (no new entry after 23:00 IST) — never held overnight</b></div>
+        </div>
+        ${auto.open.exitPending ? '<div class="tr-note" style="margin-top:5px">Exit is pending — waiting for the exchange / next tick.</div>' : ''}
+        <div class="tr-actions" style="margin-top:6px"><button class="tr-btn stop" id="trCryptoExit" type="button">BOOK PROFIT / EXIT NOW</button></div>
       </div>` : '';
+    const cclosed = Array.isArray(auto.closed) ? auto.closed : [];
+    const crClosed = `<div class="tr-closed cr-closed">
+        <div class="tr-closed-h">CRYPTO BOOKED TODAY — PROFIT / LOSS PER TRADE</div>
+        ${cclosed.length ? cclosed.map(x => `<div class="tr-closed-row">
+          <span class="tr-closed-sym"><b>${E(x.short)}</b> <span class="side ${x.side === 'BUY' ? 'long' : 'short'}">${E(x.side)}</span>${x.real ? ' <em>REAL</em>' : ''}</span>
+          <span class="${(Number(x.pnlUsd) || 0) >= 0 ? 'up' : 'down'}"><b>${usd(x.pnlUsd)}</b> (${pc(x.pct)}) · ≈ ${rs((Number(x.pnlUsd) || 0) * (cp.usdInr || 88))}</span>
+          <time>${tm(x.at)}${x.why ? ' · ' + E(String(x.why).slice(0, 46)) : ''}</time>
+        </div>`).join('') : '<div class="tr-note" style="margin-top:3px">No crypto trade booked yet today. When a crypto position exits (target / stop / trail / profit lock / 23:30 IST daily close), its exact profit or loss appears here.</div>'}
+      </div>`;
     const log = (auto.log || []).slice(-3).reverse().map(l => `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('');
     body.innerHTML = `
       <div class="cr-top">
@@ -864,6 +923,7 @@
       </div>
       ${crPnl}
       ${open}
+      ${crClosed}
       <div class="cr-detail">
         <div class="cr-detail-h">
           <span class="cr-detail-name"><b>${E(sel.short)}</b> <em>${E(sel.name)}</em></span>
@@ -1340,6 +1400,13 @@
       <div class="br-lv">
         <span>Entry <b>₹${num(lv.entry)}</b></span><span>Stop <b class="down">₹${num(lv.stop)}</b></span><span>Target 1 <b class="up">₹${num(lv.t1)}</b></span><span>Target 2 <b class="up">₹${num(lv.t2)}</b></span><span>Risk <b>${num(riskPct)}%</b></span><span>Reward <b>${num(rewPct)}%</b></span>
       </div>
+      <div class="tr-book" style="margin-top:6px">
+        <div class="tr-book-h">PROFIT BOOKING &amp; LOSS PLAN — BEFORE ENTRY (if this setup is taken)</div>
+        <div class="tr-book-r"><em>PROFIT LOCK</em><b>Trailing exit starts after peak +0.5% (35% give-back; 25% once peak is +3.5%); hard profit lock starts at peak +7% → lock = peak − 1%, exits automatically if profit falls to the lock</b></div>
+        <div class="tr-book-r"><em>LOSS LIMIT</em><b class="down">Hard stop ₹${num(lv.stop)} (−${num(riskPct)}%) — exits automatically; size is set so this loss stays inside the per-slot risk budget</b></div>
+        <div class="tr-book-r"><em>PROFIT TARGET</em><b class="up">₹${num(lv.t2)} (+${num(rewPct)}%) — auto books when hit</b></div>
+        <div class="tr-book-r"><em>NO OVERNIGHT HOLD</em><b>Stocks / options auto exit by 15:08 IST · crypto booked at 23:30 IST — nothing carried overnight</b></div>
+      </div>
       <div class="br-sec">WHY THE AI LIKES THIS SETUP</div>
       <div class="br-facs">${factorRows || '<div class="tr-empty">No factor breakdown.</div>'}</div>
       <div class="br-sec">INDICATORS &amp; CONTEXT</div>
@@ -1352,7 +1419,136 @@
       <div class="tr-note" style="margin-top:5px"><b>Honest limit:</b> this is analysis, not a guarantee. Even a perfect-looking setup can fail — the stop-loss and the daily loss cap protect the capital.</div>`;
   }
 
-  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); }
+  /* ====================================================================
+     ACCOUNT STATEMENT · 6 YEARS (stock + option + crypto)
+     Reads the permanent server record (/api/statement): day-wise profit /
+     loss, every closed trade (buy, sell, qty, lots, P&L ₹ / %), open /
+     HOLD positions with live P&L and capital in / out. Downloads:
+     CSV (Excel), printable HTML / PDF, JSON.
+     ==================================================================== */
+  const istDate = at => { try { return new Date(Number(at) + 19800000).toISOString().slice(0, 10); } catch (e) { return ''; } };
+  const istClock = at => { try { return new Date(Number(at) + 19800000).toISOString().slice(11, 16); } catch (e) { return ''; } };
+  const holdText = min => {
+    if (min == null || !isFinite(min)) return '—';
+    const m = Math.max(0, Math.floor(Number(min)));
+    if (m < 1) return 'under 1m';
+    if (m < 60) return m + 'm';
+    if (m < 1440) return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+    return Math.floor(m / 1440) + 'd ' + Math.floor((m % 1440) / 60) + 'h';
+  };
+  function stmtQuery() {
+    const s = T.stmt;
+    const p = new URLSearchParams();
+    p.set('market', s.market || 'all');
+    if (s.range === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(s.from || '') && /^\d{4}-\d{2}-\d{2}$/.test(s.to || '')) {
+      p.set('from', s.from); p.set('to', s.to);
+    } else p.set('range', s.range || '6y');
+    return p.toString();
+  }
+  async function fetchStmt(force) {
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+    const now = Date.now();
+    if (!force && T.stmt.at && now - T.stmt.at < 10000) return;
+    T.stmt.at = now;
+    try {
+      T.stmt.data = await apiGet('/api/statement?' + stmtQuery());
+      T.stmt.err = '';
+    } catch (e) {
+      T.stmt.err = e.message || 'Statement could not load.';
+    }
+    T.stmt.busy = false;
+    renderStmt();
+  }
+  function renderStmt() {
+    const el = $('trStmtBody');
+    if (!el) return;
+    const s = T.stmt;
+    const d = s.data;
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) { el.innerHTML = ''; el.dataset.sig = ''; return; }
+    const act = document.activeElement && document.activeElement.id;
+    if (act === 'trStmtFrom' || act === 'trStmtTo') return; // don't wipe the date while typing
+    const sig = JSON.stringify([s.range, s.market, s.from, s.to, d ? d.generatedAt : 0, s.err, T.reauthed ? 1 : 0]);
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    const q = stmtQuery();
+    const range = s.range || '6y';
+    const mkt = s.market || 'all';
+    const rBtn = (k, label) => `<button type="button" class="tr-mini${range === k ? ' on' : ''}" data-srange="${k}">${label}</button>`;
+    const mBtn = (k, label) => `<button type="button" class="tr-mini${mkt === k ? ' on' : ''}" data-smkt="${k}">${label}</button>`;
+    const controls = `<div class="tr-stmt-ctl">
+        <div class="tr-stmt-row"><em>PERIOD</em>${rBtn('today', 'TODAY')}${rBtn('7d', '7 DAYS')}${rBtn('30d', '30 DAYS')}${rBtn('1y', '1 YEAR')}${rBtn('6y', '6 YEARS')}</div>
+        <div class="tr-stmt-row"><em>MARKET</em>${mBtn('all', 'ALL')}${mBtn('stock', 'STOCK + OPTION')}${mBtn('crypto', 'CRYPTO')}</div>
+        <div class="tr-stmt-row"><em>CUSTOM DATES</em><input id="trStmtFrom" type="date" value="${E(s.from || '')}" aria-label="Statement from date"><span>to</span><input id="trStmtTo" type="date" value="${E(s.to || '')}" aria-label="Statement to date"><button type="button" class="tr-mini${range === 'custom' ? ' on' : ''}" id="trStmtView">VIEW THESE DATES</button></div>
+        <div class="tr-stmt-dl">
+          <a class="tr-btn ghost" href="/api/statement.csv?${E(q)}">DOWNLOAD CSV (EXCEL)</a>
+          <a class="tr-btn ghost" href="/api/statement.html?${E(q)}" target="_blank" rel="noopener">PRINT / SAVE AS PDF</a>
+          <a class="tr-btn ghost" href="/api/statement.json?${E(q)}">DOWNLOAD JSON</a>
+        </div>
+      </div>`;
+    if (s.err) { el.innerHTML = controls + `<div class="tr-note" style="margin-top:6px;color:var(--red)">Statement: ${E(s.err)}</div>`; return; }
+    if (!d) { el.innerHTML = controls + `<div class="tr-empty" style="margin-top:6px">Loading statement…</div>`; return; }
+    const sum = d.summary || {};
+    const badge = m => m === 'CRYPTO' ? '<span class="tr-mk cr">CRYPTO</span>' : m === 'OPTION' ? '<span class="tr-mk op">OPTION</span>' : '<span class="tr-mk st">STOCK</span>';
+    const pxTxt = (v, m) => v == null || !isFinite(v) ? '—' : (m === 'CRYPTO' ? '$' : '₹') + num(v, m === 'CRYPTO' ? 4 : 2);
+    const lotsTxt = (qty, lots, lotSize) => `${qty == null ? '—' : E(qty)}${lots != null ? '<br><small>' + lots + ' lot' + (lotSize && Number(lots) > 0 ? ' × ' + lotSize : '') + '</small>' : ''}`;
+    const sumCards = `<div class="tr-stmt-sum">
+        <div class="tr-stmt-c ${(sum.netPnl || 0) >= 0 ? 'up' : 'down'}"><em>NET PROFIT / LOSS (closed)</em><b>${rs(sum.netPnl || 0)}</b><span>${sum.trades || 0} trades · ${sum.wins || 0} win / ${sum.losses || 0} loss · win rate ${sum.winRate || 0}%</span></div>
+        <div class="tr-stmt-c up"><em>PROFIT DAYS</em><b>${sum.profitDays || 0}</b><span>${sum.bestDay ? 'best ' + E(sum.bestDay.date) + ' ' + rs(sum.bestDay.pnl) : 'no profit day yet'}</span></div>
+        <div class="tr-stmt-c down"><em>LOSS DAYS</em><b>${sum.lossDays || 0}</b><span>${sum.worstDay ? 'worst ' + E(sum.worstDay.date) + ' ' + rs(sum.worstDay.pnl) : 'no loss day yet'}</span></div>
+        <div class="tr-stmt-c ${((sum.stockPnl || 0) + (sum.optionPnl || 0)) >= 0 ? 'up' : 'down'}"><em>STOCK + OPTION P&amp;L</em><b>${rs((sum.stockPnl || 0) + (sum.optionPnl || 0))}</b><span>stock ${rs(sum.stockPnl || 0)} · options ${rs(sum.optionPnl || 0)}</span></div>
+        <div class="tr-stmt-c ${(sum.cryptoPnl || 0) >= 0 ? 'up' : 'down'}"><em>CRYPTO P&amp;L</em><b>${rs(sum.cryptoPnl || 0)}</b><span>${usd(sum.cryptoPnlUsd || 0)} · $1 = ₹88</span></div>
+        <div class="tr-stmt-c"><em>CAPITAL IN / OUT (record)</em><b>${money(sum.capitalNow || 0)}</b><span>put in ${money(sum.totalIn || 0)} · taken out ${money(sum.totalOut || 0)}</span></div>
+        <div class="tr-stmt-c ${(sum.openPnl || 0) >= 0 ? 'up' : 'down'}"><em>OPEN / HOLD NOW</em><b>${rs(sum.openPnl || 0)}</b><span>${sum.openCount || 0} open · crypto ${usd(sum.openPnlUsd || 0)}</span></div>
+        <div class="tr-stmt-c"><em>RANGE SHOWN</em><b style="font-size:12px">${E(sum.from || '')} → ${E(sum.to || '')}</b><span>${sum.tradingDays || 0} trading day${sum.tradingDays === 1 ? '' : 's'} · avg ${rs(sum.avgDayPnl || 0)}/day</span></div>
+      </div>`;
+    const openSec = (d.open && d.open.length) ? `<div class="tr-stmt-sec">OPEN / HOLD POSITIONS — running profit / loss (live)</div>
+      <div class="tr-stmt-tblwrap"><table class="tr-stmt-tbl"><thead><tr><th>Bought (IST)</th><th>Market</th><th>Symbol / Contract</th><th>Action</th><th>Qty / Lots</th><th>Buy</th><th>Now</th><th>Invested</th><th>Running P&amp;L</th><th>%</th><th>Holding</th><th>Status</th></tr></thead><tbody>
+      ${d.open.map(o => `<tr>
+        <td>${o.entryAt ? istDate(o.entryAt) + ' ' + istClock(o.entryAt) : '—'}</td>
+        <td>${badge(o.market)}</td>
+        <td><b>${E(o.symbol)}</b>${o.name && o.name !== o.symbol ? '<br><small>' + E(o.name) + '</small>' : ''}${o.contract ? '<br><small>' + E(o.contract) + '</small>' : ''}</td>
+        <td>${E(o.action || o.side || '')}</td>
+        <td>${lotsTxt(o.qty, o.lots, o.lotSize)}</td>
+        <td>${pxTxt(o.entry, o.market)}</td><td>${pxTxt(o.last, o.market)}</td>
+        <td>${money(o.invested || 0)}</td>
+        <td class="${(o.pnl || 0) >= 0 ? 'up' : 'down'}"><b>${rs(o.pnl || 0)}</b>${o.pnlUsd != null ? '<br><small>' + usd(o.pnlUsd) + '</small>' : ''}</td>
+        <td class="${(o.pnl || 0) >= 0 ? 'up' : 'down'}">${pc(o.pct || 0)}</td>
+        <td>${E(o.holdText || '—')}${o.status === 'HOLD' ? ' <span class="tr-hold">HOLD &gt; 1 DAY</span>' : ''}</td>
+        <td>${o.real ? 'REAL' : 'SIGNAL'}</td>
+      </tr>`).join('')}
+      </tbody></table></div>` : '';
+    const fundsSec = (d.funds && d.funds.length) ? `<div class="tr-stmt-sec">CAPITAL RECORD — when money was put in / taken out (record only)</div>
+      <div class="tr-stmt-tblwrap"><table class="tr-stmt-tbl"><thead><tr><th>Date &amp; time (IST)</th><th>Action</th><th>Amount</th><th>Recorded capital after</th></tr></thead><tbody>
+      ${d.funds.map(x => `<tr><td>${istDate(x.at)} ${istClock(x.at)}</td><td>${E(String(x.action || '').toUpperCase())}</td><td class="${x.action === 'withdraw' ? 'down' : 'up'}">${x.action === 'withdraw' ? '−' : '+'}${money(x.amount || 0)}</td><td>${money(x.capitalAfter || 0)}</td></tr>`).join('')}
+      </tbody></table></div>` : '';
+    const daySec = (d.days && d.days.length) ? `<div class="tr-stmt-sec">DAY-BY-DAY — which day profit, which day loss (newest first)</div>
+      ${d.days.map(day => `<div class="tr-stmt-day">
+        <div class="tr-stmt-dayh"><b>${E(day.date)}</b><span class="${(day.total || 0) >= 0 ? 'up' : 'down'}"><b>${rs(day.total || 0)}</b></span>
+          <small>stock ${rs(day.stock || 0)} · option ${rs(day.option || 0)} · crypto ${rs(day.crypto || 0)}${day.cryptoUsd ? ' (' + usd(day.cryptoUsd) + ')' : ''} · ${day.trades || 0} trade${day.trades === 1 ? '' : 's'} · ${day.wins || 0} win / ${day.losses || 0} loss</small></div>
+        <div class="tr-stmt-tblwrap"><table class="tr-stmt-tbl"><thead><tr><th>Bought (IST)</th><th>Sold (IST)</th><th>Market</th><th>Symbol / Contract</th><th>Action</th><th>Qty / Lots</th><th>Buy</th><th>Sell</th><th>Invested</th><th>P&amp;L</th><th>P&amp;L %</th><th>Holding</th><th>Real / Signal</th><th>Exit reason</th></tr></thead><tbody>
+        ${day.rows.map(t => `<tr>
+          <td>${t.entryAt ? istDate(t.entryAt) + ' ' + istClock(t.entryAt) : '—'}</td>
+          <td>${istDate(t.exitAt)} ${istClock(t.exitAt)}</td>
+          <td>${badge(t.market)}</td>
+          <td><b>${E(t.symbol)}</b>${t.name && t.name !== t.symbol ? '<br><small>' + E(t.name) + '</small>' : ''}${t.contract ? '<br><small>' + E(t.contract) + '</small>' : ''}</td>
+          <td>${E(t.action || t.side || '')}</td>
+          <td>${lotsTxt(t.qty, t.lots, t.lotSize)}</td>
+          <td>${pxTxt(t.entry, t.market)}</td><td>${pxTxt(t.exit, t.market)}</td>
+          <td>${t.invested ? money(t.invested) : '—'}</td>
+          <td class="${(t.pnl || 0) >= 0 ? 'up' : 'down'}"><b>${rs(t.pnl || 0)}</b>${t.pnlUsd != null ? '<br><small>' + usd(t.pnlUsd) + '</small>' : ''}</td>
+          <td class="${(t.pnl || 0) >= 0 ? 'up' : 'down'}">${pc(t.pct || 0)}</td>
+          <td>${t.holdMin == null ? '—' : holdText(t.holdMin)}${t.holdMin != null && t.holdMin >= 1440 ? ' <span class="tr-hold">HOLD</span>' : ''}</td>
+          <td>${t.real ? 'REAL' : 'SIGNAL'}</td>
+          <td><small>${E(t.reason || '')}</small></td>
+        </tr>`).join('')}
+        </tbody></table></div>
+      </div>`).join('')}` : `<div class="tr-stmt-sec">DAY-BY-DAY</div><div class="tr-note">No closed trades in this period yet. Every closed stock / option / crypto trade is saved automatically from now on.</div>`;
+    el.innerHTML = `${controls}${sumCards}${openSec}${fundsSec}${daySec}
+      <div class="tr-note" style="margin-top:7px"><b>Saved record:</b> ${E(d.note || '')}<br>
+      <b>Honest limit:</b> the permanent record starts from today onward — trades before this feature was switched on were never stored, so no old history is invented. The 6-year view fills as trading continues. SIGNAL = analysis only (no money moved); REAL = order actually placed in your own broker / exchange account. This is not a bank statement or a broker contract note.</div>`;
+  }
+
+  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt(); }
 
   async function refresh(force) {
     if (!force && document.body.dataset.view !== 'trade') return;
@@ -1412,6 +1608,8 @@
         T.brainAt = now;
         apiGet('/api/autopilot/brain').then(d => { T.brain = d; if (d && d.aiSearch) T.aiSearch = d.aiSearch; }).catch(() => {});
       }
+      // Permanent account statement (throttled inside fetchStmt to every 10 s).
+      fetchStmt(force);
       const topPick = T.brain && T.brain.scan && Array.isArray(T.brain.scan.picks) ? T.brain.scan.picks[0] : null;
       if (topPick) {
         const vkey = topPick.symbol + ':' + topPick.exchange;
@@ -1434,6 +1632,7 @@
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
       T.brain = null; T.brainAt = 0; T.aiVotes = null; T.aiVotesAt = 0; T.aiVotesFor = '';
       T.aiSearch = null; T.aiSearchBusy = false;
+      T.stmt.data = null; T.stmt.at = 0; T.stmt.busy = false; T.stmt.err = '';
       T.tk.sel = null; T.tk.results = []; T.tk.resultsKey = ''; T.tk.result = null; T.tk.err = ''; T.tk.ltp = null; T.tk.ltpFor = '';
     }
     render();
@@ -1540,6 +1739,21 @@
       if (cs) { T.cryptoSort = cs.dataset.csort; renderCrypto(); return; }
       const coin = e.target.closest('[data-coin]');
       if (coin) { T.cryptoSel = coin.dataset.coin; renderCrypto(); return; }
+      if (e.target.closest('#trCryptoExit')) {
+        if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+        if (T.busy) return;
+        T.busy = true;
+        try {
+          const r = await post('/api/crypto/auto/exit', {});
+          T.cryptoAuto = r;
+          T.cryptoMsg = r.message || (r.exited ? 'Crypto position booked.' : 'Exit is pending.');
+          T.cryptoAt = 0;
+        } catch (err) { T.cryptoMsg = 'Crypto exit: ' + err.message; }
+        T.busy = false;
+        renderCrypto();
+        apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});
+        return;
+      }
       const b = e.target.closest('#trCryptoAuto');
       if (!b) return;
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
@@ -1579,6 +1793,31 @@
     });
     on('trStop', 'click', () => autoAction('off'));
     on('trKill', 'click', () => autoAction('kill'));
+    on('trStmtCard', 'click', async e => {
+      if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+      const r = e.target.closest('[data-srange]');
+      if (r) {
+        T.stmt.range = r.dataset.srange; T.stmt.from = ''; T.stmt.to = ''; T.stmt.data = null; T.stmt.err = '';
+        renderStmt(); fetchStmt(true); return;
+      }
+      const m = e.target.closest('[data-smkt]');
+      if (m) {
+        T.stmt.market = m.dataset.smkt; T.stmt.data = null; T.stmt.err = '';
+        renderStmt(); fetchStmt(true); return;
+      }
+      if (e.target.closest('#trStmtView')) {
+        const from = ($('trStmtFrom') || {}).value || '';
+        const to = ($('trStmtTo') || {}).value || '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) { flash('Pick both dates (from and to) for a custom statement.', false); return; }
+        if (from > to) { flash('The from date must be before the to date.', false); return; }
+        T.stmt.range = 'custom'; T.stmt.from = from; T.stmt.to = to; T.stmt.data = null; T.stmt.err = '';
+        renderStmt(); fetchStmt(true); return;
+      }
+    });
+    on('trStmtCard', 'input', e => {
+      if (e.target && e.target.id === 'trStmtFrom') T.stmt.from = e.target.value;
+      if (e.target && e.target.id === 'trStmtTo') T.stmt.to = e.target.value;
+    });
     on('trCapSave', 'click', async () => {
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
       const inp = $('trCap');
