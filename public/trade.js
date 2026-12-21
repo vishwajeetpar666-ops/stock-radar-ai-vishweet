@@ -628,15 +628,21 @@
         const tn = su.tuning || {};
         const tuneLine = 'SELF-TUNE: min confidence ' + (tn.minConf ? tn.minConf + '%' : 'off') +
           ' · trail give-back ' + Math.round((Number(tn.trailGive) || 0.35) * 100) + '%' +
-          ' · min ATR ' + (Number(tn.atrMin) || 0.8) + '%' +
+          ' · ATR ' + (Number(tn.atrMin) || 0.8) + '–' + (Number(tn.maxAtr) || 12) + '%' +
+          ' · stall rotate ' + (Number(tn.stallMin) || 30) + 'm' +
           (tn.updatedAt ? ' · updated ' + tm(tn.updatedAt) + ' by ' + (tn.by || 'auto') : '');
         const up = (su.modelUpgrades || []).slice(-3).map(x => x.id + ': ' + x.from + ' → ' + x.to).join(' · ');
+        const les = Array.isArray(su.lessons) ? su.lessons : [];
+        const lesLine = les.length ? `<div><b>AI lessons (${E(su.lessonsBy || 'auto')}):</b> ${E(les.slice(-3).join(' | ').slice(0, 260))}</div>` : '';
+        const uni = su.scanUniverse && su.scanUniverse.count ? `<div>Scan universe: <b>${su.scanUniverse.count}</b> saved movers${su.scanUniverse.at ? ' · refreshed ' + tm(su.scanUniverse.at) : ''}</div>` : '';
         ai.innerHTML = `<div><b>Auto-update:</b> checked ${tm(su.lastCheck)} · latest version ${E(su.lastSha || '—')} · next check ${su.nextCheckAt ? tm(su.nextCheckAt) : '—'}</div>
           <div>${E(tuneLine)}</div>
           ${up ? `<div><b>AI model auto-upgrade:</b> ${E(up)}</div>` : ''}
+          ${lesLine}
+          ${uni}
           ${su.aiReview && su.aiReview.text ? `<div><b>AI review (${E(su.aiReview.provider || 'AI')}):</b> ${E(String(su.aiReview.text).slice(0, 220))}</div>` : ''}
           <div style="margin-top:5px"><button class="tr-mini" id="trSelfRun" type="button">RUN SELF-UPDATE NOW</button></div>
-          <div class="tr-note" style="margin-top:4px">Data, caches, instrument lists, AI models and trading parameters update themselves every 6 h. Code updates come from GitHub (Railway auto-deploys).</div>`;
+          <div class="tr-note" style="margin-top:4px">Data, caches, instrument lists, scan universe, AI models, AI lessons and trading parameters update themselves every 6 h. Code updates come from GitHub (Railway auto-deploys).</div>`;
       } else {
         ai.textContent = 'Auto-update: data, caches, AI models and trading parameters refresh themselves automatically every 6 hours.';
       }
