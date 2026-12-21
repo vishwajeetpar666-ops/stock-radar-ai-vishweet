@@ -1611,3 +1611,9 @@ a.tr-btn{text-decoration:none;display:inline-flex;align-items:center;justify-con
   .tr-book-r{flex-direction:column;gap:1px}
   .tr-book-r em{flex:none}
 }
+
+/* v181: AI trading funds limit (how much of broker cash the AI may use) */
+.tr-funds-quick{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.tr-funds-quick .tr-mini{min-width:74px}
+#trFundsMsg{color:var(--mut)}
+#trFundsCard .tr-funds b{font-size:14px}

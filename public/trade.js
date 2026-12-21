@@ -23,6 +23,7 @@
     brain: null, brainAt: 0, aiVotes: null, aiVotesAt: 0, aiVotesFor: '',
     stmtStock: { range: '6y', from: '', to: '', data: null, at: 0, err: '' },
     stmtCrypto: { range: '6y', from: '', to: '', data: null, at: 0, err: '' },
+    fundsMsg: '', fundsAmt: '',
     aiSearch: null, aiSearchBusy: false,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
@@ -86,52 +87,6 @@
         <div class="tr-col" id="trStockCol">
           <div class="tr-sec-h"><span class="tr-sec-dot"></span>STOCK MARKET · NSE / BSE</div>
 
-          <div class="tr-card" id="trTicketCard">
-            <div class="tr-h">ORDER TICKET · STOCK / CASH / DP / OPTIONS <span class="sp"></span><span class="tr-pill" id="tkPill">…</span></div>
-            <div class="tk-row" id="tkSegRow">
-              <button type="button" class="tr-mini" data-tk-seg="EQ">EQUITY (CASH / DP)</button>
-              <button type="button" class="tr-mini" data-tk-seg="OPT">OPTIONS (CE / PE)</button>
-            </div>
-            <div class="tk-row" id="tkProdRow"></div>
-            <div class="tk-row" id="tkSideRow">
-              <button type="button" class="tr-mini" data-tk-side="BUY">BUY</button>
-              <button type="button" class="tr-mini" data-tk-side="SELL">SELL</button>
-              <span class="sp"></span>
-              <span class="tr-note" id="tkBrokerLine"></span>
-            </div>
-            <div class="tk-search-wrap">
-              <input id="tkSearch" class="cr-search" type="search" placeholder="Search stock — RELIANCE, TCS, INFY…" autocomplete="off">
-              <div id="tkResults" class="tk-results"></div>
-            </div>
-            <div id="tkSel"></div>
-            <div class="tr-auto-grid" style="margin-top:6px">
-              <label><span id="tkQtyLbl">Quantity (shares)</span><input id="tkQty" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 10" value="1"></label>
-              <label>Order type
-                <select id="tkOtype">
-                  <option value="MARKET">MARKET</option>
-                  <option value="LIMIT">LIMIT</option>
-                  <option value="SL">SL (stop-loss limit)</option>
-                  <option value="SL-M">SL-M (stop-loss market)</option>
-                </select>
-              </label>
-            </div>
-            <div class="tr-auto-grid" style="margin-top:6px">
-              <label id="tkPriceLbl">Price (₹)<input id="tkPrice" type="number" min="0" step="0.05" inputmode="decimal" placeholder="limit price"></label>
-              <label id="tkTrigLbl">Trigger price (₹)<input id="tkTrigger" type="number" min="0" step="0.05" inputmode="decimal" placeholder="trigger price"></label>
-            </div>
-            <div class="tr-day-f" style="margin-top:7px" id="tkLtpLine"></div>
-            <div class="tr-actions" style="margin-top:8px">
-              <button class="tr-btn" id="tkSend" type="button">REVIEW BUY ORDER</button>
-              <button class="tr-btn ghost" id="tkCancel" type="button" style="display:none">CANCEL ORDER</button>
-            </div>
-            <div id="tkResult"></div>
-            <div class="tr-note" style="margin-top:7px">
-              <b>Real order:</b> goes to your own connected broker account (Kite / Upstox) — this app never holds your money.
-              Intraday (MIS) is squared off by the broker the same day; Delivery / DP (CNC / D) needs full cash; options carry (NRML / D) needs full premium.
-              Orders are accepted only in market hours (09:15–15:30 IST, Mon–Fri). Safety cap per order: <b id="tkCap">₹1,00,000</b>.
-            </div>
-          </div>
-
           <div class="tr-card" id="trUpxCard">
             <div class="tr-h">KITE <span class="sp"></span><span class="tr-pill" id="trUpxPill">…</span></div>
             <div id="trUpxBody"></div>
@@ -147,6 +102,11 @@
             <div id="trBrokersBody"></div>
           </div>
 
+          <div class="tr-card" id="trFundsCard">
+            <div class="tr-h">AI TRADING FUNDS <span class="sp"></span><em>how much of your broker money the AI may use</em></div>
+            <div id="trFundsBody"></div>
+          </div>
+
           <div class="tr-card" id="trMainCard">
             <div class="tr-h">ONE SWITCH · AI TRADE <span class="sp"></span><span class="tr-pill" id="trPill">…</span></div>
             <div class="tr-funds" style="margin:0 0 8px">
@@ -155,7 +115,7 @@
             </div>
             <div id="trAuthLine" class="tr-day-f" style="margin:0 0 10px"></div>
             <div class="tr-auto-grid" style="margin:0 0 8px">
-              <label>Capital (₹) — signal mode<input id="trCap" type="number" min="500" step="500" placeholder="e.g. 10000"></label>
+              <label>Capital (₹) — signal mode / AI limit<input id="trCap" type="number" min="500" step="500" placeholder="e.g. 10000"></label>
               <label>&nbsp;<button class="tr-btn ghost" id="trCapSave" type="button">SET CAPITAL</button></label>
             </div>
             <div class="tr-ai-search">
@@ -270,7 +230,7 @@
     const authed = !!(T.auth && T.auth.authenticated);
     const locked = !authed || !T.reauthed;
     gate.style.display = locked ? '' : 'none';
-    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trTicketCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtStockCard', 'trStmtCryptoCard'].forEach(id => {
+    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtStockCard', 'trStmtCryptoCard'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
     });
     const body = $('trGateBody');
@@ -608,9 +568,9 @@
     if (si) {
       const ls = a.lastScan;
       si.textContent = ls
-        ? 'NSE + BSE both checked — NSE ' + (ls.nse || 0) + ' setups · BSE ' + (ls.bse || 0) +
+        ? 'Whole-market scan: ' + (ls.scanned || 0) + ' stock checks (NSE + BSE) — NSE ' + (ls.nse || 0) + ' setups · BSE ' + (ls.bse || 0) +
           ' setups · best: ' + (ls.best || 'no clean setup right now')
-        : 'NSE + BSE analysis starts on the first scan.';
+        : 'Whole-market NSE + BSE analysis starts on the first scan.';
     }
     const log = $('trDeskLog');
     if (log) {
@@ -633,38 +593,36 @@
     if (!k.configured) {
       body.innerHTML = `
         <div class="tr-note">
-          Your own Zerodha Kite account. Orders go to Zerodha and this app never holds your money.
-          Create an app at <b>developers.kite.trade</b> (Kite Connect subscription needed),
-          set the redirect URL to the exact address below, then paste the API key and secret here.
-          If the public link changes, update that redirect URL in the Kite app too.
+          <b>One-time setup (2 min):</b> paste your own Zerodha Kite API key &amp; secret from <b>developers.kite.trade</b> (Kite Connect subscription needed).
+          Then press <b>SAVE &amp; CONNECT</b> — Kite's own login page opens, you log in there, and you come straight back here connected.
+          This app never sees or stores your Zerodha password or TOTP.
         </div>
         <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/kite/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/kite/callback">COPY</button></div>
         <div class="tr-auto-grid" style="margin-top:8px">
           <label>API key<input id="trUpxKey" autocomplete="off" placeholder="kite api key"></label>
           <label>API secret<input id="trUpxSecret" type="password" autocomplete="off" placeholder="api secret"></label>
         </div>
-        <div class="tr-auto-grid" style="margin-top:6px">
-          <label>Redirect URL (optional)<input id="trUpxRedir" autocomplete="off" placeholder="https://your-site/api/kite/callback"></label>
-          <label>&nbsp;<button class="tr-btn" id="trUpxSave" type="button">SAVE KEYS</button></label>
+        <div class="tr-actions" style="margin-top:8px">
+          <button class="tr-btn" id="trUpxSave" type="button">SAVE &amp; CONNECT TO KITE</button>
         </div>${msg}`;
       return;
     }
     if (!live) {
       body.innerHTML = `
         <div class="tr-note">
-          <b>Login:</b> Kite's own login page opens next — type your Zerodha user id / mobile,
-          your password and the TOTP there. This app never sees or stores your password or TOTP.
-          A fresh login is needed once a day (Kite tokens expire every morning).
+          <b>Kite is linked.</b> Press <b>CONNECT KITE</b> → Kite's own login page opens → enter your Zerodha user id / password / TOTP there → you come straight back here connected.
+          This app never sees or stores your password or TOTP. A fresh login is needed once a day (Kite tokens expire every morning).
         </div>
-        <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/kite/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/kite/callback">COPY</button></div>
         <div class="tr-actions" style="margin-top:8px">
-          <button class="tr-btn" id="trUpxConnect" type="button">LOGIN WITH KITE</button>
+          <button class="tr-btn" id="trUpxConnect" type="button">CONNECT KITE</button>
           <button class="tr-btn ghost" id="trUpxReset" type="button">CHANGE KEYS</button>
         </div>
-        <div class="tr-auto-grid" style="margin-top:8px">
-          <label>Or paste today's access token<input id="trUpxToken" type="password" autocomplete="off" placeholder="Kite access token"></label>
-          <label>&nbsp;<button class="tr-btn ghost" id="trUpxTokenSave" type="button">SAVE TOKEN</button></label>
-        </div>${msg}`;
+        <details style="margin-top:8px"><summary class="tr-mini" style="cursor:pointer">Or paste today's access token</summary>
+          <div class="tr-auto-grid" style="margin-top:6px">
+            <label>Access token<input id="trUpxToken" type="password" autocomplete="off" placeholder="Kite access token"></label>
+            <label>&nbsp;<button class="tr-btn ghost" id="trUpxTokenSave" type="button">SAVE TOKEN</button></label>
+          </div>
+        </details>${msg}`;
       return;
     }
     const funds = f ? `<div class="tr-funds" style="margin-top:7px">
@@ -711,38 +669,36 @@
     if (!k.configured) {
       body.innerHTML = `
         <div class="tr-note">
-          Second real broker — use this if Zerodha Kite is unavailable or blocked in India.
-          Your own Upstox account. Orders go to Upstox and this app never holds your money.
-          Create a free app at <b>account.upstox.com/developer/apps</b>,
-          set the redirect URL to the exact address below, then paste the API key and secret here.
+          <b>One-time setup (2 min):</b> paste your own Upstox API key &amp; secret from <b>account.upstox.com/developer/apps</b> (free app).
+          Then press <b>SAVE &amp; CONNECT</b> — Upstox's own login page opens, you log in there, and you come straight back here connected.
+          This app never sees or stores your Upstox password, PIN or TOTP.
         </div>
         <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/upstox/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/upstox/callback">COPY</button></div>
         <div class="tr-auto-grid" style="margin-top:8px">
           <label>API key<input id="trUpx2Key" autocomplete="off" placeholder="upstox api key"></label>
           <label>API secret<input id="trUpx2Secret" type="password" autocomplete="off" placeholder="api secret"></label>
         </div>
-        <div class="tr-auto-grid" style="margin-top:6px">
-          <label>Redirect URL (optional)<input id="trUpx2Redir" autocomplete="off" placeholder="https://your-site/api/upstox/callback"></label>
-          <label>&nbsp;<button class="tr-btn" id="trUpx2Save" type="button">SAVE KEYS</button></label>
+        <div class="tr-actions" style="margin-top:8px">
+          <button class="tr-btn" id="trUpx2Save" type="button">SAVE &amp; CONNECT TO UPSTOX</button>
         </div>${msg}`;
       return;
     }
     if (!live) {
       body.innerHTML = `
         <div class="tr-note">
-          <b>Login:</b> Upstox's own login page opens next — type your Upstox mobile / user id,
-          PIN and TOTP there. This app never sees or stores your password, PIN or TOTP.
-          A fresh login is needed once a day (Upstox tokens expire every morning around 3:30 AM IST).
+          <b>Upstox is linked.</b> Press <b>CONNECT UPSTOX</b> → Upstox's own login page opens → enter your Upstox mobile / user id, PIN and TOTP there → you come straight back here connected.
+          This app never sees or stores your password, PIN or TOTP. A fresh login is needed once a day (Upstox tokens expire every morning around 3:30 AM IST).
         </div>
-        <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/upstox/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/upstox/callback">COPY</button></div>
         <div class="tr-actions" style="margin-top:8px">
-          <button class="tr-btn" id="trUpx2Connect" type="button">LOGIN WITH UPSTOX</button>
+          <button class="tr-btn" id="trUpx2Connect" type="button">CONNECT UPSTOX</button>
           <button class="tr-btn ghost" id="trUpx2Reset" type="button">CHANGE KEYS</button>
         </div>
-        <div class="tr-auto-grid" style="margin-top:8px">
-          <label>Or paste today's access token<input id="trUpx2Token" type="password" autocomplete="off" placeholder="Upstox access token"></label>
-          <label>&nbsp;<button class="tr-btn ghost" id="trUpx2TokenSave" type="button">SAVE TOKEN</button></label>
-        </div>${msg}`;
+        <details style="margin-top:8px"><summary class="tr-mini" style="cursor:pointer">Or paste today's access token</summary>
+          <div class="tr-auto-grid" style="margin-top:6px">
+            <label>Access token<input id="trUpx2Token" type="password" autocomplete="off" placeholder="Upstox access token"></label>
+            <label>&nbsp;<button class="tr-btn ghost" id="trUpx2TokenSave" type="button">SAVE TOKEN</button></label>
+          </div>
+        </details>${msg}`;
       return;
     }
     const funds = f ? `<div class="tr-funds" style="margin-top:7px">
@@ -816,6 +772,48 @@
       return `<div class="tr-log-row"><time>SOON</time><span><b>${E(b.name)}</b> — API not integrated yet · <a class="tr-mini" href="${E(b.url)}" target="_blank" rel="noopener">OFFICIAL SITE</a></span></div>`;
     }).join('');
     body.innerHTML = `<div class="tr-note">Only brokers with an official API can be connected here: <b>Zerodha Kite</b> and <b>Upstox</b> (login happens on the broker's own page; this app never sees your password/PIN/TOTP). For other brokers, open their official app/site — this app cannot log into them and never asks for their password.</div><div class="tr-log" style="margin-top:7px">${rows}</div>`;
+  }
+
+  /* AI TRADING FUNDS — the owner chooses how much of the broker cash the AI
+     may use (e.g. ₹10,000 / ₹20,000 / ₹30,000 out of ₹1,00,000). The server
+     clamps it to the cash actually available and never sends an order bigger
+     than the broker cash. */
+  function renderFunds() {
+    const body = $('trFundsBody');
+    if (!body) return;
+    const st = T.status || {};
+    const a = T.auto || {};
+    const k = (T.upx && T.upx.upstox) || {};
+    const u = (T.upx2 && T.upx2.upstox) || {};
+    const liveK = !!k.authenticated, liveU = !!u.authenticated;
+    const broker = st.connected ? (st.broker || '') : (liveK ? 'kite' : liveU ? 'upstox' : '');
+    const label = broker === 'kite' ? 'Zerodha Kite' : broker === 'upstox' ? 'Upstox' : '';
+    const f = broker === 'kite' ? T.upxFunds : broker === 'upstox' ? T.upx2Funds : null;
+    const cash = f && Number(f.cash) > 0 ? Number(f.cash) : null;
+    const cap = Number(a.capital) || Number(T.ledger && T.ledger.capital) || 0;
+    const sig = JSON.stringify([broker, cash, cap, Number(a.capitalLimit) || 0, a.on ? 1 : 0, T.fundsMsg || '', T.busy ? 1 : 0]);
+    if (body.dataset.sig === sig) return;
+    body.dataset.sig = sig;
+    if (!broker) {
+      body.innerHTML = `<div class="tr-note"><b>No broker connected yet.</b> The AI is running in <b>SIGNAL mode</b> (analysis only, no real order). Connect Zerodha Kite or Upstox above — after connecting, your broker cash appears here and you can choose how much of it the AI may use (for example ₹10,000 / ₹20,000 / ₹30,000 out of ₹1,00,000).</div>
+        <div class="tr-funds" style="margin-top:7px"><div><span>Signal capital now</span><b>${money(cap)}</b></div><div><span>Mode</span><b>SIGNAL ONLY</b></div></div>`;
+      return;
+    }
+    const pct = cash && cash > 0 ? Math.round((cap / cash) * 1000) / 10 : null;
+    const quick = [10000, 20000, 30000, 50000].map(v => `<button type="button" class="tr-mini${Math.abs(cap - v) < 1 ? ' on' : ''}" data-funds="${v}">₹${v.toLocaleString('en-IN')}</button>`).join('');
+    const allBtn = cash ? `<button type="button" class="tr-mini${Math.abs(cap - cash) < 1 ? ' on' : ''}" data-funds="all">ALL (${money(cash)})</button>` : '';
+    body.innerHTML = `<div class="tr-funds">
+        <div><span>${E(label)} cash available</span><b>${cash != null ? money(cash) : '…'}</b></div>
+        <div><span>AI limit now</span><b>${money(cap)}</b></div>
+        <div><span>Share of cash</span><b>${pct != null ? pct + '%' : '—'}</b></div>
+      </div>
+      <div class="tr-note" style="margin-top:6px"><b>How much should the AI use?</b> Pick an amount — the AI will never use more than this limit. Each trade is sized by stop-loss risk (2% daily loss cap), and an order is skipped if broker cash is not enough.</div>
+      <div class="tr-funds-quick">${quick}${allBtn}</div>
+      <div class="tr-auto-grid" style="margin-top:6px">
+        <label>Custom amount (₹)<input id="trFundsAmt" type="number" min="500" step="500" inputmode="numeric" placeholder="e.g. 20000" value="${E(T.fundsAmt || '')}"></label>
+        <label>&nbsp;<button class="tr-btn" id="trFundsSet" type="button">SET AI LIMIT</button></label>
+      </div>
+      <div class="tr-note" id="trFundsMsg" style="margin-top:5px">${T.fundsMsg ? E(T.fundsMsg) : (a.on ? 'AI TRADE is ON — new entries will use this limit.' : 'Set the limit, then press AI TRADE ON.')}</div>`;
   }
 
   function cryptoSpark(arr, up, w, h) {
@@ -1566,7 +1564,7 @@
       <div class="tr-note" style="margin-top:7px">${note}</div>`;
   }
 
-  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt('stock'); renderStmt('crypto'); }
+  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderFunds(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt('stock'); renderStmt('crypto'); }
 
 
   async function refresh(force) {
@@ -1848,11 +1846,43 @@
       const amt = Number(inp && inp.value);
       if (!(amt >= 500)) { flash('Capital must be at least ₹500.', false); return; }
       try {
-        const r = await post('/api/ledger', { action: 'set', amount: amt });
-        T.ledger = { capital: r.capital, entries: (T.ledger && T.ledger.entries) || [] };
-        flash('Capital set to ₹' + Number(r.capital).toLocaleString('en-IN') + ' (signal mode — no real order).', true);
+        T.auto = await post('/api/autopilot', { action: 'capital', capital: amt });
+        T.ledger = { capital: T.auto.capital, entries: (T.ledger && T.ledger.entries) || [] };
+        flash('AI limit set to ₹' + Number(T.auto.capital).toLocaleString('en-IN') + (T.auto.brokerConnected ? ' (never more than broker cash).' : ' (signal mode — no real order).'), true);
         await refresh(true);
       } catch (err) { flash('Capital: ' + err.message, false); }
+    });
+    on('trFundsCard', 'click', async e => {
+      if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+      if (T.busy) return;
+      const q = e.target.closest('[data-funds]');
+      const setBtn = e.target.closest('#trFundsSet');
+      if (!q && !setBtn) return;
+      let amt = 0;
+      if (q) {
+        const v = q.dataset.funds;
+        if (v === 'all') {
+          const st = T.status || {};
+          const f = st.broker === 'kite' ? T.upxFunds : st.broker === 'upstox' ? T.upx2Funds : null;
+          amt = f && Number(f.cash) > 0 ? Math.floor(Number(f.cash)) : 0;
+        } else amt = Number(v) || 0;
+      } else {
+        amt = Number(($('trFundsAmt') || {}).value) || 0;
+      }
+      if (!(amt >= 500)) { T.fundsMsg = 'Enter an amount of at least ₹500.'; renderFunds(); return; }
+      T.busy = true;
+      try {
+        const r = await post('/api/autopilot', { action: 'capital', capital: amt });
+        T.auto = r;
+        T.ledger = { capital: r.capital, entries: (T.ledger && T.ledger.entries) || [] };
+        T.fundsMsg = 'AI limit set to ₹' + Number(r.capital).toLocaleString('en-IN') + (amt > r.capital ? ' (broker cash is only ₹' + Number(r.capital).toLocaleString('en-IN') + ')' : '') + '. The AI will use at most this much.';
+        T.fundsAmt = '';
+      } catch (err) { T.fundsMsg = 'Funds: ' + err.message; }
+      T.busy = false;
+      renderFunds(); renderMain();
+    });
+    on('trFundsCard', 'input', e => {
+      if (e.target && e.target.id === 'trFundsAmt') T.fundsAmt = e.target.value;
     });
     on('trUpxCard', 'click', async e => {
       const b = e.target.closest('#trUpxSave,#trUpxConnect,#trUpxReset,#trUpxLogout,#trUpxRefresh,#trUpxTokenSave,#trUpxUse');
@@ -1866,13 +1896,19 @@
         } else if (b.id === 'trUpxSave') {
           const body = {
             apiKey: (($('trUpxKey') || {}).value || '').trim(),
-            apiSecret: (($('trUpxSecret') || {}).value || '').trim(),
-            redirectUrl: (($('trUpxRedir') || {}).value || '').trim()
+            apiSecret: (($('trUpxSecret') || {}).value || '').trim()
           };
           if (!body.apiKey || !body.apiSecret) { T.upxMsg = 'API key and secret both needed.'; renderUpx(); return; }
           await post('/api/kite/config', body);
           T.upx = await apiGet('/api/kite/status');
-          T.upxMsg = 'Keys saved. Now press LOGIN WITH KITE.';
+          T.upxMsg = 'Keys saved. Opening Kite login page…';
+          renderUpx();
+          const r = await apiGet('/api/kite/login');
+          if (r && r.url) {
+            try { sessionStorage.setItem('sr_oauth', JSON.stringify({ broker: 'kite', at: Date.now() })); } catch (e) { /* ignore */ }
+            window.location.href = r.url; return;
+          }
+          T.upxMsg = 'Keys saved. Press CONNECT KITE to open the login page.';
         } else if (b.id === 'trUpxReset') {
           await post('/api/kite/config', { apiKey: '', apiSecret: '', redirectUrl: '' });
           T.upx = await apiGet('/api/kite/status');
@@ -1912,13 +1948,19 @@
         } else if (b.id === 'trUpx2Save') {
           const body = {
             apiKey: (($('trUpx2Key') || {}).value || '').trim(),
-            apiSecret: (($('trUpx2Secret') || {}).value || '').trim(),
-            redirectUrl: (($('trUpx2Redir') || {}).value || '').trim()
+            apiSecret: (($('trUpx2Secret') || {}).value || '').trim()
           };
           if (!body.apiKey || !body.apiSecret) { T.upx2Msg = 'API key and secret both needed.'; renderUpx2(); return; }
           await post('/api/upstox/config', body);
           T.upx2 = await apiGet('/api/upstox/status');
-          T.upx2Msg = 'Keys saved. Now press LOGIN WITH UPSTOX.';
+          T.upx2Msg = 'Keys saved. Opening Upstox login page…';
+          renderUpx2();
+          const r = await apiGet('/api/upstox/login');
+          if (r && r.url) {
+            try { sessionStorage.setItem('sr_oauth', JSON.stringify({ broker: 'upstox', at: Date.now() })); } catch (e) { /* ignore */ }
+            window.location.href = r.url; return;
+          }
+          T.upx2Msg = 'Keys saved. Press CONNECT UPSTOX to open the login page.';
         } else if (b.id === 'trUpx2Reset') {
           await post('/api/upstox/config', { apiKey: '', apiSecret: '', redirectUrl: '' });
           T.upx2 = await apiGet('/api/upstox/status');
