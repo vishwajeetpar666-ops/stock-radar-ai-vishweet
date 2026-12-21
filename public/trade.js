@@ -552,6 +552,7 @@
                <span class="tr-rule ${peakPct >= 3 ? 'up' : ''}">${peakPct >= 3 ? 'BREAKEVEN ARMED' : 'BREAKEVEN +3%'}</span>
                <span class="tr-rule down">STOP ₹${num(stopPx)}</span>
                <span class="tr-rule">NO OVERNIGHT · 15:08 IST</span>
+               ${(() => { const av = Array.isArray(sig.aiVotes) ? sig.aiVotes : []; if (!av.length) return ''; const want = sig.side === 'LONG' ? 'BUY' : 'SELL'; const yes = av.filter(v => v.view === want).length; return `<span class="tr-rule ${yes ? 'up' : ''}">AI ${yes}/${av.length} CONFIRM</span>`; })()}
                ${lock > 0 ? `<span class="tr-rule up">LOCKED +${num(lock)}%</span>` : ''}
                ${optReal && sig.optPct != null ? `<span class="tr-rule">OPT ${pc(sig.optPct)}</span>` : ''}
              </div>
@@ -1014,6 +1015,7 @@
           <span class="tr-rule ${oPeak >= 3 ? 'up' : ''}">${oPeak >= 3 ? 'BREAKEVEN ARMED' : 'BREAKEVEN +3%'}</span>
           <span class="tr-rule down">STOP ${cryptoPx(auto.open.stop)}</span>
           <span class="tr-rule">NO OVERNIGHT · 23:30 IST</span>
+          ${(() => { const av = Array.isArray(auto.open.aiVotes) ? auto.open.aiVotes : []; if (!av.length) return ''; const want = auto.open.side === 'BUY' ? 'BUY' : 'SELL'; const yes = av.filter(v => v.view === want).length; return `<span class="tr-rule ${yes ? 'up' : ''}">AI ${yes}/${av.length} CONFIRM</span>`; })()}
           ${oLock > 0 ? `<span class="tr-rule up">LOCKED +${num(oLock)}%</span>` : ''}
           ${auto.open.real ? '<span class="tr-rule">REAL SPOT</span>' : '<span class="tr-rule">SIGNAL</span>'}
         </div>
@@ -1544,6 +1546,17 @@
     const voterBlock = `<div class="br-sec">AI SEARCH · LIVE VOTERS — STOCK + OPTION + CRYPTO</div>
       <div class="tr-note" style="margin-bottom:5px">${aiCfg.length ? 'AI TRADE ON dabate hi ye sab AI apne aap se poochhe jate hain (stock, option aur crypto — dono taraf).' : 'Abhi ek bhi AI key nahi hai — isliye koi AI vote nahi ho raha. Neeche har AI ka status hai.'}</div>
       <div class="br-votes">${voterRows}${notApiRows}</div>`;
+    const aiStats = (b && b.aiStats && typeof b.aiStats === 'object') ? b.aiStats : {};
+    const statRows = Object.keys(aiStats).map(id => {
+      const s = aiStats[id] || {};
+      const nm = (aiList.find(x => x.id === id) || {}).name || id;
+      const w = Number(s.weight) || 1;
+      const pillCls = s.n >= 5 ? (s.winRate >= 55 ? 'on' : s.winRate < 45 ? 'off' : 'warn') : 'warn';
+      return `<div class="br-vote"><b>${E(nm)}</b><span class="tr-pill ${pillCls}">${s.n || 0} votes · ${s.winRate || 0}% right</span><em>weight ×${w.toFixed(2)} — ${s.n >= 5 ? 'used in AI consensus' : 'needs 5 closed trades to get a weight'}</em></div>`;
+    }).join('');
+    const trackBlock = `<div class="br-sec">AI TRACK RECORD — WHICH AI HAS BEEN RIGHT</div>
+      <div class="tr-note" style="margin-bottom:5px">Har closed trade ke baad app check karti hai ki kaun sa AI sahi tha. Jo AI zyada baar sahi hota hai uska vote zyada weight paata hai (×0.7–×1.3).</div>
+      <div class="br-votes">${statRows || '<div class="tr-empty">Abhi koi AI vote wala trade close nahi hua — pehla trade band hone par yahan track record dikhega.</div>'}</div>`;
     const noAiBanner = aiCfg.length ? '' : `<div class="tr-warn" style="margin-bottom:7px"><b>AI KEYS NAHI HAIN:</b> abhi koi AI (GPT / Claude / Gemini / Grok / Llama) vote nahi kar raha — sirf built-in quant engine chal raha hai. <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a></div>`;
     body.innerHTML = `
       ${noAiBanner}
@@ -1572,6 +1585,7 @@
       ${others ? `<div class="br-sec">TOP PICKS FOR TODAY · MORE CANDIDATES</div><div class="br-others">${others}</div>` : ''}
       ${searchBlock}
       ${voterBlock}
+      ${trackBlock}
       <div class="br-sec">AI VOTES ON THIS PICK</div>
       ${voteBlock}
       <div class="tr-note" style="margin-top:8px">${E(aiLine)}</div>
