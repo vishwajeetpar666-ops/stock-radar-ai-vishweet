@@ -8255,9 +8255,10 @@ async function selfEvolve() {
 evolveLoad();
 
 /* EVERY AI AT WORK: shows each configured AI's latest work on stock /
-   option, crypto and AI evolution, and which configured AIs are still
-   idle (so the user can see nobody is sitting unused; idle AIs are asked
-   on the next scan / AI search / crypto tick / self-update). */
+   option, crypto and AI evolution, when it last worked, and which
+   configured AIs are still idle / failing. The AI WORK ROUND scheduler
+   (every 5 min) and the manual "PUT ALL AIs TO WORK NOW" button use this
+   to give every idle AI a real task on stock + crypto + evolution. */
 function aiWorkStatus() {
   const avail = AI.available();
   const rows = [];
@@ -8265,6 +8266,8 @@ function aiWorkStatus() {
   const stockDb = (LAST_AI_DEBATE && LAST_AI_DEBATE.kind !== 'CRYPTO') ? LAST_AI_DEBATE : STOCK_DEBATE;
   const cryptoDb = CRYPTO_AUTO.lastDebate || ((LAST_AI_DEBATE && LAST_AI_DEBATE.kind === 'CRYPTO') ? LAST_AI_DEBATE : null);
   const srch = LAST_AI_SEARCH || null;
+  const now = Date.now();
+  const STALE_STOCK = 60 * 60 * 1000, STALE_CRYPTO = 60 * 60 * 1000, STALE_EVO = 6 * 60 * 60 * 1000;
   avail.forEach(p => {
     const vs = p.configured && Array.isArray(p.votersList) && p.votersList.length
       ? p.votersList
@@ -8299,28 +8302,149 @@ function aiWorkStatus() {
         if (by.proposal) tasks.push('EVOLUTION idea: ' + by.proposal.pid + ' ' + by.proposal.title);
         if (by.vote) tasks.push('EVOLUTION vote: ' + by.vote.vote);
       }
-      const stockDone = !!(stockV || stockSrch);
-      const cryptoDone = !!(cryptoV || cryptoR1 || cryptoSrch);
-      const evolveDone = !!(evProp || evVote || by);
+      const stockAt = Math.max(stockV && stockDb.at ? Number(stockDb.at) : 0, stockSrch && srch.at ? Number(srch.at) : 0);
+      const cryptoAt = Math.max(cryptoV && cryptoDb.at ? Number(cryptoDb.at) : 0, cryptoR1 && cryptoDb.at ? Number(cryptoDb.at) : 0, cryptoSrch && srch.at ? Number(srch.at) : 0);
+      const evolveAt = Math.max(evProp && ev.at ? Number(ev.at) : 0, evVote && ev.at ? Number(ev.at) : 0, by && by.proposal && by.proposal.at ? Number(by.proposal.at) : 0, by && by.vote && by.vote.at ? Number(by.vote.at) : 0);
+      const stockDone = stockAt > 0, cryptoDone = cryptoAt > 0, evolveDone = evolveAt > 0;
+      // Latest error for this AI (so a bad key/model is visible, not hidden).
+      const errs = [];
+      const addErr = (at, text) => { if (text) errs.push({ at: Number(at) || 0, text: String(text).slice(0, 160) }); };
+      if (ev && Array.isArray(ev.round1)) { const x = ev.round1.find(match); if (x && x.ok === false) addErr(ev.at, x.error); }
+      if (ev && Array.isArray(ev.round2)) { const x = ev.round2.find(match); if (x && x.ok === false) addErr(ev.at, x.error); }
+      if (srch && Array.isArray(srch.providers)) { const x = srch.providers.find(match); if (x && x.ok === false) addErr(srch.at, x.error); }
+      if (stockDb && Array.isArray(stockDb.round1)) { const x = stockDb.round1.find(match); if (x && x.ok === false) addErr(stockDb.at, x.error); }
+      if (cryptoDb && Array.isArray(cryptoDb.round1)) { const x = cryptoDb.round1.find(match); if (x && x.ok === false) addErr(cryptoDb.at, x.error); }
+      errs.sort((a, b) => b.at - a.at);
+      const lastError = errs.length ? errs[0].text : '';
+      const needsStock = !stockDone || (now - stockAt > STALE_STOCK);
+      const needsCrypto = !cryptoDone || (now - cryptoAt > STALE_CRYPTO);
+      const needsEvolution = !evolveDone || (now - evolveAt > STALE_EVO);
       rows.push({
         id, name: nm, model: v.model || p.model || '', baseId: p.id, configured: !!p.configured,
         stockDone, cryptoDone, evolveDone, tasks,
-        status: !p.configured ? 'NO KEY' : tasks.length ? 'WORKING' : 'READY — waiting for first task'
+        lastStockAt: stockAt, lastCryptoAt: cryptoAt, lastEvolveAt: evolveAt,
+        needsStock, needsCrypto, needsEvolution, lastError,
+        status: !p.configured ? 'NO KEY' : tasks.length ? 'WORKING' : lastError ? 'ERROR — check key/model' : 'READY — waiting for first task'
       });
     });
   });
   const configured = rows.filter(r => r.configured);
   const working = configured.filter(r => r.tasks.length);
   const idle = configured.filter(r => !r.tasks.length);
+  const needStock = configured.filter(r => r.needsStock).length;
+  const needCrypto = configured.filter(r => r.needsCrypto).length;
+  const needEvo = configured.filter(r => r.needsEvolution).length;
   return {
     rows, configured: configured.length, working: working.length, idle: idle.length,
     stock: configured.filter(r => r.stockDone).length,
     crypto: configured.filter(r => r.cryptoDone).length,
     evolution: configured.filter(r => r.evolveDone).length,
+    needStock, needCrypto, needEvolution: needEvo,
     idleNames: idle.map(r => r.name),
-    note: 'Every configured AI is asked on stock/option (AI SABHA debate + AI SEARCH), on crypto (CRYPTO SABHA debate + AI SEARCH crypto candidates) and on AI EVOLUTION (idea + vote) every self-update. An idle AI is one that has not answered yet — it is asked automatically on the next scan / crypto tick / self-update. No key = that AI is skipped, never faked.'
+    scheduler: { lastRun: AI_WORK.lastRun || 0, lastResult: AI_WORK.lastResult || null, intervalMin: 5, log: (AI_WORK.log || []).slice(-6) },
+    note: 'Every configured AI is asked on stock/option (AI SABHA debate + AI SEARCH), on crypto (CRYPTO SABHA debate + AI SEARCH crypto candidates) and on AI EVOLUTION (idea + vote). The AI WORK ROUND runs automatically every 5 minutes and puts every idle/stale AI to work on stock + crypto + evolution (stock debate during market hours, crypto debate 24x7, AI search, evolution when due); the manual "PUT ALL AIs TO WORK NOW" button does the same immediately. No key = that AI is skipped, never faked; a failing key/model shows its error.'
   };
 }
+
+/* AI WORK ROUND (v201): automatically puts every configured AI to work on
+   BOTH stock and crypto (plus evolution when due), even when AI TRADE or
+   CRYPTO AUTO is off. Analysis only — it never places an order. */
+const AI_WORK = { lastRun: 0, lastResult: null, log: [] };
+function aiWorkLog(text) {
+  AI_WORK.log.push({ at: Date.now(), text: String(text).slice(0, 240) });
+  while (AI_WORK.log.length > 20) AI_WORK.log.shift();
+  try { autoLog('AI WORK: ' + String(text).slice(0, 220)); saveAuto(); } catch (e) { /* ignore */ }
+}
+async function aiWorkDebate(kind) {
+  if (kind === 'CRYPTO') {
+    const board = await cryptoBoard().catch(() => null);
+    const coins = ((board && board.coins) || []).slice(0, 120)
+      .filter(c => c.signal && (c.signal.side === 'BUY' || c.signal.side === 'SELL') && Number(c.signal.conf) >= 55)
+      .sort((a, b) => Number(b.signal.conf) - Number(a.signal.conf));
+    const c = coins[0];
+    if (!c) return { ok: false, note: 'no clean crypto setup right now' };
+    const pick = {
+      symbol: c.short, exchange: 'CRYPTO', price: c.price,
+      decision: c.signal.side === 'BUY' ? 'LONG' : 'SHORT', regime: 'Crypto 24x7',
+      ai: { score: c.signal.conf, confidence: c.signal.conf },
+      levels: { entry: c.signal.entry, stop: c.signal.stop, t1: c.signal.target, t2: c.signal.target }
+    };
+    const gate = await runTradeGate(pick, 'CRYPTO');
+    if (gate && gate.debate) {
+      CRYPTO_AUTO.lastVotes = Array.isArray(gate.votes) ? gate.votes : [];
+      CRYPTO_AUTO.lastDebate = LAST_AI_DEBATE;
+      saveCryptoAuto();
+    }
+    return { ok: true, symbol: pick.symbol, votes: (gate && gate.votes || []).length, note: (gate && gate.note) || '' };
+  }
+  const scan = await tradePicks(AUTO.profile, SCAN_CAP, null).catch(() => null);
+  const top = scan && scan.picks && scan.picks[0];
+  if (!top) return { ok: false, note: 'no clean stock setup right now' };
+  const gate = await runTradeGate(top, 'STOCK');
+  return { ok: true, symbol: top.symbol, votes: (gate && gate.votes || []).length, note: (gate && gate.note) || '' };
+}
+let aiWorkBusy = false;
+async function aiWorkRound(force) {
+  if (aiWorkBusy) return { ok: false, busy: true, note: 'AI work round already running' };
+  const cfg = AI.available().filter(p => p.configured);
+  if (!cfg.length) return { ok: false, note: 'No AI keys configured — add a key on /aisetup so AIs can be put to work.' };
+  aiWorkBusy = true;
+  const ran = [];
+  try {
+    const now = Date.now();
+    // 1) AI SEARCH: every AI ranks today's stock/option + crypto candidates (stale > 15 min or manual).
+    if (force || !LAST_AI_SEARCH || now - (LAST_AI_SEARCH.at || 0) > 15 * 60 * 1000) {
+      try {
+        const s = await runAiSearch();
+        const okN = ((s && s.providers) || []).filter(p => p.ok).length;
+        ran.push('AI SEARCH (' + okN + ' AI answered, best ' + (s && s.best ? s.best.symbol : '—') + ')');
+      } catch (e) { ran.push('AI SEARCH failed: ' + e.message); }
+    }
+    // 2) STOCK debate: during market hours (or manual) if any configured AI needs stock work.
+    const wk1 = aiWorkStatus();
+    const mins = istMinute();
+    const wd = new Date(Date.now() + 19800000).getUTCDay();
+    const mkt = wd >= 1 && wd <= 5 && mins >= 480 && mins <= 930;
+    if (force || (mkt && wk1.rows.some(r => r.configured && r.needsStock))) {
+      try {
+        const d = await aiWorkDebate('STOCK');
+        ran.push(d.ok ? ('STOCK debate ' + d.symbol + ' (' + d.votes + ' AI)') : ('STOCK debate skipped: ' + d.note));
+      } catch (e) { ran.push('STOCK debate failed: ' + e.message); }
+    }
+    // 3) CRYPTO debate 24x7 if any configured AI needs crypto work (same AIs as stock).
+    const wk2 = aiWorkStatus();
+    if (force || wk2.rows.some(r => r.configured && r.needsCrypto)) {
+      try {
+        const d = await aiWorkDebate('CRYPTO');
+        ran.push(d.ok ? ('CRYPTO debate ' + d.symbol + ' (' + d.votes + ' AI)') : ('CRYPTO debate skipped: ' + d.note));
+      } catch (e) { ran.push('CRYPTO debate failed: ' + e.message); }
+    }
+    // 4) AI EVOLUTION when due (6h) or manual (at most once per 30 min to avoid duplicate cost).
+    if ((force || !EVOLVE.at || now - EVOLVE.at > 6 * 3600 * 1000) && (!EVOLVE.at || now - EVOLVE.at > 30 * 60 * 1000)) {
+      try {
+        const ev = await selfEvolve();
+        ran.push(ev && ev.winner ? ('AI EVOLUTION winner ' + ev.winner.by + ': ' + ev.winner.title) : 'AI EVOLUTION: no winner');
+      } catch (e) { ran.push('AI EVOLUTION failed: ' + e.message); }
+    }
+    const wkEnd = aiWorkStatus();
+    const msg = 'AI WORK ROUND' + (force ? ' (manual)' : '') + ': ' + ran.join(' · ') + ' — working ' + wkEnd.working + '/' + wkEnd.configured + ' (stock ' + wkEnd.stock + ', crypto ' + wkEnd.crypto + ', evolution ' + wkEnd.evolution + ')' + (wkEnd.idle ? ' · still idle: ' + wkEnd.idleNames.join(', ') : '');
+    aiWorkLog(msg);
+    AI_WORK.lastRun = Date.now();
+    AI_WORK.lastResult = { at: AI_WORK.lastRun, ran, working: wkEnd.working, configured: wkEnd.configured, idleNames: wkEnd.idleNames };
+    return { ok: true, ran, aiWork: wkEnd, note: msg };
+  } finally { aiWorkBusy = false; }
+}
+async function aiWorkTick() {
+  if (aiWorkBusy) return;
+  const cfg = AI.available().filter(p => p.configured);
+  if (!cfg.length) return;
+  const wk = aiWorkStatus();
+  const need = wk.rows.some(r => r.configured && (r.needsStock || r.needsCrypto || r.needsEvolution));
+  if (!need) return;
+  await aiWorkRound(false);
+}
+setTimeout(() => { aiWorkTick().catch(() => {}); }, 150 * 1000).unref();
+setInterval(() => { aiWorkTick().catch(() => {}); }, 5 * 60 * 1000).unref();
 
 let selfBusy = false;
 async function selfMaintain(reason) {
@@ -8437,8 +8561,13 @@ function selfStatus() {
       note: 'AI EVOLUTION SABHA: every configured AI proposes one improvement idea, all AIs debate + vote (accuracy-weighted), the winner auto-applies at runtime when safe (tuning parameters within hard bounds and/or a lesson injected into every AI prompt). Code-level ideas are saved to the roadmap for the next code deploy — the app cannot rewrite or push its own code by itself. Safety rules (stop-loss, daily loss cap, no leverage/derivatives/options selling, no guaranteed profit) are never applied even if an AI proposes breaking them.'
     },
     aiWork: aiWorkStatus(),
+    aiWorkScheduler: {
+      lastRun: AI_WORK.lastRun || 0, lastResult: AI_WORK.lastResult || null,
+      intervalMin: 5, log: (AI_WORK.log || []).slice(-6),
+      note: 'AI WORK ROUND runs automatically every 5 minutes (and 150s after boot): it puts every configured AI to work on stock/option debate + AI SEARCH, crypto debate + crypto search (24x7), and AI EVOLUTION when due — even when AI TRADE or CRYPTO AUTO is off. Analysis only; it never places an order.'
+    },
     nextCheckAt: SELF.lastCheck ? SELF.lastCheck + 6 * 3600 * 1000 : Date.now() + 90 * 1000,
-    note: 'Auto-maintenance runs every 6 hours: refreshes data caches + instrument lists + the dynamic scan universe, checks GitHub main for a new version (Railway auto-deploys every commit), auto-upgrades AI models to the newest ones each provider offers, asks EVERY configured AI for a self-review and for an improvement idea (AI EVOLUTION SABHA: all AIs discuss + vote, the winning idea is auto-applied at runtime when safe — safe trading parameters / a lesson for every AI prompt — otherwise saved honestly as roadmap for the next code deploy), writes AI lessons from closed trades, feeds lessons to every AI, tracks every AI\'s work on stock + crypto + evolution, and re-warms a stale scan during market hours. The app cannot rewrite its own code or push to GitHub by itself — code updates come from GitHub; data, caches, AI models, lessons, prompts and safe parameters update automatically.'
+    note: 'Auto-maintenance runs every 6 hours: refreshes data caches + instrument lists + the dynamic scan universe, checks GitHub main for a new version (Railway auto-deploys every commit), auto-upgrades AI models to the newest ones each provider offers, asks EVERY configured AI for a self-review and for an improvement idea (AI EVOLUTION SABHA: all AIs discuss + vote, the winning idea is auto-applied at runtime when safe — safe trading parameters / a lesson for every AI prompt — otherwise saved honestly as roadmap for the next code deploy), writes AI lessons from closed trades, feeds lessons to every AI, tracks every AI\'s work on stock + crypto + evolution, and re-warms a stale scan during market hours. Separately, the AI WORK ROUND runs every 5 minutes and puts every idle/stale configured AI to work on stock + crypto + evolution automatically. The app cannot rewrite its own code or push to GitHub by itself — code updates come from GitHub; data, caches, AI models, lessons, prompts and safe parameters update automatically.'
   };
 }
 app.get('/api/self-update', (req, res) => res.json(selfStatus()));
@@ -8455,6 +8584,18 @@ app.post('/api/self-update/evolve', async (req, res) => {
     const ev = await selfEvolve();
     res.json(Object.assign({ evolved: true, evolution: ev || EVOLVE.last }, selfStatus()));
   } catch (e) { res.status(500).json({ ok: false, error: 'AI evolution failed: ' + String((e && e.message) || e) }); }
+});
+/* PUT ALL AIs TO WORK NOW: runs the AI WORK ROUND immediately — every
+   configured AI is asked on stock/option, crypto and (when due) evolution.
+   Analysis only; it never places an order. */
+app.post('/api/ai/work', async (req, res) => {
+  try {
+    if (!AI.available().some(p => p.configured)) {
+      return res.status(400).json({ ok: false, error: 'No AI keys configured — add a key on /aisetup (free: Google Gemini, Groq, OpenRouter, Cerebras, SambaNova, Hugging Face, GitHub Models) so every AI can be put to work on stock + crypto + evolution.' });
+    }
+    const r = await aiWorkRound(true);
+    res.json(Object.assign({}, r, { selfUpdate: selfStatus() }));
+  } catch (e) { res.status(500).json({ ok: false, error: 'AI work round failed: ' + String((e && e.message) || e) }); }
 });
 setTimeout(() => { selfMaintain('boot').catch(() => {}); }, 90 * 1000).unref();
 setInterval(() => { selfMaintain('scheduled').catch(() => {}); }, 6 * 3600 * 1000).unref();
