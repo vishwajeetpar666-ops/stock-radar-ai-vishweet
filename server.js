@@ -3473,8 +3473,8 @@ app.get('/api/ai/providers', (req, res) => {
   res.json({
     ok: true, providers: list, ready,
     note: ready
-      ? ready + ' AI' + (ready > 1 ? 's' : '') + ' connected. They are asked for an opinion — an opinion is not a guarantee.'
-      : 'No AI key saved yet. Paste a key below for any AI you have (OpenAI, Claude, Gemini, DeepSeek, Sarvam, Kisan).'
+      ? ready + ' AI provider' + (ready > 1 ? 's' : '') + ' connected. They are asked for an opinion — an opinion is not a guarantee.'
+      : 'No AI key saved yet. Paste a key below for any AI you have (OpenAI, Claude, Gemini, DeepSeek, Grok, Perplexity, Mistral, Qwen, Sarvam, OpenRouter, Groq, Together).'
   });
 });
 
@@ -3505,6 +3505,58 @@ app.post('/api/ai/test', async (req, res) => {
    the same run instead of asking twice.
    ------------------------------------------------------------------ */
 let LAST_AI_SEARCH = null;
+const AI_SEARCH_PATH = path.join(__dirname, 'data', 'ai-search.json');
+try {
+  const j = JSON.parse(fs.readFileSync(AI_SEARCH_PATH, 'utf8'));
+  if (j && typeof j === 'object' && j.at) LAST_AI_SEARCH = j;
+} catch (e) { /* no saved search yet */ }
+function saveAiSearch(out) {
+  try {
+    fs.mkdirSync(path.dirname(AI_SEARCH_PATH), { recursive: true });
+    fs.writeFileSync(AI_SEARCH_PATH, JSON.stringify(out), { mode: 0o600 });
+  } catch (e) { /* cache write must never block a search */ }
+}
+
+/* AI SABHA DEBATE: the latest real committee before a trade (stock, option or
+   crypto). Every AI's round-1 view, its reply to the other AIs and its final
+   vote are kept so the UI can show the actual conversation. */
+let LAST_AI_DEBATE = null;
+let STOCK_DEBATE = null;
+const AI_DEBATE_PATH = path.join(__dirname, 'data', 'ai-debate.json');
+try {
+  const j = JSON.parse(fs.readFileSync(AI_DEBATE_PATH, 'utf8'));
+  if (j && j.at) {
+    LAST_AI_DEBATE = j.last || (j.kind ? j : null);
+    STOCK_DEBATE = j.stock || (j.kind && j.kind !== 'CRYPTO' ? j : null);
+  }
+} catch (e) { /* no saved debate yet */ }
+function saveAiDebate() {
+  try {
+    fs.mkdirSync(path.dirname(AI_DEBATE_PATH), { recursive: true });
+    fs.writeFileSync(AI_DEBATE_PATH, JSON.stringify({
+      at: (LAST_AI_DEBATE && LAST_AI_DEBATE.at) || Date.now(),
+      last: LAST_AI_DEBATE,
+      stock: STOCK_DEBATE
+    }), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+async function runTradeGate(pick, kind) {
+  const gate = await AI.tradeGate(pick);
+  if (gate && gate.debate) {
+    LAST_AI_DEBATE = Object.assign({ at: Date.now(), kind: kind || 'STOCK', ok: !!gate.ok, note: gate.note || '', detail: gate.detail || '' }, gate.debate);
+    if (String(kind || 'STOCK').toUpperCase() !== 'CRYPTO') STOCK_DEBATE = LAST_AI_DEBATE;
+    saveAiDebate();
+    const d = LAST_AI_DEBATE;
+    const voted = (d.final || []).length;
+    if (voted) {
+      autoLog('AI SABHA DEBATE (' + LAST_AI_DEBATE.kind + ') ' + pick.symbol + ' ' + pick.decision + ' — ' + (d.rounds || 1) + ' round(s), ' + voted + ' AI(s) voted. ' + (gate.ok ? 'CONFIRMED' : 'BLOCKED') + ': ' + (gate.note || ''));
+      (d.final || []).forEach(v => autoLog('  ' + v.name + ': ' + (v.r1 && v.r1 !== v.view ? v.r1 + ' → ' : '') + v.view + ' ' + v.confidence + '%' + (v.reply ? ' · says: "' + v.reply + '"' : (v.reason ? ' · ' + v.reason : ''))));
+    } else if (d.errors && d.errors.length) {
+      autoLog('AI SABHA DEBATE (' + LAST_AI_DEBATE.kind + ') ' + pick.symbol + ' — no AI answered: ' + d.errors.join(' · ').slice(0, 220));
+    }
+  }
+  return gate;
+}
 let aiSearchRun = null;
 function aiSearchCandidates(scan, board) {
   const picks = ((scan && scan.picks) || []).slice(0, 6);
@@ -3572,6 +3624,7 @@ async function runAiSearch() {
       market: marketText
     }, res);
     LAST_AI_SEARCH = out;
+    saveAiSearch(out);
     const top = out.best;
     autoLog('AI SEARCH · ' + (out.available
       ? (out.providers.filter(p => p.ok).length + ' AI voter(s) answered')
@@ -3595,6 +3648,47 @@ app.get('/api/ai/search', async (req, res) => {
     catch (e) { return res.status(503).json({ ok: false, error: 'AI search failed: ' + (e && e.message || e) }); }
   }
   res.json(Object.assign({ cached: true }, LAST_AI_SEARCH));
+});
+
+/* AI SABHA DEBATE NOW: runs the real 2-round committee (all configured AIs,
+   with cross-examination) on today's top stock pick, or on the top crypto
+   setup when {kind:'CRYPTO'}. Analysis only — it never places an order. */
+app.post('/api/ai/debate', async (req, res) => {
+  try {
+    if (!AI.available().some(p => p.configured)) {
+      return res.status(400).json({ ok: false, error: 'No AI keys configured — add a key on /aisetup (free options: Google Gemini, Groq, OpenRouter) so all AIs can debate.' });
+    }
+    const kind = String((req.body || {}).kind || '').toUpperCase() === 'CRYPTO' ? 'CRYPTO' : 'STOCK';
+    let pick = null;
+    if (kind === 'CRYPTO') {
+      const board = await cryptoBoard().catch(() => null);
+      const coins = ((board && board.coins) || []).slice(0, 120)
+        .filter(c => c.signal && (c.signal.side === 'BUY' || c.signal.side === 'SELL') && Number(c.signal.conf) >= 55)
+        .sort((a, b) => Number(b.signal.conf) - Number(a.signal.conf));
+      const c = coins[0];
+      if (!c) return res.status(400).json({ ok: false, error: 'No clean crypto setup right now — nothing to debate.' });
+      pick = {
+        symbol: c.short, exchange: 'CRYPTO', price: c.price,
+        decision: c.signal.side === 'BUY' ? 'LONG' : 'SHORT', regime: 'Crypto 24x7',
+        ai: { score: c.signal.conf, confidence: c.signal.conf },
+        levels: { entry: c.signal.entry, stop: c.signal.stop, t1: c.signal.target, t2: c.signal.target }
+      };
+    } else {
+      const scan = await tradePicks(AUTO.profile, SCAN_CAP, null).catch(() => null);
+      const top = scan && scan.picks && scan.picks[0];
+      if (!top) return res.status(400).json({ ok: false, error: 'No clean stock setup in the scan right now — nothing to debate.' });
+      pick = top;
+    }
+    const gate = await runTradeGate(pick, kind);
+    if (kind === 'CRYPTO' && gate && gate.debate) {
+      CRYPTO_AUTO.lastVotes = Array.isArray(gate.votes) ? gate.votes : [];
+      CRYPTO_AUTO.lastDebate = LAST_AI_DEBATE;
+      saveCryptoAuto();
+    }
+    res.json({ ok: true, kind, symbol: pick.symbol, gate, debate: LAST_AI_DEBATE, hasKeys: true });
+  } catch (e) {
+    res.status(503).json({ ok: false, error: 'AI debate failed: ' + (e && e.message || e) });
+  }
 });
 
 app.get('/api/ai/consensus/:symbol', async (req, res) => {  try {
@@ -5172,6 +5266,7 @@ app.get('/api/autopilot/brain', (req, res) => {
     ai: AI.available(),
     aiStats: LEARN.stats.aiStats || {},
     aiSearch: LAST_AI_SEARCH,
+    aiDebate: STOCK_DEBATE || (LAST_AI_DEBATE && LAST_AI_DEBATE.kind !== 'CRYPTO' ? LAST_AI_DEBATE : null),
     broker: { connected: EXEC.connected(), label: EXEC.brokerLabel(), marketOpen: EXEC.marketOpen() },
     at: Date.now()
   });
@@ -5300,11 +5395,13 @@ async function autoOpenSignal(pick, slotCapital) {
     return;
   }
   const slotCap = Math.max(100, Number(slotCapital) || AUTO.capital);
-  // multi-AI gate: every configured AI is asked; the AIs must confirm the direction
-  let gateVotes = [];
+  // multi-AI gate: every configured AI debates in 2 rounds (independent view,
+  // then reads the other AIs and gives its final view); must confirm direction
+  let gateVotes = [], gateDebate = null;
   try {
-    const gate = await AI.tradeGate(pick);
+    const gate = await runTradeGate(pick, (AUTO.opt === true || AUTO.opt === 'mix') ? 'OPTION/STOCK' : 'STOCK');
     gateVotes = Array.isArray(gate.votes) ? gate.votes : [];
+    gateDebate = gate.debate || null;
     if (!gate.ok) { autoLog('AI BLOCKED ' + pick.symbol + ': ' + gate.note); if (gate.detail) autoLog('AI votes — ' + gate.detail); return; }
     if (gate.note && gate.note !== 'no AI keys') autoLog('AI check ' + pick.symbol + ': ' + gate.note);
     if (gate.detail) autoLog('AI votes — ' + gate.detail);
@@ -5511,7 +5608,7 @@ async function autoOpenSignal(pick, slotCapital) {
     dayKey: istDay(),
     factors: pick.ai && Array.isArray(pick.ai.factors) ? pick.ai.factors.map(f => ({ name: f.name, pts: f.pts })) : [],
     sector: pick.sector && pick.sector.name ? String(pick.sector.name) : '',
-    aiVotes: gateVotes,
+    aiVotes: gateVotes, aiDebate: gateDebate,
     opt: opt || null,
     real: real || null
   };
@@ -6847,7 +6944,7 @@ app.get('/api/crypto/board', async (req, res) => {
 
 /* Crypto auto-signal tracker (analysis only — no real order is sent). */
 const CRYPTO_AUTO_PATH = path.join(__dirname, 'data', 'crypto-auto.json');
-const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, realizedPnlUsd: 0, realizedPnlInr: 0, closed: [], dayKey: '', lastRun: 0, recentPicks: [], lastClosed: null };
+const CRYPTO_AUTO = { on: false, open: null, log: [], signalsToday: 0, realizedPct: 0, realizedPnlUsd: 0, realizedPnlInr: 0, closed: [], dayKey: '', lastRun: 0, recentPicks: [], lastClosed: null, lastVotes: [], lastDebate: null };
 // Daily rule for crypto as well: no overnight hold. No new crypto entry after
 // 23:00 IST and any open crypto position is booked at 23:30 IST (IST day
 // resets at midnight, so the next day starts fresh).
@@ -6857,7 +6954,7 @@ const CRYPTO_USD_INR = 88;
 function loadCryptoAuto() {
   try {
     const j = JSON.parse(fs.readFileSync(CRYPTO_AUTO_PATH, 'utf8'));
-    if (j && typeof j === 'object') ['on', 'open', 'log', 'signalsToday', 'realizedPct', 'realizedPnlUsd', 'realizedPnlInr', 'closed', 'dayKey', 'lastRun', 'recentPicks', 'lastClosed'].forEach(k => { if (j[k] !== undefined) CRYPTO_AUTO[k] = j[k]; });
+    if (j && typeof j === 'object') ['on', 'open', 'log', 'signalsToday', 'realizedPct', 'realizedPnlUsd', 'realizedPnlInr', 'closed', 'dayKey', 'lastRun', 'recentPicks', 'lastClosed', 'lastVotes', 'lastDebate'].forEach(k => { if (j[k] !== undefined) CRYPTO_AUTO[k] = j[k]; });
   } catch (e) { /* first run */ }
   if (!Array.isArray(CRYPTO_AUTO.log)) CRYPTO_AUTO.log = [];
   if (!Array.isArray(CRYPTO_AUTO.closed)) CRYPTO_AUTO.closed = [];
@@ -6872,7 +6969,8 @@ function saveCryptoAuto() {
       signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct,
       realizedPnlUsd: CRYPTO_AUTO.realizedPnlUsd || 0, realizedPnlInr: CRYPTO_AUTO.realizedPnlInr || 0, closed: (CRYPTO_AUTO.closed || []).slice(-20),
       dayKey: CRYPTO_AUTO.dayKey, lastRun: CRYPTO_AUTO.lastRun,
-      recentPicks: (CRYPTO_AUTO.recentPicks || []).slice(-60), lastClosed: CRYPTO_AUTO.lastClosed || null
+      recentPicks: (CRYPTO_AUTO.recentPicks || []).slice(-60), lastClosed: CRYPTO_AUTO.lastClosed || null,
+      lastVotes: (CRYPTO_AUTO.lastVotes || []).slice(-30), lastDebate: CRYPTO_AUTO.lastDebate || null
     }, null, 2), { mode: 0o600 });
   } catch (e) { /* ignore */ }
 }
@@ -6896,6 +6994,9 @@ function cryptoAutoStatus() {
     closed: (CRYPTO_AUTO.closed || []).slice(-10).reverse(),
     recentPicks: (CRYPTO_AUTO.recentPicks || []).slice(-10).reverse(),
     lastClosed: CRYPTO_AUTO.lastClosed || null,
+    aiVotes: CRYPTO_AUTO.lastVotes || (CRYPTO_AUTO.open && CRYPTO_AUTO.open.aiVotes) || [],
+    aiDebate: CRYPTO_AUTO.lastDebate || (CRYPTO_AUTO.open && CRYPTO_AUTO.open.aiDebate) || null,
+    ai: AI.available(),
     budget: {
       aiLimit: Math.round(aiLimit * 100) / 100,
       stockUsed: Math.round(stockUsed * 100) / 100,
@@ -7106,17 +7207,23 @@ async function cryptoTick() {
       } else if (coins.length) {
         cryptoLog('CRYPTO SCAN: no fresh coin setup right now (24h no-repeat + confidence ≥ 55%) — waiting, not buying the same coin again.');
       }
-      // Multi-AI gate for crypto too: asks every configured AI; the AIs must confirm the direction.
-      let cryptoGateVotes = [];
+      // Multi-AI gate for crypto too: every configured AI debates in 2 rounds
+      // (independent view → reads the other AIs → final view); must confirm.
+      let cryptoGateVotes = [], cryptoGateDebate = null;
       if (best && AI.available().some(p => p.configured)) {
         try {
-          const gate = await AI.tradeGate({
+          const gate = await runTradeGate({
             symbol: best.short, exchange: 'CRYPTO', price: best.price,
             decision: best.signal.side === 'BUY' ? 'LONG' : 'SHORT', regime: 'Crypto 24x7',
             ai: { score: best.signal.conf, confidence: best.signal.conf },
             levels: { entry: best.signal.entry, stop: best.signal.stop, t1: best.signal.target }
-          });
+          }, 'CRYPTO');
           cryptoGateVotes = Array.isArray(gate.votes) ? gate.votes : [];
+          cryptoGateDebate = gate.debate || null;
+          if (cryptoGateDebate) {
+            CRYPTO_AUTO.lastVotes = cryptoGateVotes;
+            CRYPTO_AUTO.lastDebate = Object.assign({ at: Date.now(), ok: !!gate.ok, note: gate.note || '', detail: gate.detail || '' }, cryptoGateDebate);
+          }
           if (!gate.ok) {
             cryptoLog('CRYPTO AI BLOCKED ' + best.short + ': ' + gate.note + (gate.detail ? ' — ' + gate.detail : ''));
             best = null;
@@ -7150,7 +7257,7 @@ async function cryptoTick() {
           entry: best.signal.entry, stop: best.signal.stop, target: best.signal.target,
           conf: best.signal.conf, at: Date.now(), last: best.price, pnlPct: 0, pnlUsd: 0, pnlInr: 0,
           notional: quoteAmt, notionalCcy: qCcy === 'INR' ? 'INR' : 'USD', peak: best.price,
-          aiVotes: cryptoGateVotes
+          aiVotes: cryptoGateVotes, aiDebate: cryptoGateDebate
         };
         CRYPTO_AUTO.signalsToday++;
         CRYPTO_AUTO.recentPicks.push({ short: best.short, at: Date.now() });
@@ -7158,22 +7265,41 @@ async function cryptoTick() {
         cryptoLog('CRYPTO SIGNAL ' + best.signal.side + ' ' + best.short + ' @ $' + best.signal.entry + ' · stop $' + best.signal.stop + ' · target $' + best.signal.target + ' · conf ' + best.signal.conf + '% · size ' + (qCcy === 'INR' ? '₹' : '') + quoteAmt + (qCcy === 'INR' ? '' : ' ' + qCcy) + (CX.autoReady() ? '' : ' (analysis only)'));
         if (CX.autoReady()) {
           if (best.signal.side === 'BUY') {
+            // Exchange cash check before a real buy: "PAISE NAHI HAIN" if empty.
+            let cashOk = true;
             try {
-              const o = await CX.placeOrder({ side: 'BUY', coin: best.short, quoteAmount: quoteAmt, orderType: 'MARKET' });
-              sig.real = {
-                exchange: o.exchange, exchangeLabel: o.label, orderId: o.orderId, status: o.status,
-                qty: o.filledQty || 0, orderedQty: o.qty, avgPrice: o.avgPrice || 0,
-                quote: o.quote, quoteLabel: o.quoteLabel, at: o.at
-              };
-              cryptoLog('CRYPTO REAL BUY ' + best.short + ' on ' + o.label + ' · ' + o.status + ' · ' + (o.filledQty || 0) + ' ' + best.short + (o.avgPrice ? ' @ ' + o.avgPrice + ' ' + o.quote : '') + ' · order ' + o.orderId);
-            } catch (e) {
-              cryptoLog('CRYPTO REAL BUY FAILED ' + best.short + ': ' + e.message + ' — signal stays analysis only.');
+              let bals = CX.status().balances;
+              if (!bals) bals = await CX.refreshBalances(false);
+              if (bals) {
+                const free = Number(bals.quoteFree) || 0;
+                if (!(free > 0)) {
+                  cashOk = false; sig.cashBlocked = true;
+                  cryptoLog('PAISE NAHI HAIN — ' + CX.exchangeLabel() + ' account me ' + (qCcy === 'INR' ? '₹' : '') + '0 ' + qCcy + ' balance hai, ' + best.short + ' ka real order nahi bheja. Exchange me paise daalo.');
+                } else if (free + 0.0001 < quoteAmt) {
+                  cashOk = false; sig.cashBlocked = true;
+                  cryptoLog('PAISE KAM HAIN — ' + best.short + ' order needs ' + qCcy + ' ' + quoteAmt + ' but ' + CX.exchangeLabel() + ' balance is ' + qCcy + ' ' + free.toFixed(2) + '. No real order sent.');
+                }
+              }
+            } catch (e) { /* balance unreadable: the exchange still rejects an unfunded order */ }
+            if (cashOk) {
+              try {
+                const o = await CX.placeOrder({ side: 'BUY', coin: best.short, quoteAmount: quoteAmt, orderType: 'MARKET' });
+                sig.real = {
+                  exchange: o.exchange, exchangeLabel: o.label, orderId: o.orderId, status: o.status,
+                  qty: o.filledQty || 0, orderedQty: o.qty, avgPrice: o.avgPrice || 0,
+                  quote: o.quote, quoteLabel: o.quoteLabel, at: o.at
+                };
+                cryptoLog('CRYPTO REAL BUY ' + best.short + ' on ' + o.label + ' · ' + o.status + ' · ' + (o.filledQty || 0) + ' ' + best.short + (o.avgPrice ? ' @ ' + o.avgPrice + ' ' + o.quote : '') + ' · order ' + o.orderId);
+              } catch (e) {
+                cryptoLog('CRYPTO REAL BUY FAILED ' + best.short + ': ' + e.message + ' — signal stays analysis only.');
+              }
             }
           } else {
             cryptoLog('CRYPTO ' + best.short + ' SELL signal skipped for real spot trading (spot cannot short without holding the coin).');
           }
         }
-        CRYPTO_AUTO.open = sig;
+        if (sig.cashBlocked) cryptoLog('CRYPTO ' + best.short + ' signal stays analysis only (no real order — cash check).');
+        else CRYPTO_AUTO.open = sig;
       }
     }
     CRYPTO_AUTO.lastRun = Date.now();

@@ -18,12 +18,61 @@ const fs = require('fs');
 const path = require('path');
 const TIMEOUT_MS = 25000;
 const AI_PATH = path.join(__dirname, 'data', 'ai.json');
-const KNOWN = ['openai', 'anthropic', 'gemini', 'deepseek', 'sarvam', 'kisan', 'xai', 'openrouter', 'groq', 'together'];
+const KNOWN = ['openai', 'anthropic', 'gemini', 'deepseek', 'sarvam', 'kisan', 'xai', 'openrouter', 'groq', 'together', 'perplexity', 'mistral', 'qwen'];
 const NAMES = {
   openai: 'OpenAI GPT', anthropic: 'Anthropic Claude', gemini: 'Google Gemini', deepseek: 'DeepSeek',
   sarvam: 'Sarvam AI', kisan: 'Kisan AI', xai: 'xAI Grok', openrouter: 'OpenRouter (many models)',
-  groq: 'Groq (Llama)', together: 'Together AI (Llama)'
+  groq: 'Groq (Llama)', together: 'Together AI (Llama)', perplexity: 'Perplexity', mistral: 'Mistral AI', qwen: 'Alibaba Qwen'
 };
+
+/* Friendly family names shown in the AI SABHA roster and debate (brand + model). */
+const BRAND = {
+  openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google', deepseek: 'DeepSeek',
+  sarvam: 'Sarvam AI', kisan: 'Kisan AI', xai: 'xAI', openrouter: 'OpenRouter',
+  groq: 'Groq', together: 'Together AI', perplexity: 'Perplexity', mistral: 'Mistral AI', qwen: 'Qwen'
+};
+const MODEL_LABEL = {
+  'gpt-6.3-astra': 'GPT-6.3 Astra', 'gpt-4o': 'GPT-4o', 'o1': 'o1',
+  'claude-fable-5-2': 'Claude Fable 5.2', 'claude-opus-5-5': 'Claude Opus 5.5', 'claude-opus-5-6': 'Claude Opus 5.6',
+  'claude-3-5-sonnet-latest': 'Claude 3.5 Sonnet',
+  'gemini-4-neon': 'Gemini 4 Neon', 'gemini-4-carbon': 'Gemini 4 Carbon', 'gemini-1.5-pro': 'Gemini 1.5 Pro',
+  'gemini-2.5-pro': 'Gemini 2.5 Pro',
+  'grok-4.7': 'Grok 4.7', 'grok-4.20': 'Grok 4.20', 'grok-2-latest': 'Grok 2',
+  'deepseek-chat': 'DeepSeek Chat', 'deepseek-reasoner': 'DeepSeek Reasoner',
+  'sarvam-m': 'Sarvam M',
+  'llama-3.3-70b-versatile': 'Llama 3.3 70B',
+  'meta-llama/llama-3.1-70b-instruct': 'Llama 3.1 70B',
+  'meta-llama/meta-llama-3.1-70b-instruct-turbo': 'Llama 3.1 70B Turbo',
+  'sonar-pro': 'Sonar Pro', 'sonar': 'Sonar',
+  'mistral-large-latest': 'Mistral Large', 'mistral-medium-latest': 'Mistral Medium', 'mistral-small-latest': 'Mistral Small',
+  'qwen-max': 'Qwen Max', 'qwen-plus': 'Qwen Plus', 'qwen-turbo': 'Qwen Turbo'
+};
+function prettyModel(m) {
+  const raw = String(m || '').trim();
+  if (!raw) return '';
+  if (MODEL_LABEL[raw]) return MODEL_LABEL[raw];
+  if (MODEL_LABEL[raw.toLowerCase()]) return MODEL_LABEL[raw.toLowerCase()];
+  const base = raw.split('/').pop();
+  if (MODEL_LABEL[base]) return MODEL_LABEL[base];
+  return base.replace(/[-_]/g, ' ').replace(/\b([a-z])/g, c => c.toUpperCase()).slice(0, 40);
+}
+function vendorOf(model) {
+  const p = String(model || '').split('/')[0].toLowerCase();
+  return ({ openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', 'x-ai': 'xAI', 'meta-llama': 'Meta', deepseek: 'DeepSeek', mistralai: 'Mistral AI', qwen: 'Qwen', alibaba: 'Qwen' })[p] || '';
+}
+function friendlyName(id, model) {
+  const brand = BRAND[id] || id;
+  const raw = String(model || '');
+  if (id === 'kisan' && (!raw || raw === 'default')) return brand;
+  const pm = prettyModel(raw);
+  if (!pm) return brand;
+  if (id === 'openrouter') {
+    const v = vendorOf(raw);
+    return brand + ' · ' + (v ? v + ' ' : '') + pm;
+  }
+  if (pm.toLowerCase().startsWith(brand.toLowerCase().split(' ')[0])) return pm;
+  return brand + ' ' + pm;
+}
 
 /* Model IDs checked on the official pages (Dec 2026).
    In the Model box you may type ONE model or several separated by commas —
@@ -43,6 +92,9 @@ const PRESETS = {
   ],
   groq: ['llama-3.3-70b-versatile'],
   together: ['meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo'],
+  perplexity: ['sonar-pro', 'sonar'],
+  mistral: ['mistral-large-latest', 'mistral-medium-latest', 'mistral-small-latest'],
+  qwen: ['qwen-max', 'qwen-plus', 'qwen-turbo'],
   deepseek: ['deepseek-chat'],
   sarvam: ['sarvam-m'],
   kisan: []
@@ -77,7 +129,10 @@ function providerList() {
     xai: pick('xai', 'XAI_API_KEY', 'XAI_BASE_URL', 'XAI_MODEL', 'https://api.x.ai/v1', 'grok-4.7'),
     openrouter: pick('openrouter', 'OPENROUTER_API_KEY', 'OPENROUTER_BASE_URL', 'OPENROUTER_MODEL', 'https://openrouter.ai/api/v1', 'openai/gpt-6.3-astra'),
     groq: pick('groq', 'GROQ_API_KEY', 'GROQ_BASE_URL', 'GROQ_MODEL', 'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile'),
-    together: pick('together', 'TOGETHER_API_KEY', 'TOGETHER_BASE_URL', 'TOGETHER_MODEL', 'https://api.together.xyz/v1', 'meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo')
+    together: pick('together', 'TOGETHER_API_KEY', 'TOGETHER_BASE_URL', 'TOGETHER_MODEL', 'https://api.together.xyz/v1', 'meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo'),
+    perplexity: pick('perplexity', 'PERPLEXITY_API_KEY', 'PERPLEXITY_BASE_URL', 'PERPLEXITY_MODEL', 'https://api.perplexity.ai', 'sonar-pro'),
+    mistral: pick('mistral', 'MISTRAL_API_KEY', 'MISTRAL_BASE_URL', 'MISTRAL_MODEL', 'https://api.mistral.ai/v1', 'mistral-large-latest'),
+    qwen: pick('qwen', 'QWEN_API_KEY', 'QWEN_BASE_URL', 'QWEN_MODEL', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 'qwen-plus')
   };
   const list = [
     { id: 'openai', name: 'OpenAI GPT', kind: 'openai', ...cfg.openai },
@@ -89,17 +144,20 @@ function providerList() {
     { id: 'xai', name: 'xAI Grok', kind: 'openai', ...cfg.xai },
     { id: 'openrouter', name: 'OpenRouter', kind: 'openai', ...cfg.openrouter },
     { id: 'groq', name: 'Groq (Llama)', kind: 'openai', ...cfg.groq },
-    { id: 'together', name: 'Together AI (Llama)', kind: 'openai', ...cfg.together }
+    { id: 'together', name: 'Together AI (Llama)', kind: 'openai', ...cfg.together },
+    { id: 'perplexity', name: 'Perplexity', kind: 'openai', ...cfg.perplexity },
+    { id: 'mistral', name: 'Mistral AI', kind: 'openai', ...cfg.mistral },
+    { id: 'qwen', name: 'Alibaba Qwen', kind: 'openai', ...cfg.qwen }
   ];
   // One key can ask several models: "modelA, modelB" becomes two voters.
   const out = [];
   list.forEach(p => {
     if (!p.key) return;
+    const baseName = friendlyName(p.id, p.model);
     const models = String(p.model || '').split(',').map(s => s.trim()).filter(Boolean);
-    if (models.length <= 1) { out.push(p); return; }
+    if (models.length <= 1) { out.push(Object.assign({}, p, { name: baseName })); return; }
     models.forEach(m => {
-      const short = m.split('/').pop();
-      out.push(Object.assign({}, p, { id: p.id + ':' + m, baseId: p.id, name: p.name + ' · ' + short, model: m }));
+      out.push(Object.assign({}, p, { id: p.id + ':' + m, baseId: p.id, name: friendlyName(p.id, m), model: m }));
     });
   });
   return out;
@@ -140,9 +198,11 @@ function available() {
     return {
       id: id,
       name: NAMES[id] || id,
+      label: mine.length ? mine.map(x => x.name).join(', ') : (NAMES[id] || id),
       configured: !!p,
       model: p ? mine.map(x => x.model).join(', ') : '',
       voters: mine.length,
+      votersList: mine.map(x => ({ id: x.id, name: x.name, model: x.model })),
       presets: PRESETS[id] || []
     };
   });
@@ -200,13 +260,17 @@ async function httpJson(url, opts) {
 
 function parseVerdict(text) {
   const m = String(text || '').match(/\{[\s\S]*\}/);
-  if (!m) return { view: 'WAIT', confidence: 30, reason: 'No clear JSON verdict' };
+  if (!m) return { view: 'WAIT', confidence: 30, reason: 'No clear JSON verdict', reply: '' };
   let j = null;
-  try { j = JSON.parse(m[0]); } catch (e) { return { view: 'WAIT', confidence: 30, reason: 'Unreadable verdict' }; }
+  try { j = JSON.parse(m[0]); } catch (e) { return { view: 'WAIT', confidence: 30, reason: 'Unreadable verdict', reply: '' }; }
   const view = String(j.view || j.signal || '').toUpperCase();
   const v = view.includes('BUY') || view.includes('LONG') ? 'BUY' : view.includes('SELL') || view.includes('SHORT') ? 'SELL' : 'WAIT';
   const conf = Math.max(0, Math.min(100, Math.round(Number(j.confidence) || 0)));
-  return { view: v, confidence: conf, reason: String(j.reason || '').slice(0, 200) };
+  return {
+    view: v, confidence: conf,
+    reason: String(j.reason || '').slice(0, 200),
+    reply: String(j.reply || j.message || j.to_others || '').slice(0, 180)
+  };
 }
 
 async function askOne(p, prompt, maxTokens) {
@@ -270,66 +334,145 @@ function aiWeights() {
   } catch (e) { return {}; }
 }
 
+/* One question to every configured AI at once (parallel). Each caller gets
+   its own weighted voter list; a provider that fails is reported, not hidden. */
+async function askAll(prompt, maxTokens) {
+  const list = providerList();
+  const W = aiWeights();
+  const settled = await Promise.allSettled(list.map(async p => {
+    const v = await askOne(p, prompt, maxTokens);
+    return { id: p.id, baseId: p.baseId || p.id, name: p.name, model: p.model, ok: true, view: v.view, confidence: v.confidence, reason: v.reason, reply: v.reply || '' };
+  }));
+  return settled.map((r, i) => {
+    const p = list[i];
+    const w = W[String(p.id).split(':')[0]] || 1;
+    return r.status === 'fulfilled'
+      ? Object.assign({ weight: w }, r.value)
+      : { id: p.id, baseId: p.baseId || p.id, name: p.name, model: p.model, weight: w, ok: false, error: String((r.reason && r.reason.message) || r.reason).slice(0, 160) };
+  });
+}
+function tallyVotes(providers) {
+  const good = (providers || []).filter(p => p.ok);
+  if (!good.length) return null;
+  const counts = { BUY: 0, SELL: 0, WAIT: 0 };
+  const raw = { BUY: 0, SELL: 0, WAIT: 0 };
+  let confSum = 0, wSum = 0;
+  good.forEach(p => {
+    const w = Number(p.weight) || 1;
+    counts[p.view] = (counts[p.view] || 0) + w;
+    raw[p.view] = (raw[p.view] || 0) + 1;
+    confSum += p.confidence * w; wSum += w;
+  });
+  const view = counts.BUY === counts.SELL ? 'WAIT' : counts.BUY > counts.SELL ? 'BUY' : 'SELL';
+  return {
+    view, confidence: wSum ? Math.round(confSum / wSum) : 0, votes: counts, raw, asked: good.length,
+    note: view === 'WAIT' ? 'The AIs are split or unsure.' : Math.round(counts[view] * 10) / 10 + ' of ' + good.length + ' AIs lean ' + view + ' (accuracy-weighted).'
+  };
+}
+
 async function consensus(ctx) {
   const list = providerList();
   if (!list.length) {
     return {
       ok: true, available: false, providers: [], consensus: null,
-      note: 'No AI provider keys are configured on the server, so no AI can be asked. Add keys on the AI setup page (OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Sarvam, xAI Grok, OpenRouter, Groq, Together) to enable this panel.'
+      note: 'No AI provider keys are configured on the server, so no AI can be asked. Add keys on the AI setup page (OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Sarvam, xAI Grok, OpenRouter, Groq, Together, Perplexity, Mistral, Qwen) to enable this panel.'
     };
   }
-  const prompt = promptFor(ctx);
-  const W = aiWeights();
-  const settled = await Promise.allSettled(list.map(async p => {
-    const v = await askOne(p, prompt);
-    return { id: p.id, name: p.name, model: p.model, ok: true, view: v.view, confidence: v.confidence, reason: v.reason };
-  }));
-  const providers = settled.map((r, i) => r.status === 'fulfilled'
-    ? Object.assign({ weight: W[String(list[i].id).split(':')[0]] || 1 }, r.value)
-    : { id: list[i].id, name: list[i].name, model: list[i].model, ok: false, error: String((r.reason && r.reason.message) || r.reason).slice(0, 160) });
+  const providers = await askAll(promptFor(ctx), 300);
   const good = providers.filter(p => p.ok);
-  const counts = { BUY: 0, SELL: 0, WAIT: 0 };
-  let confSum = 0, wSum = 0;
-  good.forEach(p => { const w = Number(p.weight) || 1; counts[p.view] += w; confSum += p.confidence * w; wSum += w; });
-  const view = counts.BUY === counts.SELL ? 'WAIT' : counts.BUY > counts.SELL ? 'BUY' : 'SELL';
   return {
     ok: true, available: true,
     providers,
-    consensus: good.length ? {
-      view, confidence: wSum ? Math.round(confSum / wSum) : 0, votes: counts, asked: good.length,
-      note: view === 'WAIT' ? 'The AIs are split or unsure.' : Math.round(counts[view] * 10) / 10 + ' of ' + good.length + ' AIs lean ' + view + ' (accuracy-weighted).'
-    } : null,
+    consensus: tallyVotes(providers),
     note: 'AI opinions only. No guarantee of profit. The stop-loss and daily loss limit always win.'
   };
 }
 
-/* used by auto-pilot: the AIs must confirm the direction before a trade */
+/* ROUND 2 of the AI SABHA: every AI reads what the others said, replies to
+   them directly (agree / disagree / warn) and may change its view. */
+function debatePrompt(basePrompt, round1) {
+  const table = (round1 || []).filter(p => p.ok).map(p => '- ' + p.name + ' → ' + p.view + ' ' + p.confidence + '% — ' + (p.reason || '')).join('\n');
+  return [
+    basePrompt,
+    '',
+    'ROUND 2 — LIVE COMMITTEE DEBATE. You just heard the other AIs (round 1):',
+    table,
+    'Talk to them directly: agree, disagree, or warn about a risk they missed. If their argument is stronger, change your view.',
+    'Then give your FINAL answer to the same question.',
+    'JSON only: {"view":"BUY|SELL|WAIT","confidence":0-100,"reason":"max 160 chars","reply":"max 140 chars — your message to the other AIs"}',
+    'Never claim guaranteed profit. The stop-loss and daily loss limit always win.'
+  ].join('\n');
+}
+function lightVote(p) {
+  return { id: p.id, name: p.name, ok: !!p.ok, view: p.view || null, confidence: Number(p.confidence) || 0, reason: p.reason || '', reply: p.reply || '', error: p.error || '' };
+}
+
+/* Used by auto-pilot: the AIs hold a real committee before a trade.
+   Round 1: every AI gives an independent view.
+   Round 2 (when 2+ AIs answered): each AI reads the others, replies and gives
+   its FINAL view — then the accuracy-weighted consensus is checked strictly.
+   The full transcript is returned in `debate` so the app can show it. */
 async function tradeGate(pick) {
-  if (!providerList().length) return { ok: true, note: 'no AI keys', votes: [] };
-  const r = await consensus({
+  if (!providerList().length) return { ok: true, note: 'no AI keys', votes: [], debate: null };
+  const ctx = {
     symbol: pick.symbol, exchange: pick.exchange, price: pick.price,
     decision: pick.decision, regime: pick.regime,
     score: pick.ai && pick.ai.score, confidence: pick.ai && pick.ai.confidence,
     vish: pick.ai && pick.ai.vishwajeet ? pick.ai.vishwajeet.signal + ' (' + pick.ai.vishwajeet.score + ')' : 'n/a',
     entry: pick.levels && pick.levels.entry, stop: pick.levels && pick.levels.stop, t1: pick.levels && pick.levels.t1,
     winRate: pick.backtest && pick.backtest.winRate, pf: pick.backtest && pick.backtest.profitFactor
+  };
+  const base = promptFor(ctx);
+  const round1 = await askAll(base, 300);
+  const good1 = round1.filter(p => p.ok);
+  const debate = {
+    at: Date.now(), symbol: pick.symbol, exchange: pick.exchange, decision: pick.decision,
+    rounds: 1, round1: round1.map(lightVote), round2: [], final: [], consensus: null, changed: []
+  };
+  if (!good1.length) {
+    const errs = round1.map(p => p.name + ': ' + (p.error || 'failed'));
+    debate.errors = errs;
+    return { ok: true, note: 'AI calls failed (gate skipped — quant rule applies)', detail: errs.join(' · ').slice(0, 320), votes: [], debate };
+  }
+  let final = round1;
+  if (good1.length >= 2) {
+    debate.rounds = 2;
+    const r2 = await askAll(debatePrompt(base, round1), 360);
+    debate.round2 = r2.map(lightVote);
+    final = round1.map(p => {
+      if (!p.ok) return p;
+      const hit = r2.find(x => x.id === p.id);
+      if (hit && hit.ok) {
+        const changed = hit.view !== p.view || Math.abs(hit.confidence - p.confidence) >= 10;
+        return Object.assign({}, p, { view: hit.view, confidence: hit.confidence, reason: hit.reason || p.reason, reply: hit.reply || '', changed, r2ok: true });
+      }
+      return Object.assign({}, p, { reply: '', changed: false, r2ok: false });
+    });
+  }
+  const c = tallyVotes(final);
+  const votes = final.filter(p => p.ok).map(p => {
+    const r1 = round1.find(x => x.id === p.id) || {};
+    return {
+      id: p.id, name: p.name, view: p.view, confidence: p.confidence, weight: p.weight || 1,
+      reason: p.reason || '', reply: p.reply || '', changed: !!p.changed,
+      r1: r1.view || null, r1Confidence: r1.confidence == null ? null : r1.confidence
+    };
   });
-  const c = r.consensus;
-  const votes = (r.providers || []).filter(p => p.ok).map(p => ({ id: p.id, name: p.name, view: p.view, confidence: p.confidence, weight: p.weight || 1 }));
-  const detail = (r.providers || []).filter(p => p.ok)
-    .map(p => p.name.replace('Anthropic ', '').replace('OpenAI ', '').replace('Google ', '') + ' ' + p.view + ' ' + p.confidence + '%')
-    .join(' · ').slice(0, 400);
-  if (!c) return { ok: true, note: r.note, detail, votes };
+  debate.final = votes;
+  debate.consensus = c;
+  debate.changed = votes.filter(v => v.changed).map(v => v.name);
+  const detail = votes.map(v => v.name + ' ' + v.view + ' ' + v.confidence + '%').join(' · ').slice(0, 500);
+  if (!c) return { ok: true, note: 'AI gate skipped — no usable answer', detail, votes, debate };
   const want = pick.decision === 'LONG' ? 'BUY' : 'SELL';
   const opposite = (want === 'BUY' && c.view === 'SELL') || (want === 'SELL' && c.view === 'BUY');
   // The AIs must actually confirm the trade direction before the engine buys:
   // opposite view, a clear WAIT, or a different view with high confidence blocks it.
-  if (opposite && c.confidence >= 55) return { ok: false, note: 'AI consensus is ' + c.view + ' ' + c.confidence + '% against ' + pick.decision, detail, votes };
-  if (c.view === 'WAIT' && c.confidence >= 55) return { ok: false, note: 'AIs are not convinced (WAIT ' + c.confidence + '%) — skipping this trade', detail, votes };
-  if (c.view !== want && c.confidence >= 60) return { ok: false, note: 'AI consensus ' + c.view + ' ' + c.confidence + '% does not confirm ' + pick.decision, detail, votes };
+  if (opposite && c.confidence >= 55) return { ok: false, note: 'AI consensus is ' + c.view + ' ' + c.confidence + '% against ' + pick.decision, detail, votes, debate };
+  if (c.view === 'WAIT' && c.confidence >= 55) return { ok: false, note: 'AIs are not convinced (WAIT ' + c.confidence + '%) — skipping this trade', detail, votes, debate };
+  if (c.view !== want && c.confidence >= 60) return { ok: false, note: 'AI consensus ' + c.view + ' ' + c.confidence + '% does not confirm ' + pick.decision, detail, votes, debate };
   // STRICT CONFIRMATION: at least one AI must actually confirm the direction.
-  if (!votes.some(v => v.view === want)) return { ok: false, note: 'Koi AI is trade ko confirm nahi kar raha (sab WAIT ya opposite) — skipping ' + pick.decision, detail, votes };
-  return { ok: true, note: 'AI consensus ' + c.view + ' ' + c.confidence + '%', detail, votes };
+  if (!votes.some(v => v.view === want)) return { ok: false, note: 'Koi AI is trade ko confirm nahi kar raha (sab WAIT ya opposite) — skipping ' + pick.decision, detail, votes, debate };
+  return { ok: true, note: 'AI consensus ' + c.view + ' ' + c.confidence + '%' + (debate.rounds > 1 ? ' after ' + debate.rounds + ' rounds of AI debate' : ''), detail, votes, debate };
 }
 
 /* Test one saved provider with a tiny question (used by the AI setup page). */
@@ -464,7 +607,7 @@ async function search(cands, market) {
     }
     score += c.bestVotes * 8;
     c.aiScore = Math.round(score * 10) / 10;
-    c.consensus.note = !n ? 'No AI gave a verdict for this one.'
+    if (c.consensus) c.consensus.note = !n ? 'No AI gave a verdict for this one.'
       : view === 'WAIT' ? 'AIs are split or unsure.'
       : Math.round(counts[view] * 10) / 10 + ' of ' + n + ' AIs lean ' + view + ' (accuracy-weighted).';
   });
