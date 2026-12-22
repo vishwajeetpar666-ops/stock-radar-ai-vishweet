@@ -88,7 +88,8 @@
       1) <b>OpenRouter</b> ki ek key lo (<a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>) — usme Claude Fable 5.2 / Opus 5.5, GPT-6.3 Astra, Gemini 4 Neon / Carbon, Grok 4.7, Llama sab models hain; free models bhi hain. Model box me presets se jitne models chahiye tap karo (comma-separated) — ek key se kai AI voters chalenge.<br>
       2) Ya alag-alag free keys lo: <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google Gemini (free)</a> · <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq (free)</a> · <a href="https://cloud.cerebras.ai/" target="_blank" rel="noopener">Cerebras (free)</a> · <a href="https://cloud.sambanova.ai/" target="_blank" rel="noopener">SambaNova (free)</a> · <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">Hugging Face (free)</a> · <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">GitHub Models (free PAT)</a>.<br>
       3) <b>Anthropic Claude</b> ki apni key: <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com/settings/keys</a> (paid) — ya OpenRouter se Claude model chalao.<br>
-      Key paste karke <b>SAVE</b> → <b>TEST</b> dabao. Key save hote hi AI WORK ROUND (har 5 min) us AI ko stock + crypto + evolution me kaam par laga dega. Bina key koi AI kaam nahi kar sakta — key aapke apne account se hi aayegi, app khud account nahi banata.
+      Key paste karke <b>SAVE</b> dabao — app khud key test karke WORKING / ERROR dikha dega. Key save hote hi AI WORK ROUND (har 5 min) us AI ko stock + crypto + evolution me kaam par laga dega. Bina key koi AI kaam nahi kar sakta — key aapke apne account se hi aayegi, app khud account nahi banata.<br>
+      <b style="color:var(--red)">SAFETY:</b> Apna Gmail/ broker password ya OTP kabhi kisi ko na do — na AI ko, na kisi website ko. Ye app sirf API key leta hai; password/OTP kabhi nahi maangta.
     </div>
 
     <div id="loginBox" class="hidden">
@@ -290,7 +291,18 @@
     }
     api('/api/ai/config', body).then(function (d) {
       render(d.providers || []);
-      note(clear ? 'Key removed: ' + id : 'Saved: ' + id, clear ? 'note' : 'ok');
+      if (clear) { note('Key removed: ' + id, 'note'); return; }
+      // v203: SAVE ke turant baad khud test karo — user ko alag TEST dabane ki zarurat nahi.
+      var out = document.querySelector('[data-testout="' + id + '"]');
+      if (out) { out.className = 'test'; out.textContent = 'Saved — testing ' + id + '…'; }
+      note('Saved: ' + id + ' — testing key…', 'note');
+      return api('/api/ai/test', { id: id }).then(function (td) {
+        if (out) { out.className = 'test ok'; out.textContent = '✓ WORKING: ' + td.name + ' (' + td.model + ') → ' + td.view + ' ' + td.confidence + '% · ' + (td.reason || ''); }
+        note('✓ ' + td.name + ' WORKING hai. AI WORK ROUND (har 5 min) ise stock + crypto + evolution me automatically kaam dega.', 'ok');
+      }).catch(function (te) {
+        if (out) { out.className = 'test err'; out.textContent = 'Saved, but test failed: ' + te.message; }
+        note('Key saved, lekin test failed: ' + te.message + ' — key/model check karo ya doosri key try karo.', 'err');
+      });
     }).catch(function (e) {
       note('Save failed: ' + e.message, 'err');
     }).then(function () { b.disabled = false; });
