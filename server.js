@@ -7920,6 +7920,17 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+/* Server outbound IP — needed to whitelist in CoinDCX API key settings. */
+app.get('/api/my-ip', async (req, res) => {
+  try {
+    const r = await fetch('https://api.ipify.org?format=json', { signal: AbortSignal.timeout(8000) });
+    const j = await r.json().catch(() => ({}));
+    res.json({ ok: true, ip: j.ip || '', note: 'Add this IP to your CoinDCX API key IP whitelist (or leave whitelist empty if CoinDCX allows).' });
+  } catch (e) {
+    res.json({ ok: false, ip: '', error: 'Could not detect outbound IP: ' + (e && e.message || e) });
+  }
+});
+
 app.get('/api/admin/refresh', (req, res) => {
   try {
     cache.clear();
