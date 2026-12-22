@@ -52,15 +52,19 @@
   <div class="card">
     <h1>CONNECT THE AIs YOU HAVE</h1>
     <p class="sub">
-      Paste a key for any AI you already pay for. Every connected AI is asked before each entry and again by
-      <b>AI SEARCH</b> (above the AI TRADE switch) to pick today's best stock / option / crypto idea.
+      Paste a key for any AI you already have. Every connected AI is shown by name on the Trading tab (stock + crypto sides),
+      debates every entry in <b>2 rounds</b> (Round 1 independent vote → Round 2 reads the other AIs and replies with its final vote)
+      and is asked by <b>AI SEARCH</b> (above the AI TRADE switch) to pick today's best stock / option / crypto idea.
       No key = that AI is skipped. Nothing is faked. Keys are stored on this server only and are never shown again.<br><br>
+      <b>Supported:</b> OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Sarvam, Kisan, xAI Grok, OpenRouter, Groq, Together,
+      Perplexity, Mistral AI, Alibaba Qwen. Free keys exist for Gemini (Google AI Studio), Groq and OpenRouter's free models.<br>
       <b>One key, many AIs:</b> OpenRouter gives GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon,
       Grok 4.7 and Llama with ONE key. Type several model names separated by commas in the Model box —
       each one is asked separately and counts as its own voter.<br>
       <b>Model names checked on the official pages (Dec 2026):</b> OpenAI <code>gpt-6.3-astra</code>, <code>gpt-4o</code>, <code>o1</code>;
       Anthropic <code>claude-fable-5-2</code>, <code>claude-opus-5-5</code>; Google <code>gemini-4-neon</code>, <code>gemini-4-carbon</code>;
-      xAI <code>grok-4.7</code>; OpenRouter <code>openai/gpt-6.3-astra</code>, <code>anthropic/claude-fable-5.2</code>,
+      xAI <code>grok-4.7</code>; Perplexity <code>sonar-pro</code>; Mistral <code>mistral-large-latest</code>; Qwen <code>qwen-plus</code>;
+      OpenRouter <code>openai/gpt-6.3-astra</code>, <code>anthropic/claude-fable-5.2</code>,
       <code>anthropic/claude-opus-5.5</code>, <code>google/gemini-4-neon</code>, <code>google/gemini-4-carbon</code>,
       <code>x-ai/grok-4.7</code>, <code>meta-llama/llama-3.1-70b-instruct</code>.
       <b>TradingAgents / AI Hedge Fund</b> are open-source agent frameworks (not one-call APIs) — this app's own
@@ -97,6 +101,17 @@
       <option value="google/gemini-4-carbon"></option>
       <option value="x-ai/grok-4.7"></option>
       <option value="openai/gpt-4o"></option>
+      <option value="sonar-pro"></option>
+      <option value="sonar"></option>
+      <option value="mistral-large-latest"></option>
+      <option value="mistral-medium-latest"></option>
+      <option value="mistral-small-latest"></option>
+      <option value="qwen-max"></option>
+      <option value="qwen-plus"></option>
+      <option value="qwen-turbo"></option>
+      <option value="deepseek-chat"></option>
+      <option value="deepseek-reasoner"></option>
+      <option value="sarvam-m"></option>
     </datalist>
     <div id="msg" class="msg"></div>
     <div class="btns">

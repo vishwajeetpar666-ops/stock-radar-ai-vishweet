@@ -26,7 +26,7 @@
     stmtOpen: false, stmtKind: '',
     fundsMsg: '', fundsAmt: '',
     selfUpd: null, selfUpdAt: 0,
-    aiSearch: null, aiSearchBusy: false,
+    aiSearch: null, aiSearchBusy: false, aiDebateBusy: false, cryptoDebateBusy: false,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null, cxPick: '',
     upxSetup: false, upx2Setup: false,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
@@ -210,17 +210,24 @@
     const o = T.oauth;
     if (!o) return '';
     const name = o.broker === 'kite' ? 'Zerodha Kite' : 'Upstox';
-    const expected = location.origin + '/api/' + o.broker + '/callback';
+    const savedRedir = o.broker === 'kite'
+      ? ((T.upx && T.upx.upstox && T.upx.upstox.redirectUrl) || '')
+      : ((T.upx2 && T.upx2.upstox && T.upx2.upstox.redirectUrl) || '');
+    const expected = savedRedir || (location.origin + '/api/' + o.broker + '/callback');
+    const consoleUrl = o.broker === 'kite' ? 'https://developers.kite.trade' : 'https://account.upstox.com/developer/apps';
     if (o.res === 'ok') {
-      return `<div class="tr-oauth ok"><b>${name} connected ✓</b> Your broker login finished on ${name}'s own page. Enter your gate details below once to open Trading — your ${name} account stays connected.</div>`;
+      return `<div class="tr-oauth ok"><b>${name} connected ✓</b> Your broker login finished on ${name}'s own page. Enter your gate details below once to open Trading — your ${name} account stays connected. Every AI vote and auto trade now uses this account.</div>`;
     }
     if (o.res === 'fail') {
       return `<div class="tr-oauth bad"><b>${name} login did not finish.</b> ${E(o.why || 'Unknown error')}
-        <div class="tr-oauth-url">The Redirect URL in your ${name} app must be exactly <code>${E(expected)}</code>
-        <button class="tr-mini" id="trGateCopyRedir" type="button" data-copy-url="${E(expected)}">COPY</button></div></div>`;
+        <div class="tr-oauth-url">Check in your ${name} app console (<a href="${consoleUrl}" target="_blank" rel="noopener">OPEN CONSOLE ↗</a>):
+        1) Redirect URL is exactly <code>${E(expected)}</code> <button class="tr-mini" id="trGateCopyRedir" type="button" data-copy-url="${E(expected)}">COPY</button>
+        2) API key &amp; secret pasted here are from the same app
+        3) The app is active / subscribed, then press CONNECT again.</div></div>`;
     }
-    return `<div class="tr-oauth warn"><b>${name} login was not completed.</b> If you cancelled, press LOGIN again. If you did log in, check that the Redirect URL in your ${name} app is exactly <code>${E(expected)}</code>
-      <button class="tr-mini" id="trGateCopyRedir" type="button" data-copy-url="${E(expected)}">COPY</button></div>`;
+    return `<div class="tr-oauth warn"><b>${name} login was not completed.</b> If you cancelled, press CONNECT again. If you did log in, check that the Redirect URL in your ${name} app is exactly <code>${E(expected)}</code>
+      <button class="tr-mini" id="trGateCopyRedir" type="button" data-copy-url="${E(expected)}">COPY</button>
+      · <a href="${consoleUrl}" target="_blank" rel="noopener">OPEN ${name.toUpperCase()} CONSOLE ↗</a></div>`;
   }
 
   /* Trading tab lock: full login (email + mobile + password) and then
@@ -665,7 +672,8 @@
           <div class="tr-actions" style="margin-top:8px">
             <button class="tr-btn" id="trUpxConnect" type="button">CONNECT KITE</button>
           </div>
-          <div class="tr-note" style="margin-top:6px">First time only: Kite needs a one-time API key from <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> (Kite Connect subscription). CONNECT will ask for it once.</div>${msg}`;
+          <div class="tr-note" style="margin-top:5px">Redirect URL for this site (paste it in your Kite app): <code>${E((k.redirectUrl || (location.origin + '/api/kite/callback')))}</code> <button class="tr-mini" type="button" data-copy-redir="/api/kite/callback">COPY</button> · <a href="https://developers.kite.trade" target="_blank" rel="noopener">OPEN KITE APP CONSOLE ↗</a></div>
+          <div class="tr-note" style="margin-top:5px">First time only: Kite needs a one-time API key from <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> (Kite Connect subscription). CONNECT will ask for it once. No API can connect with only a login ID / password — the broker's API key is required.</div>${msg}`;
         return;
       }
       body.innerHTML = `
@@ -678,6 +686,10 @@
         <div class="tr-auto-grid" style="margin-top:8px">
           <label>API key<input id="trUpxKey" autocomplete="off" placeholder="kite api key"></label>
           <label>API secret<input id="trUpxSecret" type="password" autocomplete="off" placeholder="api secret"></label>
+        </div>
+        <div class="tr-auto-grid" style="margin-top:6px">
+          <label>Redirect URL in your Kite app (optional — only if you set a different one there)<input id="trUpxRedir" autocomplete="off" placeholder="${E(location.origin + '/api/kite/callback')}"></label>
+          <label>&nbsp;</label>
         </div>
         <div class="tr-actions" style="margin-top:8px">
           <button class="tr-btn" id="trUpxSave" type="button">SAVE &amp; CONNECT TO KITE</button>
@@ -751,7 +763,8 @@
           <div class="tr-actions" style="margin-top:8px">
             <button class="tr-btn" id="trUpx2Connect" type="button">CONNECT UPSTOX</button>
           </div>
-          <div class="tr-note" style="margin-top:6px">First time only: Upstox needs a one-time API key from <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> (free app). CONNECT will ask for it once.</div>${msg}`;
+          <div class="tr-note" style="margin-top:5px">Redirect URL for this site (paste it in your Upstox app): <code>${E((k.redirectUrl || (location.origin + '/api/upstox/callback')))}</code> <button class="tr-mini" type="button" data-copy-redir="/api/upstox/callback">COPY</button> · <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">OPEN UPSTOX APP CONSOLE ↗</a></div>
+          <div class="tr-note" style="margin-top:5px">First time only: Upstox needs a one-time API key from <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> (free app). CONNECT will ask for it once. No API can connect with only a login ID / password — the broker's API key is required.</div>${msg}`;
         return;
       }
       body.innerHTML = `
@@ -760,10 +773,14 @@
           Then press <b>SAVE &amp; CONNECT</b> — Upstox's own login page opens, you log in there, and you come straight back here connected.
           This app never sees or stores your Upstox password, PIN or TOTP.
         </div>
-        <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/upstox/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/upstox/callback">COPY</button></div>
+        <div class="tr-note" style="margin-top:5px">Redirect URL for this site: <code>${E(location.origin + '/api/upstox/callback')}</code> <button class="tr-mini" type="button" data-copy-redir="/api/upstox/callback">COPY</button> · <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">OPEN UPSTOX APP CONSOLE ↗</a></div>
         <div class="tr-auto-grid" style="margin-top:8px">
           <label>API key<input id="trUpx2Key" autocomplete="off" placeholder="upstox api key"></label>
           <label>API secret<input id="trUpx2Secret" type="password" autocomplete="off" placeholder="api secret"></label>
+        </div>
+        <div class="tr-auto-grid" style="margin-top:6px">
+          <label>Redirect URL in your Upstox app (optional — only if you set a different one there)<input id="trUpx2Redir" autocomplete="off" placeholder="${E(location.origin + '/api/upstox/callback')}"></label>
+          <label>&nbsp;</label>
         </div>
         <div class="tr-actions" style="margin-top:8px">
           <button class="tr-btn" id="trUpx2Save" type="button">SAVE &amp; CONNECT TO UPSTOX</button>
@@ -942,14 +959,19 @@
     pill.textContent = auto.on ? 'AUTO ON' : coins.length ? 'LIVE' : '…';
     const msg = T.cryptoMsg ? `<div class="tr-note" style="margin-top:6px">${E(T.cryptoMsg)}</div>` : '';
     if (!coins.length) {
-      body.innerHTML = `<div class="tr-empty">Loading crypto prices…</div>${msg}`;
+      const na = (T.cryptoAuto && Array.isArray(T.cryptoAuto.ai) && T.cryptoAuto.ai.length) ? T.cryptoAuto.ai : ((T.brain && Array.isArray(T.brain.ai)) ? T.brain.ai : []);
+      body.innerHTML = `<div class="tr-empty">Loading crypto prices…</div>
+        <div class="br-sec">CRYPTO AI SABHA · EVERY AI BY NAME</div>
+        <div class="br-chips">${aiRosterChips(na)}</div>${msg}`;
       return;
     }
     const sort = T.cryptoSort || 'cap';
     const q = String(T.cryptoQ || '').trim().toLowerCase();
     const sig = JSON.stringify([b.at || 0, T.cryptoSel || '', sort, q, auto.on ? 1 : 0,
       auto.open ? { s: auto.open.sym, p: auto.open.pnlPct, u: auto.open.pnlUsd, i: auto.open.pnlInr, l: auto.open.last, k: auto.open.lockPct, pk: auto.open.peakPct, r: auto.open.real ? 1 : 0, e: auto.open.exitPending ? 1 : 0, n: auto.open.notional, c: auto.open.notionalCcy } : null,
-      auto.pnl || null, (auto.closed || []).length, T.cryptoMsg || '', T.busy ? 1 : 0]);
+      auto.pnl || null, (auto.closed || []).length, T.cryptoMsg || '', T.busy ? 1 : 0,
+      (auto.ai || []).filter(x => x.configured).length, (auto.ai || []).map(x => (x.configured ? 1 : 0) + (x.label || x.name)).join(','),
+      auto.aiDebate && auto.aiDebate.at, auto.aiDebate && auto.aiDebate.ok, (auto.aiVotes || []).length, T.cryptoDebateBusy ? 1 : 0]);
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     const upN = coins.filter(c => (c.changePct || 0) > 0).length;
@@ -1047,6 +1069,30 @@
         </div>`;
         }).join('') : '<div class="tr-note" style="margin-top:3px">No crypto trade booked yet today. When a crypto position exits (target / stop / trail / profit lock / 23:30 IST daily close), its exact profit or loss appears here.</div>'}
       </div>`;
+    const crAi = Array.isArray(auto.ai) && auto.ai.length ? auto.ai : ((T.brain && Array.isArray(T.brain.ai)) ? T.brain.ai : []);
+    const crCfg = crAi.filter(x => x.configured).length;
+    const crDb = auto.aiDebate || (auto.open && auto.open.aiDebate) || null;
+    const crVotes = Array.isArray(auto.aiVotes) && auto.aiVotes.length ? auto.aiVotes : ((auto.open && Array.isArray(auto.open.aiVotes)) ? auto.open.aiVotes : []);
+    const crCan = !!(T.auth && T.auth.authenticated && T.reauthed);
+    const crRosterRows = crAi.map(p => {
+      const pill = p.configured ? '<span class="tr-pill on">READY</span>' : '<span class="tr-pill off">NO KEY</span>';
+      return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') + ' · votes on crypto too' : 'key nahi hai — /aisetup par daalo (free: Gemini, Groq, OpenRouter)'}</em></div>`;
+    }).join('');
+    const crVoteRows = crVotes.map(v => {
+      const cls = v.view === 'BUY' ? 'on' : v.view === 'SELL' ? 'off' : 'warn';
+      const r1 = v.r1 && v.r1 !== v.view ? `R1 ${E(v.r1)} ${E(String(v.r1Confidence || 0))}% → ` : '';
+      return `<div class="br-vote"><b>${E(v.name)}</b><span class="tr-pill ${cls}">${r1}${E(v.view)} ${E(String(v.confidence || 0))}%</span><em>${E(String(v.reply || v.reason || '').slice(0, 190))}</em></div>`;
+    }).join('');
+    const cryptoAiBlock = `<div class="cr-ai" style="margin-top:9px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)">
+      <div class="br-sec">CRYPTO AI SABHA · EVERY AI BY NAME <small>${crCfg ? crCfg + ' AI connected' : 'no AI keys'}</small></div>
+      <div class="tr-note" style="margin-bottom:5px">Stock ki tarah crypto par bhi har configured AI ka naam yahan live dikhta hai. Crypto BUY se pehle sab AI 2 round debate karte hain (Round 1 alag vote, Round 2 ek doosre ko reply + final vote) — koi AI confirm na kare to trade block ho jaati hai.</div>
+      <div class="br-chips" style="margin-bottom:5px">${aiRosterChips(crAi)}</div>
+      <div class="br-votes">${crRosterRows || '<div class="tr-empty">AI list loading…</div>'}</div>
+      <div class="tr-actions" style="margin:6px 0">
+        <button class="tr-btn ghost" id="trCryptoDebate" type="button"${crCan && !T.cryptoDebateBusy ? '' : ' disabled'}>${T.cryptoDebateBusy ? 'CRYPTO AI SABHA DEBATING…' : 'ASK ALL AIs NOW · CRYPTO DEBATE'}</button>
+      </div>
+      ${crDb ? aiDebateBody(crDb) : (crVoteRows ? `<div class="br-votes">${crVoteRows}</div>` : `<div class="tr-note">${crCfg ? 'Abhi tak koi crypto AI debate save nahi hui — button dabao ya CRYPTO AUTO on karo.' : 'AI keys nahi hain — /aisetup par key daalo taaki saare AI crypto par bhi vote karein.'}</div>`)}
+    </div>`;
     const log = (auto.log || []).slice(-3).reverse().map(l => `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('');
     body.innerHTML = `
       <div class="cr-top">
@@ -1056,6 +1102,7 @@
       ${crPnl}
       ${budgetLine}
       ${open}
+      ${cryptoAiBlock}
       ${crClosed}
       <div class="cr-detail">
         <div class="cr-detail-h">
@@ -1446,6 +1493,50 @@
      Shows the top pick, confidence, every factor (+/- points), indicators,
      news, sector, market regime, Vishwajeet model, backtest and AI votes.
      ==================================================================== */
+  /* ---------------- AI SABHA helpers (every AI's name, vote, reply) ----------------
+     The trading UI shows every configured AI by name on BOTH sides: the stock /
+     option AI BRAIN and the crypto panel. Each vote carries the AI's round-1
+     view, its reply to the other AIs (round 2) and its final view. */
+  function aiRosterChips(list) {
+    const arr = Array.isArray(list) ? list : [];
+    if (!arr.length) return '<span class="tr-mini">No AI list loaded yet.</span>';
+    return arr.map(p => {
+      const nm = p.configured ? (p.label || p.name) : p.name;
+      return `<span class="tr-mini${p.configured ? ' on' : ''}" title="${E(p.configured ? (p.label || p.name) + ' · model: ' + (p.model || '') : 'No key saved — add a key on /aisetup (free options exist)')}">${E(nm)}${p.configured ? ' ✓' : ' · NO KEY'}</span>`;
+    }).join(' ');
+  }
+  function aiDebateBody(d) {
+    if (!d) return '';
+    const r1 = Array.isArray(d.round1) ? d.round1 : [];
+    const fin = Array.isArray(d.final) ? d.final : [];
+    const ok1 = r1.filter(p => p.ok);
+    const finalBy = new Map(fin.map(v => [v.id, v]));
+    const rows = ok1.map(p => {
+      const v = finalBy.get(p.id) || {};
+      const fv = v.view || p.view || 'WAIT';
+      const fc = v.confidence != null ? v.confidence : (p.confidence || 0);
+      const changed = !!(v.changed || (p.view && v.view && p.view !== v.view));
+      const cls = fv === 'BUY' ? 'on' : fv === 'SELL' ? 'off' : 'warn';
+      const why = v.reason || p.reason || '';
+      const reply = v.reply || '';
+      const msg = reply ? ('"' + reply + '"' + (why && why !== reply ? ' — ' + why : '')) : why;
+      const pill = changed
+        ? `<span class="tr-pill warn">R1 ${E(p.view)} ${E(String(p.confidence || 0))}% → ${E(fv)} ${E(String(fc))}%</span>`
+        : `<span class="tr-pill ${cls}">${E(fv)} ${E(String(fc))}%</span>`;
+      const why1 = p.reason && changed && p.reason !== why ? `round 1: "${E(String(p.reason).slice(0, 110))}" · ` : '';
+      return `<div class="br-vote"><b>${E(p.name)}</b>${pill}<em>${why1}${msg ? E(String(msg).slice(0, 220)) : '—'}</em></div>`;
+    }).join('');
+    const errors = (d.errors || []).length
+      ? `<div class="tr-note" style="margin-top:4px">No answer: ${E((d.errors || []).join(' · ').slice(0, 260))}</div>` : '';
+    const changedN = (d.changed || []).length ? ` · view changed after hearing others: <b>${E((d.changed || []).join(', '))}</b>` : '';
+    const cons = d.consensus ? ` · weighted consensus <b>${E(d.consensus.view)} ${E(String(d.consensus.confidence))}%</b>` : '';
+    const status = d.ok === false ? ' · <span class="down">BLOCKED</span>' : d.ok ? ' · <span class="up">CONFIRMED</span>' : '';
+    return `<div class="tr-note" style="margin-bottom:5px"><b>${E(d.symbol || '')} ${E(d.decision || '')}</b> · ${tm(d.at)} · ${E(String(d.rounds || 1))} round${(d.rounds || 1) > 1 ? 's' : ''}${status}${changedN}${cons}${d.note ? ' · ' + E(d.note) : ''}</div>
+      ${rows ? `<div class="br-votes">${rows}</div>` : ''}
+      ${ok1.length > 1 ? '<div class="tr-note" style="margin-top:4px">Round 1: every AI answered alone. Round 2: each AI read the others and replied above before its final vote. Opinions only — stop-loss and daily loss cap always win.</div>' : ''}
+      ${errors}`;
+  }
+
   function renderBrain() {
     const pill = $('trBrainPill'), body = $('trBrainBody');
     if (!pill || !body) return;
@@ -1457,11 +1548,25 @@
     pill.className = 'tr-pill ' + (top ? (top.decision === 'LONG' ? 'on' : top.decision === 'SHORT' ? 'off' : 'warn') : '');
     pill.textContent = top ? (top.decision === 'LONG' ? 'BULLISH SETUP' : top.decision === 'SHORT' ? 'BEARISH SETUP' : 'SCANNING') : 'WAITING';
     const srch = T.aiSearch || b.aiSearch || null;
-    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, top && top.movePotentialPct, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, auto.pnl && auto.pnl.total, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length, T.aiVotes && T.aiVotes.symbol, T.aiVotes && T.aiVotes.consensus && T.aiVotes.consensus.view, (T.aiVotes && T.aiVotes.providers || []).length, srch && srch.at, srch && srch.best && srch.best.symbol, srch && srch.candidates && srch.candidates.length, srch && srch.available]);
+    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, top && top.movePotentialPct, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, auto.pnl && auto.pnl.total, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length, (b.ai || []).map(x => (x.configured ? 1 : 0) + (x.label || x.name)).join(','), T.aiVotes && T.aiVotes.symbol, T.aiVotes && T.aiVotes.consensus && T.aiVotes.consensus.view, (T.aiVotes && T.aiVotes.providers || []).length, srch && srch.at, srch && srch.best && srch.best.symbol, srch && srch.candidates && srch.candidates.length, srch && srch.available, b.aiDebate && b.aiDebate.at, b.aiDebate && b.aiDebate.ok, T.aiDebateBusy ? 1 : 0]);
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     if (!top) {
+      const noAiList = Array.isArray(b.ai) ? b.ai : [];
+      const noAiCfg = noAiList.filter(x => x.configured).length;
+      const noDb = b.aiDebate || null;
+      const noCan = !!(T.auth && T.auth.authenticated && T.reauthed);
+      const noRoster = noAiList.map(p => {
+        const pill = p.configured ? '<span class="tr-pill on">READY</span>' : '<span class="tr-pill off">NO KEY</span>';
+        return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') : 'key nahi hai — /aisetup par daalo (free: Gemini, Groq, OpenRouter)'}</em></div>`;
+      }).join('');
       body.innerHTML = `<div class="tr-empty">The AI is waiting for the first market scan. It scans NSE + BSE automatically every 45 seconds during market hours (pre-market from 8:00 IST).</div>
+        <div class="br-sec">AI SABHA — EVERY AI BY NAME <small>${noAiCfg ? noAiCfg + ' AI connected' : 'no AI keys'}</small></div>
+        <div class="br-chips" style="margin-bottom:5px">${aiRosterChips(noAiList)}</div>
+        <div class="br-votes">${noRoster || '<div class="tr-empty">AI list loading…</div>'}</div>
+        <div class="br-sec">AI SABHA — LIVE COMMITTEE DEBATE</div>
+        <div class="tr-actions" style="margin-bottom:6px"><button class="tr-btn ghost" id="trAiDebate" type="button"${noCan && !T.aiDebateBusy ? '' : ' disabled'}>${T.aiDebateBusy ? 'AI SABHA DEBATING…' : 'ASK ALL AIs NOW · STOCK DEBATE'}</button></div>
+        ${noDb ? aiDebateBody(noDb) : `<div class="tr-note">${noAiCfg ? 'Market scan ka intezaar hai — jald hi AI SABHA debate shuru hogi.' : 'Pehle /aisetup par AI key daalo (free: Gemini, Groq, OpenRouter).'}</div>`}
         <div class="tr-note" style="margin-top:7px">Engine: EMA 9/20/50/200 · Supertrend · MACD · RSI · Stochastic · Bollinger · ADX · ATR · OBV · volume surge · 20-bar breakout · 52-week high/low · relative strength vs NIFTY · candlestick patterns (hammer, engulfing, marubozu, stars) · news sentiment · sector strength · market regime · Vishwajeet model · backtest · learning from closed trades.</div>`;
       return;
     }
@@ -1519,7 +1624,7 @@
       const rows = sc.map(c => {
         const cons = c.consensus;
         const isBest = srch.best && srch.best.symbol === c.symbol;
-        const vs = (c.votes || []).map(v => `<span class="br-sv" title="${E(v.reason || '')}">${E(String(v.name || '').split(' · ').pop())} <b class="${v.view === 'BUY' ? 'up' : v.view === 'SELL' ? 'down' : ''}">${E(v.view)} ${E(String(v.confidence))}%</b>${v.best ? ' ★' : ''}</span>`).join('');
+        const vs = (c.votes || []).map(v => `<span class="br-sv" title="${E(v.reason || '')}">${E(v.name || '')} <b class="${v.view === 'BUY' ? 'up' : v.view === 'SELL' ? 'down' : ''}">${E(v.view)} ${E(String(v.confidence))}%</b>${v.best ? ' ★' : ''}</span>`).join('');
         return `<div class="br-sr${isBest ? ' best' : ''}">
           <div class="br-sr-h"><b>${isBest ? '★ ' : ''}${E(c.symbol)}</b><span class="ex">${E(c.exchange)}</span><span class="side ${c.decision === 'LONG' ? 'long' : 'short'}">${E(c.decision)}</span><span class="br-sr-c">${E(c.kind === 'CRYPTO' ? 'CRYPTO' : 'STOCK')} · quant ${E(String(c.conf || 0))}%${cons ? ' · AI ' + E(cons.view) + ' ' + E(String(cons.confidence)) + '%' : ''}${c.aiAgree === false ? ' · <em class="down">AIs disagree</em>' : ''}</span></div>
           <div class="br-sr-v">${vs || '<em>no AI vote</em>'}</div>
@@ -1541,7 +1646,7 @@
       if (!p.configured) pill = '<span class="tr-pill off">NO KEY</span>';
       else if (sp) pill = sp.ok ? `<span class="tr-pill on">${E(sp.best || '—')} ${E(String(sp.confidence || 0))}%</span>` : '<span class="tr-pill warn">ERROR</span>';
       else pill = '<span class="tr-pill warn">READY</span>';
-      return `<div class="br-vote"><b>${E(p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') : 'key nahi hai — /aisetup par daalo'}</em></div>`;
+      return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') : 'key nahi hai — /aisetup par daalo (free options: Gemini, Groq, OpenRouter)'}</em></div>`;
     }).join('');
     const notApiRows = [
       ['TradingAgents', 'open-source framework (GitHub) — API nahi, direct call nahi ho sakta'],
@@ -1563,6 +1668,15 @@
     const trackBlock = `<div class="br-sec">AI TRACK RECORD — WHICH AI HAS BEEN RIGHT</div>
       <div class="tr-note" style="margin-bottom:5px">Har closed trade ke baad app check karti hai ki kaun sa AI sahi tha. Jo AI zyada baar sahi hota hai uska vote zyada weight paata hai (×0.7–×1.3).</div>
       <div class="br-votes">${statRows || '<div class="tr-empty">Abhi koi AI vote wala trade close nahi hua — pehla trade band hone par yahan track record dikhega.</div>'}</div>`;
+    const db = b.aiDebate || null;
+    const canDebate = !!(T.auth && T.auth.authenticated && T.reauthed);
+    const debateBlock = `<div class="br-sec">AI SABHA — LIVE COMMITTEE DEBATE <small>all AIs talk before any trade</small></div>
+      <div class="tr-note" style="margin-bottom:5px">Har trade se pehle jitne bhi AI configured hain, sab 2 round me baat karte hain: <b>Round 1</b> har AI alag se vote deta hai, <b>Round 2</b> har AI doosre AIs ka jawab padh kar unko reply karta hai aur apna final vote deta hai. Neeche pichhli debate ka record hai.</div>
+      <div class="br-chips" style="margin-bottom:5px">${aiRosterChips(aiList)}</div>
+      <div class="tr-actions" style="margin-bottom:6px">
+        <button class="tr-btn ghost" id="trAiDebate" type="button"${canDebate && !T.aiDebateBusy ? '' : ' disabled'}>${T.aiDebateBusy ? 'AI SABHA DEBATING…' : 'ASK ALL AIs NOW · STOCK DEBATE'}</button>
+      </div>
+      ${db ? aiDebateBody(db) : `<div class="tr-note">Abhi koi AI SABHA debate save nahi hui. ${aiCfg.length ? aiCfg.length + ' AI(s) connected — button dabao ya AI TRADE ON karo.' : 'Pehle /aisetup par AI key daalo (free: Gemini, Groq, OpenRouter).'}</div>`}`;
     const noAiBanner = aiCfg.length ? '' : `<div class="tr-warn" style="margin-bottom:7px"><b>AI KEYS NAHI HAIN:</b> abhi koi AI (GPT / Claude / Gemini / Grok / Llama) vote nahi kar raha — sirf built-in quant engine chal raha hai. <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a></div>`;
     body.innerHTML = `
       ${noAiBanner}
@@ -1590,6 +1704,7 @@
       <div class="br-chips">${chips}</div>
       ${others ? `<div class="br-sec">TOP PICKS FOR TODAY · MORE CANDIDATES</div><div class="br-others">${others}</div>` : ''}
       ${searchBlock}
+      ${debateBlock}
       ${voterBlock}
       ${trackBlock}
       <div class="br-sec">AI VOTES ON THIS PICK</div>
@@ -1851,7 +1966,7 @@
       T.crypto = null; T.cryptoAuto = null;
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
       T.brain = null; T.brainAt = 0; T.aiVotes = null; T.aiVotesAt = 0; T.aiVotesFor = '';
-      T.aiSearch = null; T.aiSearchBusy = false;
+      T.aiSearch = null; T.aiSearchBusy = false; T.aiDebateBusy = false; T.cryptoDebateBusy = false;
       T.stmtStock.data = null; T.stmtStock.at = 0; T.stmtStock.err = '';
       T.stmtCrypto.data = null; T.stmtCrypto.at = 0; T.stmtCrypto.err = '';
       T.stmtOpen = false; T.stmtKind = '';
@@ -1991,6 +2106,26 @@
       renderMain(); renderBrain();
       try { T.log = ((await apiGet('/api/trade/log')).items || []).slice().reverse(); renderLog(); } catch (e) { /* ignore */ }
     });
+    on('trBrainCard', 'click', async e => {
+      const btn = e.target.closest('#trAiDebate');
+      if (!btn) return;
+      if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+      if (T.aiDebateBusy) return;
+      T.aiDebateBusy = true;
+      renderBrain();
+      try {
+        const r = await post('/api/ai/debate', { kind: 'STOCK' });
+        if (T.brain) {
+          T.brain.aiDebate = r.debate;
+          if (r.gate && r.gate.votes) T.brain.aiVotes = r.gate.votes;
+        }
+        const voted = (r.debate && Array.isArray(r.debate.final)) ? r.debate.final.length : 0;
+        flash('AI SABHA debate done on ' + r.symbol + ' — ' + voted + ' AI(s) voted in ' + ((r.debate && r.debate.rounds) || 1) + ' round(s) · ' + (r.gate && r.gate.ok ? 'CONFIRMED' : 'BLOCKED') + '.', r.gate && r.gate.ok);
+      } catch (err) { flash('AI SABHA: ' + err.message, false); }
+      T.aiDebateBusy = false;
+      renderBrain();
+      try { T.log = ((await apiGet('/api/trade/log')).items || []).slice().reverse(); renderLog(); } catch (err) { /* ignore */ }
+    });
     on('trBasket', 'click', async () => {
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
       if (T.busy) return;
@@ -2033,6 +2168,26 @@
       if (cs) { T.cryptoSort = cs.dataset.csort; renderCrypto(); return; }
       const coin = e.target.closest('[data-coin]');
       if (coin) { T.cryptoSel = coin.dataset.coin; renderCrypto(); return; }
+      if (e.target.closest('#trCryptoDebate')) {
+        if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+        if (T.cryptoDebateBusy) return;
+        T.cryptoDebateBusy = true;
+        renderCrypto();
+        try {
+          const r = await post('/api/ai/debate', { kind: 'CRYPTO' });
+          T.cryptoAuto = Object.assign({}, T.cryptoAuto || {}, {
+            aiDebate: r.debate || null,
+            aiVotes: (r.gate && r.gate.votes) || []
+          });
+          const voted = (r.debate && Array.isArray(r.debate.final)) ? r.debate.final.length : 0;
+          T.cryptoMsg = 'Crypto AI SABHA done on ' + r.symbol + ' — ' + voted + ' AI(s) voted in ' + ((r.debate && r.debate.rounds) || 1) + ' round(s) · ' + (r.gate && r.gate.ok ? 'CONFIRMED' : 'BLOCKED') + '.';
+          flash(T.cryptoMsg, r.gate && r.gate.ok);
+        } catch (err) { T.cryptoMsg = 'CRYPTO AI SABHA: ' + err.message; flash(T.cryptoMsg, false); }
+        T.cryptoDebateBusy = false;
+        renderCrypto();
+        try { T.log = ((await apiGet('/api/trade/log')).items || []).slice().reverse(); renderLog(); } catch (err) { /* ignore */ }
+        return;
+      }
       if (e.target.closest('#trCryptoExit')) {
         if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
         if (T.busy) return;
@@ -2151,6 +2306,8 @@
             apiKey: (($('trUpxKey') || {}).value || '').trim(),
             apiSecret: (($('trUpxSecret') || {}).value || '').trim()
           };
+          const redir = (($('trUpxRedir') || {}).value || '').trim();
+          if (redir) body.redirectUrl = redir;
           if (!body.apiKey || !body.apiSecret) { T.upxMsg = 'API key and secret both needed.'; renderUpx(); return; }
           await post('/api/kite/config', body);
           T.upx = await apiGet('/api/kite/status');
@@ -2206,6 +2363,8 @@
             apiKey: (($('trUpx2Key') || {}).value || '').trim(),
             apiSecret: (($('trUpx2Secret') || {}).value || '').trim()
           };
+          const redir2 = (($('trUpx2Redir') || {}).value || '').trim();
+          if (redir2) body.redirectUrl = redir2;
           if (!body.apiKey || !body.apiSecret) { T.upx2Msg = 'API key and secret both needed.'; renderUpx2(); return; }
           await post('/api/upstox/config', body);
           T.upx2 = await apiGet('/api/upstox/status');
