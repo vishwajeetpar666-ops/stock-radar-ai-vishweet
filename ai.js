@@ -84,10 +84,10 @@ function friendlyName(id, model) {
    openai/gpt-6.3-astra, anthropic/claude-fable-5.2, anthropic/claude-opus-5.5,
    google/gemini-4-neon, google/gemini-4-carbon, x-ai/grok-4.7, meta-llama/llama-3.1-70b-instruct */
 const PRESETS = {
-  openai: ['gpt-6.3-astra', 'gpt-4o', 'o1'],
-  anthropic: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-3-5-sonnet-latest'],
-  gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-1.5-pro'],
-  xai: ['grok-4.7', 'grok-4.20', 'grok-2-latest'],
+  openai: ['gpt-6.3-astra', 'gpt-4o', 'o1', 'gpt-6.3-astra, gpt-4o'],
+  anthropic: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-3-5-sonnet-latest', 'claude-fable-5-2, claude-opus-5-5'],
+  gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-1.5-pro', 'gemini-4-neon, gemini-4-carbon'],
+  xai: ['grok-4.7', 'grok-4.20', 'grok-2-latest', 'grok-4.7, grok-4.20'],
   openrouter: [
     'openai/gpt-6.3-astra', 'anthropic/claude-fable-5.2', 'anthropic/claude-opus-5.5',
     'google/gemini-4-neon', 'google/gemini-4-carbon', 'x-ai/grok-4.7',
@@ -95,17 +95,17 @@ const PRESETS = {
   ],
   groq: ['llama-3.3-70b-versatile'],
   together: ['meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo'],
-  perplexity: ['sonar-pro', 'sonar'],
-  mistral: ['mistral-large-latest', 'mistral-medium-latest', 'mistral-small-latest'],
-  qwen: ['qwen-max', 'qwen-plus', 'qwen-turbo'],
-  deepseek: ['deepseek-chat'],
+  perplexity: ['sonar-pro', 'sonar', 'sonar-pro, sonar'],
+  mistral: ['mistral-large-latest', 'mistral-medium-latest', 'mistral-small-latest', 'mistral-large-latest, mistral-medium-latest'],
+  qwen: ['qwen-max', 'qwen-plus', 'qwen-turbo', 'qwen-max, qwen-plus'],
+  deepseek: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-chat, deepseek-reasoner'],
   sarvam: ['sarvam-m'],
   kisan: [],
-  cerebras: ['llama-3.3-70b', 'llama3.1-8b', 'qwen-3-32b', 'gpt-oss-120b'],
-  sambanova: ['Meta-Llama-3.3-70B-Instruct', 'DeepSeek-R1', 'Qwen2.5-72B-Instruct'],
+  cerebras: ['llama-3.3-70b', 'llama3.1-8b', 'qwen-3-32b', 'gpt-oss-120b', 'llama-3.3-70b, qwen-3-32b'],
+  sambanova: ['Meta-Llama-3.3-70B-Instruct', 'DeepSeek-R1', 'Qwen2.5-72B-Instruct', 'Meta-Llama-3.3-70B-Instruct, DeepSeek-R1'],
   huggingface: ['meta-llama/Llama-3.1-8B-Instruct', 'Qwen/Qwen2.5-72B-Instruct', 'deepseek-ai/DeepSeek-V3'],
-  github: ['openai/gpt-4o-mini', 'openai/gpt-4o', 'meta/Llama-3.3-70B-Instruct'],
-  cohere: ['command-r-plus', 'command-r', 'command-a-03-2025'],
+  github: ['openai/gpt-4o-mini', 'openai/gpt-4o', 'meta/Llama-3.3-70B-Instruct', 'openai/gpt-4o-mini, meta/Llama-3.3-70B-Instruct'],
+  cohere: ['command-r-plus', 'command-r', 'command-a-03-2025', 'command-r-plus, command-r'],
   fireworks: ['accounts/fireworks/models/llama-v3p3-70b-instruct', 'accounts/fireworks/models/deepseek-v3']
 };
 
