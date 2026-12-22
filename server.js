@@ -3498,6 +3498,59 @@ app.post('/api/ai/test', async (req, res) => {
   } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
+/* ONE-CLICK OPENROUTER CONNECT (OAuth PKCE, v204):
+   The owner clicks "CONNECT OPENROUTER" → OpenRouter's own login/authorize
+   page opens → after approval OpenRouter returns a code → the server swaps
+   it for an API key and saves it with Claude + GPT + Gemini + Grok + Llama
+   models. The app never sees the owner's OpenRouter password. */
+const OR_OAUTH = new Map();
+app.get('/api/ai/openrouter/start', (req, res) => {
+  try {
+    const crypto = require('crypto');
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+    const origin = proto + '://' + host;
+    const cb = origin + '/api/ai/openrouter/callback';
+    const verifier = crypto.randomBytes(48).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    const state = crypto.randomBytes(16).toString('hex');
+    const now = Date.now();
+    for (const [k, v] of OR_OAUTH) { if (now - v.at > 15 * 60 * 1000) OR_OAUTH.delete(k); }
+    OR_OAUTH.set(state, { verifier, at: now });
+    const url = 'https://openrouter.ai/auth?callback_url=' + encodeURIComponent(cb) +
+      '&code_challenge=' + encodeURIComponent(challenge) + '&code_challenge_method=S256&state=' + state;
+    res.redirect(url);
+  } catch (e) { res.redirect('/aisetup?openrouter=error'); }
+});
+app.get('/api/ai/openrouter/callback', async (req, res) => {
+  try {
+    const code = String(req.query.code || '');
+    const state = String(req.query.state || '');
+    let entry = OR_OAUTH.get(state) || null;
+    if (!entry) {
+      const now = Date.now();
+      let best = null;
+      for (const [k, v] of OR_OAUTH) { if (now - v.at < 15 * 60 * 1000 && (!best || v.at > best.v.at)) best = { k, v }; }
+      if (best) { entry = best.v; OR_OAUTH.delete(best.k); }
+    } else OR_OAUTH.delete(state);
+    if (!code || !entry) return res.redirect('/aisetup?openrouter=error');
+    const r = await fetch('https://openrouter.ai/api/v1/auth/keys', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, code_verifier: entry.verifier }),
+      signal: AbortSignal.timeout(20000)
+    });
+    const j = await r.json().catch(() => ({}));
+    const key = j && j.key ? String(j.key) : '';
+    if (!key) return res.redirect('/aisetup?openrouter=error');
+    AI.saveConfig('openrouter', {
+      key,
+      model: 'anthropic/claude-fable-5.2, anthropic/claude-opus-5.5, openai/gpt-6.3-astra, google/gemini-4-neon, x-ai/grok-4.7, meta-llama/llama-3.1-70b-instruct'
+    });
+    try { autoLog('OPENROUTER CONNECTED (1-click OAuth): key saved with Claude + GPT + Gemini + Grok + Llama models.'); saveAuto(); } catch (e2) { /* ignore */ }
+    res.redirect('/aisetup?openrouter=connected');
+  } catch (e) { res.redirect('/aisetup?openrouter=error'); }
+});
+
 /* ------------------------------------------------------------------
    ALL-AI SEARCH (AI SEARCH): every configured AI is asked for today's
    best idea from the live scan shortlist (stocks + options + crypto).
