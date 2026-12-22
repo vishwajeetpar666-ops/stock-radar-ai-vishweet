@@ -167,7 +167,7 @@ app.use((req, res, next) => {
     p.startsWith('/api/trade/') || p.startsWith('/api/ai/') || p.startsWith('/api/kite/') ||
     p.startsWith('/api/upstox/') || p.startsWith('/api/broker/') || p.startsWith('/api/crypto/auto') ||
     p.startsWith('/api/crypto/exchange') || p.startsWith('/api/report') || p.startsWith('/api/statement') ||
-    p === '/api/self-update/run';
+    p === '/api/self-update/run' || p === '/api/self-update/evolve';
   if (!protectedApi) return next();
   if (AUTH.checkReq(req)) return next();
   res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
@@ -8029,8 +8029,19 @@ async function selfLessons() {
       const prompt = 'You are the learning engine of an Indian stock + crypto trading app. Closed trades so far: ' + n + ', win rate ' + (st.winRate || 0) + '%, avg win ' + (st.avgWin || 0) + '%, avg loss ' + (st.avgLoss || 0) + '%. Recent trades: ' + (recent || 'none') + '. AI accuracy: ' + (aiLine || 'no AI votes yet') + '. Write 1 to 3 short lessons (max 120 chars each) that will be shown to all AI analysts before future trades so they avoid past mistakes. Plain lines only, one per line, no numbering, no markdown, never promise profit.';
       const rev = await AI.selfReview(prompt);
       if (rev && rev.ok) {
-        out = String(rev.text || '').split(/\r?\n/).map(s => s.replace(/^[\s\-*\d.)]+/, '').trim()).filter(s => s.length >= 8 && s.length <= 160).slice(0, 3);
-        if (out.length) by = 'ai:' + rev.provider;
+        // v200: every configured AI is asked; take up to 2 lessons from each AI
+        // (so one AI cannot crowd out the others) and keep the rest for later.
+        const cleanLine = s => String(s || '').replace(/^[\s\-*\d.)]+/, '').trim();
+        const lines = [];
+        const results = Array.isArray(rev.results) && rev.results.length ? rev.results.filter(r => r.ok && r.text) : [{ name: rev.provider, ok: true, text: rev.text }];
+        results.forEach(r => {
+          String(r.text || '').split(/\r?\n/).map(cleanLine).filter(s => s.length >= 8 && s.length <= 160).slice(0, 2).forEach(l => { if (!lines.includes(l)) lines.push(l); });
+        });
+        out = lines.slice(0, 6);
+        if (out.length) {
+          by = 'ai:' + (rev.provider || 'all').split(',')[0].trim() + (rev.answered > 1 ? ' +' + (rev.answered - 1) + ' more' : '');
+          selfLog('AI lessons answered by ' + (rev.answered || 1) + '/' + (rev.asked || cfg.length) + ' configured AI(s)');
+        }
       }
     } catch (e) { /* fall back to quant lessons */ }
   }
@@ -8085,6 +8096,232 @@ async function refreshScanUniverse() {
 }
 scanUniLoad();
 
+/* ------------------------------------------------------------------
+   AI EVOLUTION SABHA (v200): self-update by talking to ALL AIs.
+   Every 6 hours (and on the manual "ASK ALL AIs · SELF-UPDATE NOW"
+   button) every configured AI is asked for one concrete improvement idea
+   (Round 1). Every AI then reads all ideas, discusses and votes for the
+   best one (Round 2, accuracy-weighted). The winning idea is:
+     - auto-applied at runtime when it is a safe tuning parameter inside
+       hard bounds and/or a short lesson injected into every future AI prompt;
+     - saved to ROADMAP when it needs a code deploy (or is flagged high-risk /
+       unsafe) — the app cannot rewrite or push its own code, so code-level
+       ideas are advisory for the next deploy, never claimed as live.
+   Safety rules (stop-loss, daily loss cap, no leverage/derivatives/options
+   selling, no overnight crypto hold, no guaranteed profit) are never
+   applied even if an AI proposes breaking them.
+   ------------------------------------------------------------------ */
+const EVOLVE_PATH = path.join(__dirname, 'data', 'ai-evolve.json');
+const EVOLVE = { at: 0, winner: null, applied: null, appliedLesson: '', roadmap: [], last: null, history: [], byAi: {}, lastError: '' };
+function evolveLoad() {
+  try {
+    const j = JSON.parse(fs.readFileSync(EVOLVE_PATH, 'utf8'));
+    if (j && typeof j === 'object') {
+      EVOLVE.at = Number(j.at) || 0;
+      EVOLVE.winner = j.winner || null;
+      EVOLVE.applied = j.applied || null;
+      EVOLVE.appliedLesson = String(j.appliedLesson || '');
+      EVOLVE.roadmap = Array.isArray(j.roadmap) ? j.roadmap.slice(-40) : [];
+      EVOLVE.last = j.last || null;
+      EVOLVE.history = Array.isArray(j.history) ? j.history.slice(-10) : [];
+      EVOLVE.byAi = (j.byAi && typeof j.byAi === 'object') ? j.byAi : {};
+      EVOLVE.lastError = String(j.lastError || '');
+    }
+  } catch (e) { /* first run */ }
+}
+function evolveSave() {
+  try {
+    fs.mkdirSync(path.dirname(EVOLVE_PATH), { recursive: true });
+    fs.writeFileSync(EVOLVE_PATH, JSON.stringify({
+      at: EVOLVE.at, winner: EVOLVE.winner, applied: EVOLVE.applied, appliedLesson: EVOLVE.appliedLesson,
+      roadmap: (EVOLVE.roadmap || []).slice(-40), last: EVOLVE.last, history: (EVOLVE.history || []).slice(-10),
+      byAi: EVOLVE.byAi || {}, lastError: EVOLVE.lastError || '',
+      note: 'AI EVOLUTION SABHA: every configured AI proposes one improvement, all AIs discuss and vote, the winner is auto-applied when runtime-safe (tuning / lesson) and otherwise saved as roadmap for the next code deploy. The app cannot rewrite or push its own code.'
+    }, null, 2), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+/* Apply the winning proposal's tuning knobs inside hard safe bounds and in
+   small steps (same limits as selfAiTune) so one AI reply cannot swing the engine. */
+function selfApplyEvolutionParams(p, w) {
+  if (!p || typeof p !== 'object') return null;
+  const cur = selfTune();
+  const has = k => p[k] !== undefined && p[k] !== null && p[k] !== '' && isFinite(Number(p[k]));
+  if (!['minConf', 'trailGive', 'atrMin', 'stallMin', 'maxAtr'].some(has)) return null;
+  const next = Object.assign({}, cur);
+  if (has('minConf')) {
+    const raw = Math.round(Number(p.minConf));
+    if (raw > 0) next.minConf = cur.minConf === 0 ? Math.max(55, Math.min(80, raw))
+      : Math.max(55, Math.min(80, Math.max(cur.minConf - 8, Math.min(cur.minConf + 8, raw))));
+  }
+  if (has('trailGive')) next.trailGive = Math.max(0.25, Math.min(0.45, Math.max(cur.trailGive - 0.05, Math.min(cur.trailGive + 0.05, Number(p.trailGive)))));
+  if (has('atrMin')) next.atrMin = Math.max(0.5, Math.min(1.5, Math.max(cur.atrMin - 0.3, Math.min(cur.atrMin + 0.3, Number(p.atrMin)))));
+  if (has('stallMin')) next.stallMin = Math.max(20, Math.min(60, Math.max(cur.stallMin - 10, Math.min(cur.stallMin + 10, Math.round(Number(p.stallMin))))));
+  if (has('maxAtr')) next.maxAtr = Math.max(8, Math.min(15, Math.max(cur.maxAtr - 2, Math.min(cur.maxAtr + 2, Math.round(Number(p.maxAtr))))));
+  return selfApplyTune(next, 'evolution:' + String((w && w.by) || 'AI').slice(0, 40), String((w && w.title) || 'AI evolution') + ' — ' + String((w && w.change) || '').slice(0, 120));
+}
+let evolveBusy = null;
+async function selfEvolve() {
+  if (!AI.available().some(p => p.configured) || typeof AI.evolve !== 'function') return null;
+  if (evolveBusy) return evolveBusy;
+  evolveBusy = (async () => {
+    const st = LEARN.stats || {};
+    const ctx = {
+      tuning: selfTune(),
+      stats: { n: st.n || 0, winRate: st.winRate || 0, avgWin: st.avgWin || 0, avgLoss: st.avgLoss || 0, aiStats: st.aiStats || {} },
+      recent: (LEARN.trades || []).slice(-12).map(t => t.symbol + ' ' + t.side + ' ' + t.pnlPct + '%'),
+      lessons: (LESSONS.lessons || []).map(x => x.text || x).slice(-6),
+      cryptoAutoOn: !!CRYPTO_AUTO.on,
+      cryptoOpen: !!(CRYPTO_AUTO.open && CRYPTO_AUTO.open.short),
+      scanUniverse: (SCAN_UNI.symbols || []).length,
+      lastVersion: SELF.lastSha || '',
+      roadmap: (EVOLVE.roadmap || []).slice(-5).map(r => String(r.title || '')).filter(Boolean),
+      aiCount: AI.available().filter(p => p.configured).reduce((a, p) => a + (Number(p.voters) || 1), 0)
+    };
+    let ev;
+    try { ev = await AI.evolve(ctx); }
+    catch (e) {
+      EVOLVE.lastError = String((e && e.message) || e).slice(0, 200);
+      selfLog('AI evolution error: ' + EVOLVE.lastError);
+      try { autoLog('AI EVOLUTION error: ' + EVOLVE.lastError); } catch (e2) { /* ignore */ }
+      evolveSave();
+      return null;
+    }
+    if (!ev) return null;
+    EVOLVE.last = ev;
+    EVOLVE.at = ev.at || Date.now();
+    EVOLVE.lastError = '';
+    if (!ev.available) {
+      selfLog('AI EVOLUTION skipped — ' + (ev.note || 'no usable AI answer'));
+      evolveSave();
+      return ev;
+    }
+    (ev.proposals || []).forEach(p => {
+      if (!p || !p.id) return;
+      EVOLVE.byAi[p.id] = Object.assign({}, EVOLVE.byAi[p.id] || {}, { name: p.by || p.name || p.id, proposal: { at: ev.at, pid: p.pid, title: p.title } });
+    });
+    (ev.votes || []).forEach(v => {
+      if (!v || !v.ok || !v.id) return;
+      EVOLVE.byAi[v.id] = Object.assign({}, EVOLVE.byAi[v.id] || {}, { name: v.name || v.id, vote: { at: ev.at, vote: v.vote, confidence: v.confidence, reply: v.reply || '' } });
+    });
+    const w = ev.winner;
+    if (!w) {
+      selfLog('AI EVOLUTION SABHA: ' + (ev.proposals || []).length + ' idea(s) from ' + (ev.answered || 0) + ' AI(s), no winning vote — nothing applied');
+      try { autoLog('AI EVOLUTION: ' + (ev.proposals || []).length + ' proposal(s), no winning vote — kuch apply nahi hua.'); } catch (e2) { /* ignore */ }
+      evolveSave();
+      return ev;
+    }
+    let applied = { runtime: false, kind: 'roadmap', changed: [], text: '' };
+    const unsafe = !!w.unsafe;
+    const CODE_AREAS = ['ui', 'speed', 'data', 'other', 'architecture', 'code', 'frontend', 'backend'];
+    const codeish = CODE_AREAS.includes(String(w.area || '').toLowerCase()) ||
+      /\b(button|header|top bar|ui|screen|page|layout|css|html|cache|database|api endpoint|code|deploy|refactor|library|package|websocket|latency)\b/i.test(String(w.change || '') + ' ' + String(w.title || ''));
+    if (!unsafe && w.risk !== 'high' && !codeish) {
+      // 1) safe runtime tuning params
+      const changed = selfApplyEvolutionParams(w.params, w);
+      if (changed && changed.length) applied = { runtime: true, kind: 'tuning', changed, text: 'Tuning auto-applied: ' + changed.join(', ') };
+      // 2) the winning idea becomes a live lesson in every future AI prompt
+      const lessonText = String(w.lesson || w.change || w.title || '').trim().slice(0, 180);
+      if (lessonText) {
+        EVOLVE.appliedLesson = ('AI EVOLUTION (' + (w.by || 'AI') + '): ' + (w.title || '') + ' — ' + lessonText).slice(0, 230);
+        if (!applied.runtime) applied = { runtime: true, kind: 'lesson', changed: [], text: 'Adopted as a runtime lesson for every AI: ' + lessonText.slice(0, 140) };
+        else applied.text += ' · lesson injected into every AI prompt';
+      }
+    }
+    if (!applied.runtime) {
+      const why = unsafe ? 'flagged unsafe by safety filter — advisory only, NOT applied'
+        : w.risk === 'high' ? 'high risk — advisory only, NOT auto-applied'
+        : codeish ? 'code/UI-level idea — needs next code deploy, advisory only (app cannot rewrite/push its own code)'
+        : 'needs next code deploy — advisory only (app cannot rewrite/push its own code)';
+      applied = { runtime: false, kind: 'roadmap', changed: [], text: why };
+      const key = String(w.title || '').trim().toLowerCase();
+      const rm = (EVOLVE.roadmap || []).filter(x => String(x.title || '').trim().toLowerCase() !== key);
+      rm.push({ at: Date.now(), title: w.title, area: w.area, by: w.by, change: w.change, why: w.why, impact: w.impact, risk: w.risk, unsafe, status: why, pid: w.pid });
+      EVOLVE.roadmap = rm.slice(-40);
+    }
+    EVOLVE.winner = w;
+    EVOLVE.applied = applied;
+    EVOLVE.history = (EVOLVE.history || []).concat([{
+      at: ev.at, pid: w.pid, title: w.title, by: w.by, area: w.area, risk: w.risk,
+      runtime: !!applied.runtime, kind: applied.kind, text: applied.text,
+      votes: w.votes || 0, voteWeight: w.voteWeight || 0
+    }]).slice(-10);
+    selfLog('AI EVOLUTION SABHA: ' + (ev.proposals || []).length + ' idea(s) from ' + (ev.answered || 0) + ' AI(s), ' + (ev.votesCast || 0) + ' vote(s) — winner ' + w.by + ': "' + String(w.title || '').slice(0, 70) + '" → ' + String(applied.text).slice(0, 130));
+    try { autoLog('AI EVOLUTION SABHA: winner ' + w.by + ' — ' + w.title + ' → ' + applied.text); } catch (e2) { /* ignore */ }
+    evolveSave();
+    return ev;
+  })();
+  try { return await evolveBusy; } finally { evolveBusy = null; }
+}
+evolveLoad();
+
+/* EVERY AI AT WORK: shows each configured AI's latest work on stock /
+   option, crypto and AI evolution, and which configured AIs are still
+   idle (so the user can see nobody is sitting unused; idle AIs are asked
+   on the next scan / AI search / crypto tick / self-update). */
+function aiWorkStatus() {
+  const avail = AI.available();
+  const rows = [];
+  const ev = EVOLVE.last || null;
+  const stockDb = (LAST_AI_DEBATE && LAST_AI_DEBATE.kind !== 'CRYPTO') ? LAST_AI_DEBATE : STOCK_DEBATE;
+  const cryptoDb = CRYPTO_AUTO.lastDebate || ((LAST_AI_DEBATE && LAST_AI_DEBATE.kind === 'CRYPTO') ? LAST_AI_DEBATE : null);
+  const srch = LAST_AI_SEARCH || null;
+  avail.forEach(p => {
+    const vs = p.configured && Array.isArray(p.votersList) && p.votersList.length
+      ? p.votersList
+      : [{ id: p.id, name: p.label || p.name, model: p.model || '' }];
+    vs.forEach(v => {
+      const id = v.id || p.id, nm = v.name || p.name || id;
+      const match = x => x && (x.id === id || x.name === nm);
+      const evProp = ev && Array.isArray(ev.proposals) ? ev.proposals.find(match) : null;
+      const evVote = ev && Array.isArray(ev.votes) ? ev.votes.find(x => x.ok && match(x)) : null;
+      const by = (EVOLVE.byAi && (EVOLVE.byAi[id] || EVOLVE.byAi[nm])) || null;
+      const stockV = stockDb && Array.isArray(stockDb.final) ? stockDb.final.find(match) : null;
+      const cryptoV = cryptoDb && Array.isArray(cryptoDb.final) ? cryptoDb.final.find(match) : null;
+      const cryptoR1 = cryptoDb && Array.isArray(cryptoDb.round1) ? cryptoDb.round1.find(match) : null;
+      const srchVotes = [];
+      if (srch && Array.isArray(srch.candidates)) {
+        srch.candidates.forEach(c => {
+          const vv = (c.votes || []).find(match);
+          if (vv) srchVotes.push({ kind: c.kind || 'STOCK', symbol: c.symbol, view: vv.view, confidence: vv.confidence, best: !!vv.best });
+        });
+      }
+      const stockSrch = srchVotes.find(x => x.kind !== 'CRYPTO') || null;
+      const cryptoSrch = srchVotes.find(x => x.kind === 'CRYPTO') || null;
+      const tasks = [];
+      if (stockV) tasks.push('STOCK: ' + stockDb.symbol + ' ' + stockV.view + ' ' + stockV.confidence + '%');
+      else if (stockSrch) tasks.push('STOCK search: ' + stockSrch.symbol + ' ' + stockSrch.view + ' ' + stockSrch.confidence + '%');
+      if (cryptoV) tasks.push('CRYPTO: ' + cryptoDb.symbol + ' ' + cryptoV.view + ' ' + cryptoV.confidence + '%');
+      else if (cryptoR1) tasks.push('CRYPTO R1: ' + cryptoDb.symbol + ' ' + cryptoR1.view + ' ' + cryptoR1.confidence + '%');
+      else if (cryptoSrch) tasks.push('CRYPTO search: ' + cryptoSrch.symbol + ' ' + cryptoSrch.view + ' ' + cryptoSrch.confidence + '%');
+      if (evProp) tasks.push('EVOLUTION idea: ' + evProp.pid + ' ' + evProp.title);
+      if (evVote) tasks.push('EVOLUTION vote: ' + (evVote.vote || '—'));
+      if (!evProp && !evVote && by) {
+        if (by.proposal) tasks.push('EVOLUTION idea: ' + by.proposal.pid + ' ' + by.proposal.title);
+        if (by.vote) tasks.push('EVOLUTION vote: ' + by.vote.vote);
+      }
+      const stockDone = !!(stockV || stockSrch);
+      const cryptoDone = !!(cryptoV || cryptoR1 || cryptoSrch);
+      const evolveDone = !!(evProp || evVote || by);
+      rows.push({
+        id, name: nm, model: v.model || p.model || '', baseId: p.id, configured: !!p.configured,
+        stockDone, cryptoDone, evolveDone, tasks,
+        status: !p.configured ? 'NO KEY' : tasks.length ? 'WORKING' : 'READY — waiting for first task'
+      });
+    });
+  });
+  const configured = rows.filter(r => r.configured);
+  const working = configured.filter(r => r.tasks.length);
+  const idle = configured.filter(r => !r.tasks.length);
+  return {
+    rows, configured: configured.length, working: working.length, idle: idle.length,
+    stock: configured.filter(r => r.stockDone).length,
+    crypto: configured.filter(r => r.cryptoDone).length,
+    evolution: configured.filter(r => r.evolveDone).length,
+    idleNames: idle.map(r => r.name),
+    note: 'Every configured AI is asked on stock/option (AI SABHA debate + AI SEARCH), on crypto (CRYPTO SABHA debate + AI SEARCH crypto candidates) and on AI EVOLUTION (idea + vote) every self-update. An idle AI is one that has not answered yet — it is asked automatically on the next scan / crypto tick / self-update. No key = that AI is skipped, never faked.'
+  };
+}
+
 let selfBusy = false;
 async function selfMaintain(reason) {
   if (selfBusy) return;
@@ -8130,22 +8367,41 @@ async function selfMaintain(reason) {
         }
       }
     } catch (e) { selfLog('AI model check error: ' + e.message); }
-    // 3) AI daily self-review + self-tune (AI when keys exist, quant otherwise)
+    // 3) AI daily self-review + AI EVOLUTION SABHA (all configured AIs) + lessons
     try {
       const cfg = AI.available().filter(p => p.configured);
       if (cfg.length && typeof AI.selfReview === 'function') {
         const prompt = 'You are the self-review engine of an Indian stock + crypto trading app. In under 120 words give a short daily review: 1) what the market regime looks like today (general knowledge only, do not invent live numbers), 2) one risk to watch, 3) one reminder about discipline (stop-loss, 2% daily loss cap, no revenge trades). Never promise profit. Plain text only.';
         const rev = await AI.selfReview(prompt);
-        if (rev && rev.ok) { SELF.aiReview = { at: Date.now(), provider: rev.provider, text: rev.text }; selfLog('AI self-review done by ' + rev.provider); }
-        else if (rev) selfLog('AI self-review failed: ' + (rev.error || rev.note || 'error'));
-        const aiCh = await selfAiTune();
-        if (!aiCh) selfLog('AI self-tune: no parameter change needed');
+        if (rev && rev.ok) {
+          SELF.aiReview = {
+            at: Date.now(), provider: rev.provider, text: rev.text,
+            asked: rev.asked || cfg.length, answered: rev.answered || 1,
+            results: (rev.results || []).map(r => ({ name: r.name, ok: !!r.ok, text: r.ok ? String(r.text || '').slice(0, 220) : '', error: r.error || '' }))
+          };
+          selfLog('AI self-review done by ' + rev.provider + ' (' + (rev.answered || 1) + '/' + (rev.asked || cfg.length) + ' AI answered)');
+        } else if (rev) selfLog('AI self-review failed: ' + (rev.error || rev.note || 'error'));
+        // AI EVOLUTION SABHA: every AI proposes an idea, all AIs discuss + vote,
+        // the winner is auto-applied when runtime-safe (tuning / lesson) else roadmap.
+        let evo = null;
+        if (typeof AI.evolve === 'function') {
+          try { evo = await selfEvolve(); } catch (e2) { selfLog('AI evolution error: ' + e2.message); }
+        }
+        if (!evo || evo.available === false) {
+          // Fallback only when evolution could not run at all.
+          const aiCh = await selfAiTune();
+          if (!aiCh) selfLog('AI self-tune fallback: no parameter change needed');
+        }
       } else {
         selfLog('AI self-review skipped — no AI keys configured (quant engine only)');
         const qCh = selfQuantTune();
         if (!qCh) selfLog('Quant self-tune: not enough closed trades yet (need 8+) — learning continues');
       }
       try { await selfLessons(); } catch (e) { selfLog('AI lessons error: ' + e.message); }
+      try {
+        const wk = aiWorkStatus();
+        if (wk.configured) selfLog('AI at work: ' + wk.working + '/' + wk.configured + ' configured AI(s) have done a task (stock ' + wk.stock + ', crypto ' + wk.crypto + ', evolution ' + wk.evolution + ')' + (wk.idle ? ' — idle: ' + wk.idleNames.join(', ') + ' (asked automatically on the next scan / AI search / crypto tick)' : ''));
+      } catch (e) { /* ignore */ }
     } catch (e) { selfLog('AI self-review error: ' + e.message); }
     // 4) self-heal: if the market is open and the scan cache is stale, re-warm it
     try {
@@ -8173,14 +8429,32 @@ function selfStatus() {
     lessonsAt: LESSONS.updatedAt, lessonsBy: LESSONS.by,
     scanUniverse: { at: SCAN_UNI.at, count: SCAN_UNI.symbols.length },
     lastHeal: SELF.lastHeal,
+    evolution: {
+      at: EVOLVE.at, winner: EVOLVE.winner, applied: EVOLVE.applied, appliedLesson: EVOLVE.appliedLesson,
+      roadmap: (EVOLVE.roadmap || []).slice(-15), last: EVOLVE.last,
+      history: (EVOLVE.history || []).slice(-6), lastError: EVOLVE.lastError,
+      canRun: AI.available().some(p => p.configured),
+      note: 'AI EVOLUTION SABHA: every configured AI proposes one improvement idea, all AIs debate + vote (accuracy-weighted), the winner auto-applies at runtime when safe (tuning parameters within hard bounds and/or a lesson injected into every AI prompt). Code-level ideas are saved to the roadmap for the next code deploy — the app cannot rewrite or push its own code by itself. Safety rules (stop-loss, daily loss cap, no leverage/derivatives/options selling, no guaranteed profit) are never applied even if an AI proposes breaking them.'
+    },
+    aiWork: aiWorkStatus(),
     nextCheckAt: SELF.lastCheck ? SELF.lastCheck + 6 * 3600 * 1000 : Date.now() + 90 * 1000,
-    note: 'Auto-maintenance runs every 6 hours: refreshes data caches + instrument lists + the dynamic scan universe, checks GitHub main for a new version (Railway auto-deploys every commit), auto-upgrades AI models to the newest ones each provider offers, self-tunes safe trading parameters (confidence floor, trail give-back, min/max ATR, stall rotation minutes) from recent results, writes AI lessons from closed trades and feeds them to every AI, and re-warms a stale scan during market hours. The app cannot rewrite its own code or push to GitHub by itself — code updates come from GitHub; data, caches, AI models, lessons and parameters update automatically.'
+    note: 'Auto-maintenance runs every 6 hours: refreshes data caches + instrument lists + the dynamic scan universe, checks GitHub main for a new version (Railway auto-deploys every commit), auto-upgrades AI models to the newest ones each provider offers, asks EVERY configured AI for a self-review and for an improvement idea (AI EVOLUTION SABHA: all AIs discuss + vote, the winning idea is auto-applied at runtime when safe — safe trading parameters / a lesson for every AI prompt — otherwise saved honestly as roadmap for the next code deploy), writes AI lessons from closed trades, feeds lessons to every AI, tracks every AI\'s work on stock + crypto + evolution, and re-warms a stale scan during market hours. The app cannot rewrite its own code or push to GitHub by itself — code updates come from GitHub; data, caches, AI models, lessons, prompts and safe parameters update automatically.'
   };
 }
 app.get('/api/self-update', (req, res) => res.json(selfStatus()));
 app.post('/api/self-update/run', async (req, res) => {
   try { await selfMaintain('manual'); res.json(Object.assign({ ran: true }, selfStatus())); }
   catch (e) { res.status(500).json({ ok: false, error: String((e && e.message) || e) }); }
+});
+app.post('/api/self-update/evolve', async (req, res) => {
+  try {
+    if (!AI.available().some(p => p.configured)) {
+      return res.status(400).json({ ok: false, error: 'No AI keys configured — add a key on /aisetup (free: Google Gemini, Groq, OpenRouter) so all AIs can propose ideas, discuss and vote on self-updates.' });
+    }
+    if (typeof AI.evolve !== 'function') return res.status(500).json({ ok: false, error: 'AI evolution module is not loaded on this server.' });
+    const ev = await selfEvolve();
+    res.json(Object.assign({ evolved: true, evolution: ev || EVOLVE.last }, selfStatus()));
+  } catch (e) { res.status(500).json({ ok: false, error: 'AI evolution failed: ' + String((e && e.message) || e) }); }
 });
 setTimeout(() => { selfMaintain('boot').catch(() => {}); }, 90 * 1000).unref();
 setInterval(() => { selfMaintain('scheduled').catch(() => {}); }, 6 * 3600 * 1000).unref();

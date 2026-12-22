@@ -18,18 +18,21 @@ const fs = require('fs');
 const path = require('path');
 const TIMEOUT_MS = 25000;
 const AI_PATH = path.join(__dirname, 'data', 'ai.json');
-const KNOWN = ['openai', 'anthropic', 'gemini', 'deepseek', 'sarvam', 'kisan', 'xai', 'openrouter', 'groq', 'together', 'perplexity', 'mistral', 'qwen'];
+const KNOWN = ['openai', 'anthropic', 'gemini', 'deepseek', 'sarvam', 'kisan', 'xai', 'openrouter', 'groq', 'together', 'perplexity', 'mistral', 'qwen', 'cerebras', 'sambanova', 'huggingface', 'github', 'cohere', 'fireworks'];
 const NAMES = {
   openai: 'OpenAI GPT', anthropic: 'Anthropic Claude', gemini: 'Google Gemini', deepseek: 'DeepSeek',
   sarvam: 'Sarvam AI', kisan: 'Kisan AI', xai: 'xAI Grok', openrouter: 'OpenRouter (many models)',
-  groq: 'Groq (Llama)', together: 'Together AI (Llama)', perplexity: 'Perplexity', mistral: 'Mistral AI', qwen: 'Alibaba Qwen'
+  groq: 'Groq (Llama)', together: 'Together AI (Llama)', perplexity: 'Perplexity', mistral: 'Mistral AI', qwen: 'Alibaba Qwen',
+  cerebras: 'Cerebras (Llama/Qwen)', sambanova: 'SambaNova (Llama/DeepSeek)', huggingface: 'Hugging Face (many models)',
+  github: 'GitHub Models (OpenAI/Llama)', cohere: 'Cohere (Command)', fireworks: 'Fireworks AI (Llama/DeepSeek)'
 };
 
 /* Friendly family names shown in the AI SABHA roster and debate (brand + model). */
 const BRAND = {
   openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google', deepseek: 'DeepSeek',
   sarvam: 'Sarvam AI', kisan: 'Kisan AI', xai: 'xAI', openrouter: 'OpenRouter',
-  groq: 'Groq', together: 'Together AI', perplexity: 'Perplexity', mistral: 'Mistral AI', qwen: 'Qwen'
+  groq: 'Groq', together: 'Together AI', perplexity: 'Perplexity', mistral: 'Mistral AI', qwen: 'Qwen',
+  cerebras: 'Cerebras', sambanova: 'SambaNova', huggingface: 'Hugging Face', github: 'GitHub Models', cohere: 'Cohere', fireworks: 'Fireworks AI'
 };
 const MODEL_LABEL = {
   'gpt-6.3-astra': 'GPT-6.3 Astra', 'gpt-4o': 'GPT-4o', 'o1': 'o1',
@@ -97,7 +100,13 @@ const PRESETS = {
   qwen: ['qwen-max', 'qwen-plus', 'qwen-turbo'],
   deepseek: ['deepseek-chat'],
   sarvam: ['sarvam-m'],
-  kisan: []
+  kisan: [],
+  cerebras: ['llama-3.3-70b', 'llama3.1-8b', 'qwen-3-32b', 'gpt-oss-120b'],
+  sambanova: ['Meta-Llama-3.3-70B-Instruct', 'DeepSeek-R1', 'Qwen2.5-72B-Instruct'],
+  huggingface: ['meta-llama/Llama-3.1-8B-Instruct', 'Qwen/Qwen2.5-72B-Instruct', 'deepseek-ai/DeepSeek-V3'],
+  github: ['openai/gpt-4o-mini', 'openai/gpt-4o', 'meta/Llama-3.3-70B-Instruct'],
+  cohere: ['command-r-plus', 'command-r', 'command-a-03-2025'],
+  fireworks: ['accounts/fireworks/models/llama-v3p3-70b-instruct', 'accounts/fireworks/models/deepseek-v3']
 };
 
 /* Keys can come from the environment or from data/ai.json (owner settings in
@@ -132,7 +141,13 @@ function providerList() {
     together: pick('together', 'TOGETHER_API_KEY', 'TOGETHER_BASE_URL', 'TOGETHER_MODEL', 'https://api.together.xyz/v1', 'meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo'),
     perplexity: pick('perplexity', 'PERPLEXITY_API_KEY', 'PERPLEXITY_BASE_URL', 'PERPLEXITY_MODEL', 'https://api.perplexity.ai', 'sonar-pro'),
     mistral: pick('mistral', 'MISTRAL_API_KEY', 'MISTRAL_BASE_URL', 'MISTRAL_MODEL', 'https://api.mistral.ai/v1', 'mistral-large-latest'),
-    qwen: pick('qwen', 'QWEN_API_KEY', 'QWEN_BASE_URL', 'QWEN_MODEL', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 'qwen-plus')
+    qwen: pick('qwen', 'QWEN_API_KEY', 'QWEN_BASE_URL', 'QWEN_MODEL', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 'qwen-plus'),
+    cerebras: pick('cerebras', 'CEREBRAS_API_KEY', 'CEREBRAS_BASE_URL', 'CEREBRAS_MODEL', 'https://api.cerebras.ai/v1', 'llama-3.3-70b'),
+    sambanova: pick('sambanova', 'SAMBANOVA_API_KEY', 'SAMBANOVA_BASE_URL', 'SAMBANOVA_MODEL', 'https://api.sambanova.ai/v1', 'Meta-Llama-3.3-70B-Instruct'),
+    huggingface: pick('huggingface', 'HUGGINGFACE_API_KEY', 'HUGGINGFACE_BASE_URL', 'HUGGINGFACE_MODEL', 'https://router.huggingface.co/v1', 'meta-llama/Llama-3.1-8B-Instruct'),
+    github: pick('github', 'GITHUB_MODELS_TOKEN', 'GITHUB_MODELS_BASE_URL', 'GITHUB_MODELS_MODEL', 'https://models.github.ai/inference', 'openai/gpt-4o-mini'),
+    cohere: pick('cohere', 'COHERE_API_KEY', 'COHERE_BASE_URL', 'COHERE_MODEL', 'https://api.cohere.ai/compatibility/v1', 'command-r-plus'),
+    fireworks: pick('fireworks', 'FIREWORKS_API_KEY', 'FIREWORKS_BASE_URL', 'FIREWORKS_MODEL', 'https://api.fireworks.ai/inference/v1', 'accounts/fireworks/models/llama-v3p3-70b-instruct')
   };
   const list = [
     { id: 'openai', name: 'OpenAI GPT', kind: 'openai', ...cfg.openai },
@@ -147,7 +162,13 @@ function providerList() {
     { id: 'together', name: 'Together AI (Llama)', kind: 'openai', ...cfg.together },
     { id: 'perplexity', name: 'Perplexity', kind: 'openai', ...cfg.perplexity },
     { id: 'mistral', name: 'Mistral AI', kind: 'openai', ...cfg.mistral },
-    { id: 'qwen', name: 'Alibaba Qwen', kind: 'openai', ...cfg.qwen }
+    { id: 'qwen', name: 'Alibaba Qwen', kind: 'openai', ...cfg.qwen },
+    { id: 'cerebras', name: 'Cerebras (Llama/Qwen)', kind: 'openai', ...cfg.cerebras },
+    { id: 'sambanova', name: 'SambaNova (Llama/DeepSeek)', kind: 'openai', ...cfg.sambanova },
+    { id: 'huggingface', name: 'Hugging Face (many models)', kind: 'openai', ...cfg.huggingface },
+    { id: 'github', name: 'GitHub Models (OpenAI/Llama)', kind: 'openai', ...cfg.github },
+    { id: 'cohere', name: 'Cohere (Command)', kind: 'openai', ...cfg.cohere },
+    { id: 'fireworks', name: 'Fireworks AI (Llama/DeepSeek)', kind: 'openai', ...cfg.fireworks }
   ];
   // One key can ask several models: "modelA, modelB" becomes two voters.
   const out = [];
@@ -215,8 +236,22 @@ function aiLessons() {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'ai-lessons.json'), 'utf8'));
     const l = Array.isArray(j && j.lessons) ? j.lessons : [];
-    return l.map(x => String((x && x.text) || x || '').trim()).filter(Boolean).slice(-6);
-  } catch (e) { return []; }
+    const out = l.map(x => String((x && x.text) || x || '').trim()).filter(Boolean);
+    // v200: the winning idea of the last AI EVOLUTION SABHA is kept as a live
+    // lesson too, so every AI sees it in every future prompt.
+    try {
+      const ev = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'ai-evolve.json'), 'utf8'));
+      const wl = String((ev && ev.appliedLesson) || '').trim();
+      if (wl) out.push(wl);
+    } catch (e2) { /* no evolution yet */ }
+    return out.slice(-8);
+  } catch (e) {
+    try {
+      const ev = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'ai-evolve.json'), 'utf8'));
+      const wl = String((ev && ev.appliedLesson) || '').trim();
+      return wl ? [wl] : [];
+    } catch (e2) { return []; }
+  }
 }
 function lessonsLine() {
   const l = aiLessons();
@@ -671,15 +706,238 @@ async function askRaw(p, prompt, maxTokens) {
   return (((j.choices || [])[0] || {}).message || {}).content || '';
 }
 
-/* Daily self-review: ask the first configured AI for a short plain-text review. */
-async function selfReview(prompt) {
+/* Ask EVERY configured AI for plain text and return all answers.
+   v200: self-review / lessons no longer stop at the first provider — every
+   configured AI is asked, and any provider that fails is reported. */
+async function askTextAll(prompt, maxTokens) {
   const list = providerList();
-  if (!list.length) return { ok: false, note: 'no AI keys configured' };
-  const p = list[0];
-  try {
-    const text = await askRaw(p, prompt, 500);
-    return { ok: true, provider: p.name, model: p.model, text: String(text || '').slice(0, 1200), at: Date.now() };
-  } catch (e) { return { ok: false, provider: p.name, error: String((e && e.message) || e).slice(0, 200), at: Date.now() }; }
+  if (!list.length) return { ok: false, results: [], asked: 0, answered: 0, note: 'no AI keys configured' };
+  const settled = await Promise.allSettled(list.map(async p => {
+    const text = String(await askRaw(p, prompt, maxTokens) || '');
+    return { p, text };
+  }));
+  const results = settled.map((r, i) => {
+    const p = list[i];
+    if (r.status === 'fulfilled') return { id: p.id, name: p.name, model: p.model, ok: true, text: String(r.value.text || '').slice(0, 900) };
+    return { id: p.id, name: p.name, model: p.model, ok: false, text: '', error: String((r.reason && r.reason.message) || r.reason).slice(0, 180) };
+  });
+  const good = results.filter(r => r.ok && r.text.trim());
+  return { ok: good.length > 0, results, asked: list.length, answered: good.length };
+}
+
+/* Daily self-review: v200 asks EVERY configured AI and combines their answers. */
+async function selfReview(prompt) {
+  const all = await askTextAll(prompt, 500);
+  if (!all.asked) return { ok: false, note: 'no AI keys configured' };
+  const good = all.results.filter(r => r.ok && r.text.trim());
+  if (!good.length) {
+    return {
+      ok: false, provider: all.results.map(r => r.name).join(', '),
+      error: all.results.map(r => r.name + ': ' + (r.error || 'empty reply')).join('; ').slice(0, 240),
+      results: all.results.map(r => ({ name: r.name, ok: false, error: r.error || 'empty reply' })), at: Date.now()
+    };
+  }
+  return {
+    ok: true,
+    provider: good.map(r => r.name).join(', '),
+    model: good.map(r => r.model).join(', '),
+    text: good.map(r => r.text.trim()).join('\n').slice(0, 1400),
+    results: all.results.map(r => ({ name: r.name, model: r.model, ok: r.ok, text: r.ok ? r.text.slice(0, 400) : '', error: r.error || '' })),
+    asked: all.asked, answered: good.length, at: Date.now()
+  };
+}
+
+/* --------------------------------------------------------------------
+   AI EVOLUTION SABHA (v200): the app asks EVERY configured AI for one
+   concrete improvement idea (Round 1), shows all ideas to every AI so
+   they can discuss and vote for the best one (Round 2), and returns the
+   accuracy-weighted winner. The server decides what is safe to apply at
+   runtime (safe tuning knobs / lesson) and what must stay as a roadmap
+   advisory for the next code deploy. Nothing is guaranteed; safety rules
+   (stop-loss, daily loss cap, no leverage/derivatives) are never up for
+   a vote and the server rejects unsafe proposals.
+   -------------------------------------------------------------------- */
+function evolvePrompt(ctx) {
+  const c = ctx || {};
+  const t = c.tuning || {};
+  const st = c.stats || {};
+  const recent = Array.isArray(c.recent) ? c.recent.join(', ') : '';
+  const lessons = Array.isArray(c.lessons) ? c.lessons.join(' | ') : '';
+  const roadmap = Array.isArray(c.roadmap) ? c.roadmap.join(' | ') : '';
+  return [
+    'You are one of the AI brains inside "Stock Radar", an Indian stock + options + crypto spot trading app that updates itself by asking ALL its AIs for improvement ideas, letting them debate and vote, then auto-applying the winning idea safely at runtime.',
+    'Current real state of the app:',
+    '- tuning: minConf=' + (Number(t.minConf) || 0) + ' (0=off), trailGive=' + (Number(t.trailGive) || 0.35) + ', atrMin=' + (Number(t.atrMin) || 0.8) + ', stallMin=' + (Number(t.stallMin) || 30) + ', maxAtr=' + (Number(t.maxAtr) || 12),
+    '- allowed runtime bounds: minConf 0 or 55-80; trailGive 0.25-0.45; atrMin 0.5-1.5; stallMin 20-60; maxAtr 8-15',
+    '- closed trades: ' + (Number(st.n) || 0) + ', win rate ' + (Number(st.winRate) || 0) + '%, avg win ' + (Number(st.avgWin) || 0) + '%, avg loss ' + (Number(st.avgLoss) || 0) + '%',
+    recent ? '- recent closed trades: ' + recent.slice(0, 220) : '- recent closed trades: none',
+    lessons ? '- current lessons: ' + lessons.slice(0, 260) : '- current lessons: none yet',
+    '- crypto auto: ' + (c.cryptoAutoOn ? 'ON' : 'OFF') + (c.cryptoOpen ? ' (a coin is open)' : '') + '; scan universe saved movers: ' + (Number(c.scanUniverse) || 0),
+    roadmap ? '- roadmap already saved (needs next code deploy — do not repeat these): ' + roadmap.slice(0, 240) : '',
+    'TASK: propose ONE concrete, useful improvement for the app. It can be:',
+    '(a) a runtime-safe parameter change in "params" using any of minConf, trailGive, atrMin, stallMin, maxAtr within the allowed bounds,',
+    '(b) a short lesson/rule all AIs should follow (in "lesson"), or',
+    '(c) a code-level/UI/data/speed idea that needs the next code deploy (saved as roadmap, not self-applied).',
+    'SAFETY RULES — never propose: removing/reducing stop-loss or daily loss cap, leverage/margin/futures/derivatives/options selling for crypto, holding overnight, guaranteeing profits or fixed daily returns, holding client funds, bypassing login or broker safety, trading with login ID/password only.',
+    'Answer with ONE JSON object only, no markdown:',
+    '{"title":"max 70 chars","area":"confidence|trailing|risk|scan|crypto|ai|ui|speed|data|other","change":"max 200 chars — exact change","why":"max 160 chars","impact":"max 100 chars","risk":"low|medium|high","params":{},"lesson":"max 160 chars optional"}'
+  ].join('\n');
+}
+function evolveRound2Prompt(ctx, proposals) {
+  const lines = (proposals || []).map(p => p.pid + ' · by ' + p.by + ' · [' + p.area + '] ' + p.title + ' — ' + p.change + (p.why ? ' (why: ' + p.why + ')' : '') + (p.params && Object.keys(p.params).length ? ' · params: ' + JSON.stringify(p.params) : '') + ' · risk ' + p.risk).join('\n');
+  return [
+    'ROUND 2 — AI EVOLUTION COMMITTEE. You and the other AIs each proposed one improvement idea for the Stock Radar app. Read every proposal below.',
+    lines,
+    'Talk to the other AIs directly (agree, disagree, warn about a risk they missed). Then vote for the ONE best proposal to adopt now. You may add a short "amend" to improve the winner.',
+    'SAFETY: never vote for an idea that removes stop-loss / daily loss cap, adds leverage/futures/derivatives/options selling for crypto, holds overnight, guarantees profit, or bypasses login/safety.',
+    'Answer with ONE JSON object only, no markdown:',
+    '{"vote":"P#","confidence":0-100,"reply":"max 140 chars — message to the other AIs about the proposals","reason":"max 140 chars","amend":"max 120 chars optional"}'
+  ].join('\n');
+}
+function parseProposal(text) {
+  const s = String(text || '');
+  const m = s.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  let j = null;
+  try { j = JSON.parse(m[0]); } catch (e) { return null; }
+  if (Array.isArray(j)) j = j[0];
+  if (!j || typeof j !== 'object') return null;
+  const pick = (...keys) => { for (const k of keys) { if (j[k] !== undefined && j[k] !== null && String(j[k]).trim() !== '') return j[k]; } return ''; };
+  const title = String(pick('title', 'name', 'idea', 'improvement') || '').trim().slice(0, 90);
+  const change = String(pick('change', 'suggestion', 'action', 'detail', 'description', 'proposal') || '').trim().slice(0, 240);
+  if (!title && !change) return null;
+  const area = String(pick('area', 'category', 'type', 'field') || 'other').toLowerCase().trim().slice(0, 24) || 'other';
+  const riskRaw = String(pick('risk', 'risks') || 'low').toLowerCase();
+  const risk = /high|unsafe/.test(riskRaw) ? 'high' : /med/.test(riskRaw) ? 'medium' : 'low';
+  const params = (j.params && typeof j.params === 'object' && !Array.isArray(j.params)) ? j.params : {};
+  // Some models put the knobs directly at the top level instead of under params.
+  ['minConf', 'trailGive', 'atrMin', 'stallMin', 'maxAtr'].forEach(k => { if (params[k] === undefined && j[k] !== undefined && isFinite(Number(j[k]))) params[k] = Number(j[k]); });
+  const cleanParams = {};
+  Object.keys(params).forEach(k => { if (['minConf', 'trailGive', 'atrMin', 'stallMin', 'maxAtr'].includes(k) && isFinite(Number(params[k]))) cleanParams[k] = Number(params[k]); });
+  const unsafeText = [title, change, String(pick('why', 'reason', 'benefit') || ''), String(pick('lesson', 'rule') || '')].join(' ');
+  const UNSAFE = /(no|remove|skip|without|disable|bypass|ignore)\s+(the\s+)?(stop[\s-]?loss|daily\s+loss|loss\s+cap|risk\s+limit|safety|login|otp)/i;
+  const UNSAFE2 = /\b(leverage|margin\s+trading|futures|derivatives?|option\s+selling|write\s+options|short\s+sell(ing)?\s+crypto|guarantee[ds]?\s+(profit|return|daily)|guaranteed|risk[\s-]?free\s+profit|fixed\s+daily\s+return|martingale|averag(e|ing)\s+down|hold\s+overnight|overnight\s+hold|client\s+funds?|pooled\s+funds?|withdraw\s+client|broker\s+password|api\s+secret|login\s+password|borrow(ed)?\s+money|loan\s+for\s+trading)\b/i;
+  const unsafe = UNSAFE.test(unsafeText) || UNSAFE2.test(unsafeText);
+  return {
+    title: title || change.slice(0, 90), change: change || title,
+    why: String(pick('why', 'reason', 'benefit', 'impact_note') || '').trim().slice(0, 200),
+    impact: String(pick('impact', 'expected', 'benefit') || '').trim().slice(0, 140),
+    area, risk, params: cleanParams,
+    lesson: String(pick('lesson', 'rule', 'guidance') || '').trim().slice(0, 200),
+    unsafe
+  };
+}
+function parseEvolveVote(text, pids) {
+  const raw = String(text || '');
+  const m = raw.match(/\{[\s\S]*\}/);
+  let j = null;
+  try { j = m ? JSON.parse(m[0]) : null; } catch (e) { j = null; }
+  const syms = (pids || []).map(p => String(p).toUpperCase());
+  const norm = v => {
+    const s = String(v == null ? '' : v).trim().toUpperCase();
+    if (!s) return null;
+    if (syms.includes(s)) return s;
+    const mm = s.match(/\bP\s*[-_:]?\s*(\d{1,2})\b/);
+    if (mm) { const k = 'P' + Number(mm[1]); if (syms.includes(k)) return k; }
+    if (/^\d{1,2}$/.test(s)) { const k = 'P' + Number(s); if (syms.includes(k)) return k; }
+    return null;
+  };
+  let vote = j ? norm(j.vote || j.pick || j.proposal || j.winner || j.pid || j.id) : null;
+  if (!vote) { const mm = raw.match(/\bP\s*[-_:]?\s*(\d{1,2})\b/i); if (mm) vote = norm('P' + mm[1]); }
+  const confidence = Math.max(0, Math.min(100, Math.round(Number(j && (j.confidence != null ? j.confidence : j.conf)) || (vote ? 60 : 0))));
+  return {
+    parsed: !!j, vote,
+    confidence,
+    reply: String((j && (j.reply || j.message || j.to_others || j.comment)) || '').trim().slice(0, 200),
+    reason: String((j && (j.reason || j.why)) || '').trim().slice(0, 200),
+    amend: String((j && (j.amend || j.improve || j.addition)) || '').trim().slice(0, 160)
+  };
+}
+async function evolve(ctx) {
+  const list = providerList();
+  const at = Date.now();
+  if (!list.length) {
+    return { ok: true, available: false, at, proposals: [], votes: [], round1: [], round2: [], tally: [], winner: null, note: 'No AI keys configured — add keys on /aisetup so every AI can propose, discuss and vote on improvements. Nothing was applied.' };
+  }
+  const W = aiWeights();
+  const weightOf = p => Number(W[String(p.baseId || p.id).split(':')[0]] || W[String(p.id).split(':')[0]] || 1) || 1;
+  const basePrompt = evolvePrompt(ctx);
+  const r1s = await Promise.allSettled(list.map(async p => ({ p, text: await askRaw(p, basePrompt, 520) })));
+  const answered1 = [];
+  const round1 = r1s.map((r, i) => {
+    const p = list[i];
+    if (r.status !== 'fulfilled') return { id: p.id, name: p.name, model: p.model, ok: false, error: String((r.reason && r.reason.message) || r.reason).slice(0, 160) };
+    const prop = parseProposal(r.value.text);
+    if (!prop) return { id: p.id, name: p.name, model: p.model, ok: false, error: 'no readable JSON proposal', text: String(r.value.text || '').slice(0, 200) };
+    const pid = 'P' + (answered1.length + 1);
+    const item = Object.assign({ pid, id: p.id, by: p.name, model: p.model, weight: weightOf(p) }, prop);
+    answered1.push(item);
+    return { id: p.id, name: p.name, model: p.model, ok: true, pid, title: prop.title, area: prop.area, risk: prop.risk, unsafe: prop.unsafe };
+  });
+  if (!answered1.length) {
+    return { ok: true, available: true, at, asked: list.length, answered: 0, round1, round2: [], proposals: [], votes: [], tally: [], winner: null, note: 'Every AI call failed in round 1 — nothing was changed. Check keys/models on /aisetup.' };
+  }
+  const pids = answered1.map(p => p.pid);
+  const round2Prompt = evolveRound2Prompt(ctx, answered1);
+  const r2s = await Promise.allSettled(list.map(async p => ({ p, text: await askRaw(p, round2Prompt, 380) })));
+  const round2 = r2s.map((r, i) => {
+    const p = list[i];
+    const w = weightOf(p);
+    if (r.status !== 'fulfilled') return { id: p.id, name: p.name, model: p.model, weight: w, ok: false, vote: null, confidence: 0, reply: '', reason: '', amend: '', parsed: false, error: String((r.reason && r.reason.message) || r.reason).slice(0, 160) };
+    const v = parseEvolveVote(r.value.text, pids);
+    return Object.assign({ id: p.id, name: p.name, model: p.model, weight: w, ok: true }, v);
+  });
+  const votes = round2.map(v => ({
+    id: v.id, name: v.name, model: v.model, weight: v.weight,
+    ok: !!(v.ok && v.vote), vote: v.vote || null, confidence: Number(v.confidence) || 0,
+    reply: v.reply || '', reason: v.reason || '', amend: v.amend || '', parsed: !!v.parsed,
+    error: v.ok ? (v.vote ? '' : 'no valid P# vote') : (v.error || 'failed')
+  }));
+  const tally = answered1.map(prop => {
+    const vs = votes.filter(v => v.ok && v.vote === prop.pid);
+    const weight = Math.round(vs.reduce((s, v) => s + (Number(v.weight) || 1), 0) * 100) / 100;
+    const confSum = Math.round(vs.reduce((s, v) => s + (Number(v.weight) || 1) * (Number(v.confidence) || 0), 0) * 10) / 10;
+    return {
+      pid: prop.pid, title: prop.title, by: prop.by, votes: vs.length, rawVotes: vs.length,
+      weight, confSum, avgConfidence: vs.length ? Math.round(confSum / Math.max(0.01, weight)) : 0,
+      voters: vs.map(v => v.name)
+    };
+  });
+  let best = null;
+  tally.forEach((t, i) => {
+    if (!t.votes) return;
+    if (!best || t.weight > best.t.weight || (t.weight === best.t.weight && t.avgConfidence > best.t.avgConfidence)) best = { t, i };
+  });
+  if (!best && answered1.length === 1) best = { t: tally[0], i: 0 };
+  let winner = null;
+  if (best) {
+    const prop = answered1[best.i];
+    const vs = votes.filter(v => v.ok && v.vote === prop.pid);
+    const amends = vs.map(v => v.amend).filter(Boolean);
+    winner = Object.assign({}, prop, {
+      votes: vs.length, voteWeight: best.t.weight, avgConfidence: best.t.avgConfidence,
+      voters: vs.map(v => v.name),
+      amended: amends.length ? amends.join(' · ').slice(0, 220) : ''
+    });
+  }
+  const goodR2 = votes.filter(v => v.ok && v.vote).length;
+  const consensus = winner ? {
+    winner: winner.pid, votes: winner.votes, voteWeight: winner.voteWeight,
+    totalVotes: goodR2, totalWeight: Math.round(tally.reduce((s, t) => s + t.weight, 0) * 100) / 100,
+    note: winner.votes + ' of ' + goodR2 + ' weighted vote(s) chose ' + winner.pid + ' (accuracy-weighted).'
+  } : null;
+  const errors = round1.filter(x => !x.ok).map(x => x.name + ': ' + x.error)
+    .concat(round2.filter(x => !x.ok).map(x => x.name + ': ' + x.error));
+  return {
+    ok: true, available: true, at, asked: list.length, answered: answered1.length, votesCast: goodR2,
+    round1: round1.map(x => { const p = answered1.find(y => y.id === x.id); return p ? { id: x.id, name: x.name, ok: true, pid: p.pid, title: p.title, area: p.area, risk: p.risk } : x; }),
+    proposals: answered1.map(p => ({ pid: p.pid, id: p.id, by: p.by, model: p.model, title: p.title, area: p.area, change: p.change, why: p.why, impact: p.impact, risk: p.risk, params: p.params, lesson: p.lesson, unsafe: p.unsafe })),
+    round2: round2.map(v => ({ id: v.id, name: v.name, ok: v.ok, vote: v.vote || null, confidence: v.confidence || 0, reply: v.reply || '', reason: v.reason || '', amend: v.amend || '', weight: v.weight, error: v.error || '' })),
+    votes, tally, winner, consensus, errors,
+    note: winner
+      ? 'Winner ' + winner.pid + ' by ' + winner.by + ' chosen after ' + goodR2 + ' weighted vote(s). Opinions only — safety rules (stop-loss, daily loss cap, no leverage/derivatives, no guaranteed profit) stay in force.'
+      : 'No usable proposal/vote came back — nothing was applied automatically.'
+  };
 }
 
 /* SELF-UPDATE: ask each configured provider for its live model list and move
@@ -762,4 +1020,4 @@ async function autoUpgradeModels() {
   return { ok: true, checked: ids.length, changed, changes };
 }
 
-module.exports = { available, consensus, tradeGate, saveConfig, testProvider, search, PRESETS, selfReview, autoUpgradeModels };
+module.exports = { available, consensus, tradeGate, saveConfig, testProvider, search, PRESETS, selfReview, autoUpgradeModels, evolve };
