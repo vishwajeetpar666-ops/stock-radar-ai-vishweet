@@ -53,11 +53,15 @@
     <h1>CONNECT THE AIs YOU HAVE</h1>
     <p class="sub">
       Paste a key for any AI you already have. Every connected AI is shown by name on the Trading tab (stock + crypto sides),
-      debates every entry in <b>2 rounds</b> (Round 1 independent vote → Round 2 reads the other AIs and replies with its final vote)
-      and is asked by <b>AI SEARCH</b> (above the AI TRADE switch) to pick today's best stock / option / crypto idea.
-      No key = that AI is skipped. Nothing is faked. Keys are stored on this server only and are never shown again.<br><br>
-      <b>Supported:</b> OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Sarvam, Kisan, xAI Grok, OpenRouter, Groq, Together,
-      Perplexity, Mistral AI, Alibaba Qwen. Free keys exist for Gemini (Google AI Studio), Groq and OpenRouter's free models.<br>
+      debates every entry in <b>2 rounds</b> (Round 1 independent vote → Round 2 reads the other AIs and replies with its final vote),
+      is asked by <b>AI SEARCH</b> (above the AI TRADE switch) to pick today's best stock / option / crypto idea, and joins the
+      <b>AI EVOLUTION SABHA</b> (self-update): every AI proposes one improvement idea, all AIs discuss + vote, the winning idea is
+      auto-applied at runtime when safe (tuning parameter / lesson for every AI prompt) and code-level ideas are saved honestly to the
+      roadmap for the next code deploy — the app cannot rewrite or push its own code by itself.
+      No key = that AI is skipped (shown as NO KEY). Nothing is faked. Keys are stored on this server only and are never shown again.<br><br>
+      <b>Supported (19 providers):</b> OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Sarvam, Kisan, xAI Grok, OpenRouter, Groq, Together,
+      Perplexity, Mistral AI, Alibaba Qwen, Cerebras, SambaNova, Hugging Face, GitHub Models, Cohere, Fireworks AI.
+      Free keys/tiers exist for Gemini (Google AI Studio), Groq, OpenRouter's free models, Cerebras, SambaNova, Hugging Face and GitHub Models.<br>
       <b>One key, many AIs:</b> OpenRouter gives GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon,
       Grok 4.7 and Llama with ONE key. Type several model names separated by commas in the Model box —
       each one is asked separately and counts as its own voter.<br>
@@ -112,6 +116,12 @@
       <option value="deepseek-chat"></option>
       <option value="deepseek-reasoner"></option>
       <option value="sarvam-m"></option>
+      <option value="llama-3.3-70b"></option>
+      <option value="Meta-Llama-3.3-70B-Instruct"></option>
+      <option value="meta-llama/Llama-3.1-8B-Instruct"></option>
+      <option value="openai/gpt-4o-mini"></option>
+      <option value="command-r-plus"></option>
+      <option value="accounts/fireworks/models/llama-v3p3-70b-instruct"></option>
     </datalist>
     <div id="msg" class="msg"></div>
     <div class="btns">
@@ -178,8 +188,8 @@
     $('list').innerHTML = (list || []).map(row).join('');
     var ready = (list || []).filter(function (p) { return p.configured; }).length;
     var voters = (list || []).reduce(function (n, p) { return n + (p.voters || 0); }, 0);
-    note(ready ? (ready + ' AI provider(s) connected · ' + voters + ' AI voter(s) will be asked before every entry and by AI SEARCH.')
-               : 'No AI key saved yet. Add at least one — OpenRouter alone can run GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama with ONE key.', ready ? 'ok' : 'note');
+    note(ready ? (ready + ' AI provider(s) connected · ' + voters + ' AI voter(s) will be asked before every entry, by AI SEARCH, on crypto too, and in AI EVOLUTION SABHA (ideas + vote).')
+               : 'No AI key saved yet. Add at least one — OpenRouter alone can run GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama with ONE key. Free tiers: Google Gemini, Groq, OpenRouter free models, Cerebras, SambaNova, Hugging Face, GitHub Models.', ready ? 'ok' : 'note');
   }
 
   function load() {

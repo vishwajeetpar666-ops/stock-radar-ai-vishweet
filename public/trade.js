@@ -26,7 +26,7 @@
     stmtOpen: false, stmtKind: '',
     fundsMsg: '', fundsAmt: '',
     selfUpd: null, selfUpdAt: 0,
-    aiSearch: null, aiSearchBusy: false, aiDebateBusy: false, cryptoDebateBusy: false,
+    aiSearch: null, aiSearchBusy: false, aiDebateBusy: false, cryptoDebateBusy: false, aiEvolveBusy: false,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null, cxPick: '',
     upxSetup: false, upx2Setup: false,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
@@ -631,7 +631,7 @@
     const ai = $('trAutoInfo');
     if (ai) {
       const su = T.selfUpd;
-      if (su && su.lastCheck) {
+      if (su && (su.lastCheck || (su.evolution && su.evolution.at))) {
         const tn = su.tuning || {};
         const tuneLine = 'SELF-TUNE: min confidence ' + (tn.minConf ? tn.minConf + '%' : 'off') +
           ' · trail give-back ' + Math.round((Number(tn.trailGive) || 0.35) * 100) + '%' +
@@ -642,16 +642,25 @@
         const les = Array.isArray(su.lessons) ? su.lessons : [];
         const lesLine = les.length ? `<div><b>AI lessons (${E(su.lessonsBy || 'auto')}):</b> ${E(les.slice(-3).join(' | ').slice(0, 260))}</div>` : '';
         const uni = su.scanUniverse && su.scanUniverse.count ? `<div>Scan universe: <b>${su.scanUniverse.count}</b> saved movers${su.scanUniverse.at ? ' · refreshed ' + tm(su.scanUniverse.at) : ''}</div>` : '';
+        const evo = su.evolution || null;
+        const evoLine = evo && evo.winner
+          ? `<div><b>AI EVOLUTION winner (${E(evo.winner.by || 'AI')}):</b> ${E(evo.winner.title || '')} — ${E((evo.applied && evo.applied.text) || '')}${evo.roadmap && evo.roadmap.length ? ' · roadmap: ' + evo.roadmap.length + ' idea(s) need next code deploy' : ''}</div>`
+          : (evo && evo.last && evo.last.available ? `<div><b>AI EVOLUTION:</b> ${Number(evo.last.answered) || 0} AI(s) proposed ideas — no winning idea yet.</div>`
+            : (evo && evo.canRun ? `<div><b>AI EVOLUTION SABHA:</b> ready — full panel in AI BRAIN (ASK ALL AIs · SELF-UPDATE NOW).</div>` : ''));
+        const wk = su.aiWork || null;
+        const wkLine = wk && wk.configured ? `<div><b>AI at work:</b> ${wk.working}/${wk.configured} configured AI(s) have done a task (stock ${wk.stock} · crypto ${wk.crypto} · evolution ${wk.evolution})${wk.idle ? ' · idle: ' + E((wk.idleNames || []).join(', ')) : ''}</div>` : '';
         ai.innerHTML = `<div><b>Auto-update:</b> checked ${tm(su.lastCheck)} · latest version ${E(su.lastSha || '—')} · next check ${su.nextCheckAt ? tm(su.nextCheckAt) : '—'}</div>
           <div>${E(tuneLine)}</div>
           ${up ? `<div><b>AI model auto-upgrade:</b> ${E(up)}</div>` : ''}
           ${lesLine}
           ${uni}
+          ${evoLine}
+          ${wkLine}
           ${su.aiReview && su.aiReview.text ? `<div><b>AI review (${E(su.aiReview.provider || 'AI')}):</b> ${E(String(su.aiReview.text).slice(0, 220))}</div>` : ''}
           <div style="margin-top:5px"><button class="tr-mini" id="trSelfRun" type="button">RUN SELF-UPDATE NOW</button></div>
-          <div class="tr-note" style="margin-top:4px">Data, caches, instrument lists, scan universe, AI models, AI lessons and trading parameters update themselves every 6 h. Code updates come from GitHub (Railway auto-deploys).</div>`;
+          <div class="tr-note" style="margin-top:4px">Data, caches, instrument lists, scan universe, AI models, AI lessons and trading parameters update themselves every 6 h. AI EVOLUTION SABHA asks every configured AI for ideas, has them debate + vote, auto-applies the safe winner (tuning / lesson) and saves code-level ideas honestly to the roadmap (app cannot rewrite or push its own code — code updates come from GitHub).</div>`;
       } else {
-        ai.textContent = 'Auto-update: data, caches, AI models and trading parameters refresh themselves automatically every 6 hours.';
+        ai.textContent = 'Auto-update: data, caches, AI models, AI lessons and trading parameters refresh themselves automatically every 6 hours. AI EVOLUTION SABHA asks every configured AI for ideas, has them debate + vote, and auto-applies the safe winner (full panel in AI BRAIN).';
       }
     }
   }
@@ -971,7 +980,8 @@
       auto.open ? { s: auto.open.sym, p: auto.open.pnlPct, u: auto.open.pnlUsd, i: auto.open.pnlInr, l: auto.open.last, k: auto.open.lockPct, pk: auto.open.peakPct, r: auto.open.real ? 1 : 0, e: auto.open.exitPending ? 1 : 0, n: auto.open.notional, c: auto.open.notionalCcy } : null,
       auto.pnl || null, (auto.closed || []).length, T.cryptoMsg || '', T.busy ? 1 : 0,
       (auto.ai || []).filter(x => x.configured).length, (auto.ai || []).map(x => (x.configured ? 1 : 0) + (x.label || x.name)).join(','),
-      auto.aiDebate && auto.aiDebate.at, auto.aiDebate && auto.aiDebate.ok, (auto.aiVotes || []).length, T.cryptoDebateBusy ? 1 : 0]);
+      auto.aiDebate && auto.aiDebate.at, auto.aiDebate && auto.aiDebate.ok, (auto.aiVotes || []).length, T.cryptoDebateBusy ? 1 : 0,
+      T.selfUpd && T.selfUpd.aiWork && T.selfUpd.aiWork.working, T.selfUpd && T.selfUpd.aiWork && T.selfUpd.aiWork.crypto]);
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     const upN = coins.filter(c => (c.changePct || 0) > 0).length;
@@ -1092,6 +1102,12 @@
         <button class="tr-btn ghost" id="trCryptoDebate" type="button"${crCan && !T.cryptoDebateBusy ? '' : ' disabled'}>${T.cryptoDebateBusy ? 'CRYPTO AI SABHA DEBATING…' : 'ASK ALL AIs NOW · CRYPTO DEBATE'}</button>
       </div>
       ${crDb ? aiDebateBody(crDb) : (crVoteRows ? `<div class="br-votes">${crVoteRows}</div>` : `<div class="tr-note">${crCfg ? 'Abhi tak koi crypto AI debate save nahi hui — button dabao ya CRYPTO AUTO on karo.' : 'AI keys nahi hain — /aisetup par key daalo taaki saare AI crypto par bhi vote karein.'}</div>`)}
+      ${(() => {
+        const w = T.selfUpd && T.selfUpd.aiWork;
+        const rows = w && Array.isArray(w.rows) ? w.rows.filter(r => r.configured) : [];
+        if (!rows.length) return '';
+        return `<div class="tr-note" style="margin-top:6px"><b>AI kaam par (stock + crypto + evolution):</b> ${E(rows.map(r => r.name + ' — ' + (r.cryptoDone ? 'crypto ✓' : 'crypto waiting') + ' / ' + (r.stockDone ? 'stock ✓' : 'stock waiting') + ' / ' + (r.evolveDone ? 'evolution ✓' : 'evolution waiting')).join(' · ').slice(0, 340))}</div>`;
+      })()}
     </div>`;
     const log = (auto.log || []).slice(-3).reverse().map(l => `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('');
     body.innerHTML = `
@@ -1537,6 +1553,63 @@
       ${errors}`;
   }
 
+  /* AI EVOLUTION SABHA (v200): every configured AI proposes one improvement
+     idea, all AIs discuss + vote, the winner is auto-applied when runtime-safe
+     (tuning / lesson) and code-level ideas are saved honestly to the roadmap.
+     Also shows EVERY AI AT WORK on stock + crypto + evolution. */
+  function aiEvolutionBlock(aiList, su, canRun) {
+    const evo = (su && su.evolution) || null;
+    const work = (su && su.aiWork) || null;
+    const cfgN = (aiList || []).filter(p => p.configured).length;
+    const busy = !!T.aiEvolveBusy;
+    const btn = `<button class="tr-btn ghost" id="trAiEvolve" type="button"${canRun && cfgN && !busy ? '' : ' disabled'}>${busy ? 'ALL AIs THINKING · PROPOSING + VOTING…' : 'ASK ALL AIs · SELF-UPDATE NOW'}</button>`;
+    let body = '';
+    if (evo && evo.last && evo.last.available) {
+      const last = evo.last;
+      const props = Array.isArray(last.proposals) ? last.proposals : [];
+      const votes = Array.isArray(last.votes) ? last.votes : [];
+      const win = evo.winner || last.winner || null;
+      const winnerPid = win && win.pid;
+      const applied = evo.applied || null;
+      const tallyByPid = {};
+      (last.tally || []).forEach(t => { tallyByPid[t.pid] = t; });
+      const propRows = props.map(p => {
+        const t = tallyByPid[p.pid] || { votes: 0, weight: 0 };
+        const isWin = p.pid === winnerPid;
+        const badge = isWin
+          ? (applied && applied.runtime ? `<span class="tr-pill on">APPLIED · ${E(String(applied.kind || 'runtime').toUpperCase())}</span>` : `<span class="tr-pill warn">ROADMAP · NEEDS CODE DEPLOY</span>`)
+          : `<span class="tr-pill off">NOT CHOSEN</span>`;
+        const voteTxt = t.votes ? (t.votes + ' vote' + (t.votes > 1 ? 's' : '') + ' · weight ' + Number(t.weight || 0).toFixed(1)) : 'no vote';
+        return `<div class="br-vote"><b>${E(p.pid)} · ${E(p.title || '')}</b>${badge}<em>by ${E(p.by || 'AI')} · ${E(p.area || 'other')} · risk ${E(p.risk || 'low')} · ${E(voteTxt)} — ${E(String(p.change || '').slice(0, 200))}${p.why ? ' · why: ' + E(String(p.why).slice(0, 120)) : ''}${p.unsafe ? ' · <b class="down">SAFETY FLAG: not auto-applied</b>' : ''}</em></div>`;
+      }).join('');
+      const voteRows = votes.filter(v => v.ok).map(v => `<div class="br-vote"><b>${E(v.name || v.id || 'AI')}</b><span class="tr-pill ${v.vote === winnerPid ? 'on' : 'warn'}">voted ${E(v.vote || '—')} · ${E(String(v.confidence || 0))}%</span><em>${E(String(v.reply || v.reason || '').slice(0, 190))}${v.amend ? ' · amend: ' + E(String(v.amend).slice(0, 110)) : ''}</em></div>`).join('');
+      const errs = votes.filter(v => !v.ok || v.error);
+      body = `<div class="tr-note" style="margin-bottom:5px"><b>${win ? 'Winner: ' + E(win.pid) + ' · ' + E(win.title || '') + ' — by ' + E(win.by || 'AI') : 'No winning idea'}</b> · ${tm(evo.at || last.at)} · ${props.length} idea(s) from ${E(String(last.answered || 0))} AI(s) · ${votes.filter(v => v.ok).length} vote(s)</div>
+        ${applied ? `<div class="tr-note" style="margin-bottom:5px"><b>Auto-applied now:</b> ${E(applied.text || (applied.runtime ? 'runtime update' : 'saved as roadmap'))}${evo.appliedLesson ? '<br><b>Lesson injected into every AI prompt:</b> ' + E(evo.appliedLesson) : ''}</div>` : ''}
+        <div class="br-votes">${propRows || '<div class="tr-empty">No proposal came back.</div>'}</div>
+        ${voteRows ? `<div class="br-sec" style="margin-top:8px">ROUND 2 · AI DISCUSSION &amp; VOTES</div><div class="br-votes">${voteRows}</div>` : ''}
+        ${errs.length ? `<div class="tr-note" style="margin-top:4px">Some AIs did not answer: ${E(errs.map(v => (v.name || v.id) + ' (' + (v.error || 'failed') + ')').join(' · ').slice(0, 240))}</div>` : ''}`;
+    } else if (evo && evo.last && evo.last.available === false) {
+      body = `<div class="tr-note">All AI calls failed last time — check keys/models on <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">/aisetup</a>. Nothing was applied.</div>`;
+    } else {
+      body = `<div class="tr-note">${cfgN ? 'Abhi tak AI EVOLUTION SABHA nahi chali — button dabao ya 6-hour self-update me apne aap chalegi.' : 'AI keys nahi hain — /aisetup par key daalo (free: Google Gemini, Groq, OpenRouter) taaki saare AI ideas dein, discuss karein aur best idea chunein.'}</div>`;
+    }
+    const roadmap = (evo && Array.isArray(evo.roadmap)) ? evo.roadmap.slice(-6).reverse() : [];
+    const roadmapBlock = roadmap.length ? `<div class="br-sec" style="margin-top:8px">ROADMAP · IDEAS THAT NEED THE NEXT CODE DEPLOY (advisory — NOT self-applied)</div>
+      <div class="br-votes">${roadmap.map(r => `<div class="br-vote"><b>${E(r.title || '')}</b><span class="tr-pill warn">NEEDS CODE DEPLOY</span><em>by ${E(r.by || 'AI')} · ${E(r.area || 'other')} · risk ${E(r.risk || 'low')} — ${E(String(r.change || '').slice(0, 160))}</em></div>`).join('')}</div>` : '';
+    const workRows = work && Array.isArray(work.rows) ? work.rows.filter(r => r.configured).map(r => `<div class="br-vote"><b>${E(r.name)}</b><span class="tr-pill ${r.tasks && r.tasks.length ? 'on' : 'warn'}">${r.tasks && r.tasks.length ? 'WORKING' : 'READY'}</span><em>${E((r.tasks && r.tasks.length) ? r.tasks.join(' · ').slice(0, 220) : 'Abhi koi task nahi — next scan / crypto debate / evolution me ise kaam diya jayega')}</em></div>`).join('') : '';
+    const workBlock = workRows ? `<div class="br-sec" style="margin-top:8px">EVERY AI AT WORK · STOCK + CRYPTO + EVOLUTION <small>${Math.max(0, Number(work.working) || 0)}/${Math.max(0, Number(work.configured) || 0)} working</small></div>
+      <div class="tr-note" style="margin-bottom:5px">Har configured AI ko teen jagah kaam milta hai: stock/option debate + AI search, crypto debate/search, aur AI evolution. Jo AI abhi tak kisi kaam me nahi dikha use next scan / AI SEARCH / crypto tick / self-update me automatically poochha jata hai.</div>
+      <div class="br-votes">${workRows}</div>` : '';
+    return `<div class="br-sec">AI EVOLUTION SABHA · SELF-UPDATE BY ALL AIs <small>every AI proposes · debates · votes · winner auto-applied safely</small></div>
+      <div class="tr-note" style="margin-bottom:5px"><b>Kaise kaam karta hai:</b> har configured AI se ek concrete improvement idea maangi jaati hai (safe tuning parameter, lesson, scan/crypto rule ya code-level idea). <b>Round 2</b> me sab ek doosre ke ideas padhte hain, reply karte hain aur best idea ko vote dete hain (accuracy-weighted). Jeetne wala idea agar runtime-safe hai to abhi apne aap apply ho jata hai (tuning / lesson / future prompts); jo idea code change maangta hai wo honestly roadmap me save hota hai — <b>app apna code khud rewrite ya GitHub par push nahi kar sakta</b>. Safety rules (stop-loss, daily loss cap, no leverage/derivatives, no guaranteed profit) AI kabhi override nahi kar sakta.</div>
+      <div class="br-chips" style="margin-bottom:5px">${aiRosterChips(aiList || [])}</div>
+      <div class="tr-actions" style="margin-bottom:6px">${btn}</div>
+      ${body}
+      ${roadmapBlock}
+      ${workBlock}`;
+  }
+
   function renderBrain() {
     const pill = $('trBrainPill'), body = $('trBrainBody');
     if (!pill || !body) return;
@@ -1548,7 +1621,7 @@
     pill.className = 'tr-pill ' + (top ? (top.decision === 'LONG' ? 'on' : top.decision === 'SHORT' ? 'off' : 'warn') : '');
     pill.textContent = top ? (top.decision === 'LONG' ? 'BULLISH SETUP' : top.decision === 'SHORT' ? 'BEARISH SETUP' : 'SCANNING') : 'WAITING';
     const srch = T.aiSearch || b.aiSearch || null;
-    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, top && top.movePotentialPct, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, auto.pnl && auto.pnl.total, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length, (b.ai || []).map(x => (x.configured ? 1 : 0) + (x.label || x.name)).join(','), T.aiVotes && T.aiVotes.symbol, T.aiVotes && T.aiVotes.consensus && T.aiVotes.consensus.view, (T.aiVotes && T.aiVotes.providers || []).length, srch && srch.at, srch && srch.best && srch.best.symbol, srch && srch.candidates && srch.candidates.length, srch && srch.available, b.aiDebate && b.aiDebate.at, b.aiDebate && b.aiDebate.ok, T.aiDebateBusy ? 1 : 0]);
+    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, top && top.movePotentialPct, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, auto.pnl && auto.pnl.total, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length, (b.ai || []).map(x => (x.configured ? 1 : 0) + (x.label || x.name)).join(','), T.aiVotes && T.aiVotes.symbol, T.aiVotes && T.aiVotes.consensus && T.aiVotes.consensus.view, (T.aiVotes && T.aiVotes.providers || []).length, srch && srch.at, srch && srch.best && srch.best.symbol, srch && srch.candidates && srch.candidates.length, srch && srch.available, b.aiDebate && b.aiDebate.at, b.aiDebate && b.aiDebate.ok, T.aiDebateBusy ? 1 : 0, T.selfUpd && T.selfUpd.evolution && T.selfUpd.evolution.at, T.selfUpd && T.selfUpd.evolution && T.selfUpd.evolution.applied && T.selfUpd.evolution.applied.text, T.selfUpd && T.selfUpd.aiWork && T.selfUpd.aiWork.working, T.aiEvolveBusy ? 1 : 0]);
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     if (!top) {
@@ -1567,6 +1640,7 @@
         <div class="br-sec">AI SABHA — LIVE COMMITTEE DEBATE</div>
         <div class="tr-actions" style="margin-bottom:6px"><button class="tr-btn ghost" id="trAiDebate" type="button"${noCan && !T.aiDebateBusy ? '' : ' disabled'}>${T.aiDebateBusy ? 'AI SABHA DEBATING…' : 'ASK ALL AIs NOW · STOCK DEBATE'}</button></div>
         ${noDb ? aiDebateBody(noDb) : `<div class="tr-note">${noAiCfg ? 'Market scan ka intezaar hai — jald hi AI SABHA debate shuru hogi.' : 'Pehle /aisetup par AI key daalo (free: Gemini, Groq, OpenRouter).'}</div>`}
+        ${aiEvolutionBlock(noAiList, T.selfUpd, noCan)}
         <div class="tr-note" style="margin-top:7px">Engine: EMA 9/20/50/200 · Supertrend · MACD · RSI · Stochastic · Bollinger · ADX · ATR · OBV · volume surge · 20-bar breakout · 52-week high/low · relative strength vs NIFTY · candlestick patterns (hammer, engulfing, marubozu, stars) · news sentiment · sector strength · market regime · Vishwajeet model · backtest · learning from closed trades.</div>`;
       return;
     }
@@ -1705,6 +1779,7 @@
       ${others ? `<div class="br-sec">TOP PICKS FOR TODAY · MORE CANDIDATES</div><div class="br-others">${others}</div>` : ''}
       ${searchBlock}
       ${debateBlock}
+      ${aiEvolutionBlock(aiList, T.selfUpd, canDebate)}
       ${voterBlock}
       ${trackBlock}
       <div class="br-sec">AI VOTES ON THIS PICK</div>
@@ -1966,7 +2041,7 @@
       T.crypto = null; T.cryptoAuto = null;
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
       T.brain = null; T.brainAt = 0; T.aiVotes = null; T.aiVotesAt = 0; T.aiVotesFor = '';
-      T.aiSearch = null; T.aiSearchBusy = false; T.aiDebateBusy = false; T.cryptoDebateBusy = false;
+      T.aiSearch = null; T.aiSearchBusy = false; T.aiDebateBusy = false; T.cryptoDebateBusy = false; T.aiEvolveBusy = false;
       T.stmtStock.data = null; T.stmtStock.at = 0; T.stmtStock.err = '';
       T.stmtCrypto.data = null; T.stmtCrypto.at = 0; T.stmtCrypto.err = '';
       T.stmtOpen = false; T.stmtKind = '';
@@ -2107,6 +2182,27 @@
       try { T.log = ((await apiGet('/api/trade/log')).items || []).slice().reverse(); renderLog(); } catch (e) { /* ignore */ }
     });
     on('trBrainCard', 'click', async e => {
+      const evoBtn = e.target.closest('#trAiEvolve');
+      if (evoBtn) {
+        if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+        if (T.aiEvolveBusy) return;
+        T.aiEvolveBusy = true;
+        renderBrain();
+        try {
+          const r = await post('/api/self-update/evolve', {});
+          T.selfUpd = r; T.selfUpdAt = Date.now();
+          const ev = r.evolution || {};
+          const w = ev.winner || {};
+          const ap = ev.applied || {};
+          flash(w.title
+            ? 'AI EVOLUTION: winner ' + (w.by || 'AI') + ' — ' + w.title + ' → ' + String(ap.text || (ap.runtime ? 'applied' : 'saved as roadmap')).slice(0, 150)
+            : 'AI EVOLUTION: no winning idea came back — check AI keys / log.', !!(w.title && ap.runtime));
+        } catch (err) { flash('AI evolution: ' + err.message, false); }
+        T.aiEvolveBusy = false;
+        renderBrain(); renderMain();
+        try { T.log = ((await apiGet('/api/trade/log')).items || []).slice().reverse(); renderLog(); } catch (err) { /* ignore */ }
+        return;
+      }
       const btn = e.target.closest('#trAiDebate');
       if (!btn) return;
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
