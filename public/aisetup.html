@@ -85,7 +85,8 @@
     </p>
     <div class="guide">
       <b>CLAUDE / GPT / GEMINI / GROK KO CHALU KARNE KA SABSE AASAN TARIKA:</b><br>
-      1) <b>OpenRouter</b> ki ek key lo (<a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>) — usme Claude Fable 5.2 / Opus 5.5, GPT-6.3 Astra, Gemini 4 Neon / Carbon, Grok 4.7, Llama sab models hain; free models bhi hain. Model box me presets se jitne models chahiye tap karo (comma-separated) — ek key se kai AI voters chalenge.<br>
+      <b>1-CLICK:</b> neeche <b>CONNECT OPENROUTER (1-CLICK)</b> dabao → OpenRouter ka apna login page khulega → wahan apne Gmail se login/authorize karo → key apne aap save ho jayegi (Claude Fable 5.2 / Opus 5.5, GPT-6.3 Astra, Gemini 4 Neon, Grok 4.7, Llama models ke saath). App aapka password kabhi nahi dekhta.<br>
+      1) Ya <b>OpenRouter</b> ki key khud lo (<a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>) — usme Claude Fable 5.2 / Opus 5.5, GPT-6.3 Astra, Gemini 4 Neon / Carbon, Grok 4.7, Llama sab models hain; free models bhi hain. Model box me presets se jitne models chahiye tap karo (comma-separated) — ek key se kai AI voters chalenge.<br>
       2) Ya alag-alag free keys lo: <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google Gemini (free)</a> · <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq (free)</a> · <a href="https://cloud.cerebras.ai/" target="_blank" rel="noopener">Cerebras (free)</a> · <a href="https://cloud.sambanova.ai/" target="_blank" rel="noopener">SambaNova (free)</a> · <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">Hugging Face (free)</a> · <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">GitHub Models (free PAT)</a>.<br>
       3) <b>Anthropic Claude</b> ki apni key: <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com/settings/keys</a> (paid) — ya OpenRouter se Claude model chalao.<br>
       Key paste karke <b>SAVE</b> dabao — app khud key test karke WORKING / ERROR dikha dega. Key save hote hi AI WORK ROUND (har 5 min) us AI ko stock + crypto + evolution me kaam par laga dega. Bina key koi AI kaam nahi kar sakta — key aapke apne account se hi aayegi, app khud account nahi banata.<br>
@@ -141,6 +142,7 @@
     </datalist>
     <div id="msg" class="msg"></div>
     <div class="btns">
+      <button class="btn" id="orConnect" type="button">CONNECT OPENROUTER (1-CLICK) · CLAUDE + GPT + GEMINI + GROK + LLAMA</button>
       <button class="btn" id="testAll" type="button">TEST ALL CONFIGURED AIs</button>
       <button class="btn ghost" id="reload" type="button">REFRESH STATUS</button>
     </div>
@@ -348,8 +350,34 @@
     });
   });
 
+  $('orConnect').addEventListener('click', function () {
+    note('OpenRouter ke apne login page par le ja raha hoon — wahan login/authorize karo, key apne aap save ho jayegi.', 'note');
+    window.location.href = '/api/ai/openrouter/start';
+  });
+
   $('reload').addEventListener('click', load);
-  load();
+  load().then(function () {
+    try {
+      var q = new URLSearchParams(location.search);
+      var or = q.get('openrouter');
+      if (or === 'connected') {
+        note('✓ OpenRouter connected (1-click)! Key save ho gayi — Claude + GPT + Gemini + Grok + Llama models ready. Ab test ho raha hai…', 'ok');
+        var out = document.querySelector('[data-testout="openrouter"]');
+        if (out) { out.className = 'test'; out.textContent = 'Testing OpenRouter…'; }
+        api('/api/ai/test', { id: 'openrouter' }).then(function (td) {
+          if (out) { out.className = 'test ok'; out.textContent = '✓ WORKING: ' + td.name + ' (' + td.model + ') → ' + td.view + ' ' + td.confidence + '% · ' + (td.reason || ''); }
+          note('✓ OpenRouter WORKING hai — Claude + GPT + Gemini + Grok + Llama sab AI WORK ROUND me stock + crypto + evolution par lag jayenge.', 'ok');
+        }).catch(function (te) {
+          if (out) { out.className = 'test err'; out.textContent = 'Test failed: ' + te.message; }
+          note('OpenRouter key save hui lekin test failed: ' + te.message + ' — model/key check karo.', 'err');
+        });
+        if (history.replaceState) history.replaceState(null, '', '/aisetup');
+      } else if (or === 'error') {
+        note('OpenRouter connect nahi hua (cancel ya error). Dobara CONNECT OPENROUTER dabao ya key manually paste karo.', 'err');
+        if (history.replaceState) history.replaceState(null, '', '/aisetup');
+      }
+    } catch (e) { /* ignore */ }
+  });
 })();
 </script>
 </body>
