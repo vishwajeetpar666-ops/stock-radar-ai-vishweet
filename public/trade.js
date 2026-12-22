@@ -26,7 +26,7 @@
     stmtOpen: false, stmtKind: '',
     fundsMsg: '', fundsAmt: '',
     selfUpd: null, selfUpdAt: 0,
-    aiSearch: null, aiSearchBusy: false, aiDebateBusy: false, cryptoDebateBusy: false, aiEvolveBusy: false,
+    aiSearch: null, aiSearchBusy: false, aiDebateBusy: false, cryptoDebateBusy: false, aiEvolveBusy: false, aiWorkBusy: false,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null, cxPick: '',
     upxSetup: false, upx2Setup: false,
     cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
@@ -1106,7 +1106,9 @@
         const w = T.selfUpd && T.selfUpd.aiWork;
         const rows = w && Array.isArray(w.rows) ? w.rows.filter(r => r.configured) : [];
         if (!rows.length) return '';
-        return `<div class="tr-note" style="margin-top:6px"><b>AI kaam par (stock + crypto + evolution):</b> ${E(rows.map(r => r.name + ' — ' + (r.cryptoDone ? 'crypto ✓' : 'crypto waiting') + ' / ' + (r.stockDone ? 'stock ✓' : 'stock waiting') + ' / ' + (r.evolveDone ? 'evolution ✓' : 'evolution waiting')).join(' · ').slice(0, 340))}</div>`;
+        const sch = T.selfUpd && T.selfUpd.aiWorkScheduler;
+        const schTxt = sch && sch.lastRun ? ' · last AI WORK ROUND ' + tm(sch.lastRun) : ' · AI WORK ROUND auto every 5 min';
+        return `<div class="tr-note" style="margin-top:6px"><b>AI kaam par (stock + crypto + evolution):</b> ${E(rows.map(r => r.name + ' — ' + (r.cryptoDone ? 'crypto ✓' : 'crypto waiting') + ' / ' + (r.stockDone ? 'stock ✓' : 'stock waiting') + ' / ' + (r.evolveDone ? 'evolution ✓' : 'evolution waiting')).join(' · ').slice(0, 340))}${E(schTxt)}</div>`;
       })()}
     </div>`;
     const log = (auto.log || []).slice(-3).reverse().map(l => `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('');
@@ -1562,7 +1564,9 @@
     const work = (su && su.aiWork) || null;
     const cfgN = (aiList || []).filter(p => p.configured).length;
     const busy = !!T.aiEvolveBusy;
+    const workBusy = !!T.aiWorkBusy;
     const btn = `<button class="tr-btn ghost" id="trAiEvolve" type="button"${canRun && cfgN && !busy ? '' : ' disabled'}>${busy ? 'ALL AIs THINKING · PROPOSING + VOTING…' : 'ASK ALL AIs · SELF-UPDATE NOW'}</button>`;
+    const workBtn = `<button class="tr-btn ghost" id="trAiWork" type="button"${canRun && cfgN && !workBusy ? '' : ' disabled'}>${workBusy ? 'PUTTING ALL AIs TO WORK…' : 'PUT ALL AIs TO WORK NOW · STOCK + CRYPTO'}</button>`;
     let body = '';
     if (evo && evo.last && evo.last.available) {
       const last = evo.last;
@@ -1597,14 +1601,33 @@
     const roadmap = (evo && Array.isArray(evo.roadmap)) ? evo.roadmap.slice(-6).reverse() : [];
     const roadmapBlock = roadmap.length ? `<div class="br-sec" style="margin-top:8px">ROADMAP · IDEAS THAT NEED THE NEXT CODE DEPLOY (advisory — NOT self-applied)</div>
       <div class="br-votes">${roadmap.map(r => `<div class="br-vote"><b>${E(r.title || '')}</b><span class="tr-pill warn">NEEDS CODE DEPLOY</span><em>by ${E(r.by || 'AI')} · ${E(r.area || 'other')} · risk ${E(r.risk || 'low')} — ${E(String(r.change || '').slice(0, 160))}</em></div>`).join('')}</div>` : '';
-    const workRows = work && Array.isArray(work.rows) ? work.rows.filter(r => r.configured).map(r => `<div class="br-vote"><b>${E(r.name)}</b><span class="tr-pill ${r.tasks && r.tasks.length ? 'on' : 'warn'}">${r.tasks && r.tasks.length ? 'WORKING' : 'READY'}</span><em>${E((r.tasks && r.tasks.length) ? r.tasks.join(' · ').slice(0, 220) : 'Abhi koi task nahi — next scan / crypto debate / evolution me ise kaam diya jayega')}</em></div>`).join('') : '';
-    const workBlock = workRows ? `<div class="br-sec" style="margin-top:8px">EVERY AI AT WORK · STOCK + CRYPTO + EVOLUTION <small>${Math.max(0, Number(work.working) || 0)}/${Math.max(0, Number(work.configured) || 0)} working</small></div>
-      <div class="tr-note" style="margin-bottom:5px">Har configured AI ko teen jagah kaam milta hai: stock/option debate + AI search, crypto debate/search, aur AI evolution. Jo AI abhi tak kisi kaam me nahi dikha use next scan / AI SEARCH / crypto tick / self-update me automatically poochha jata hai.</div>
+    const workRows = work && Array.isArray(work.rows) ? work.rows.filter(r => r.configured).map(r => {
+      const hasTask = !!(r.tasks && r.tasks.length);
+      const pillCls = hasTask ? 'on' : (r.lastError ? 'off' : 'warn');
+      const pillTxt = hasTask ? 'WORKING' : (r.lastError ? 'ERROR' : 'READY');
+      const times = [
+        r.lastStockAt ? 'stock ' + tm(r.lastStockAt) : 'stock —',
+        r.lastCryptoAt ? 'crypto ' + tm(r.lastCryptoAt) : 'crypto —',
+        r.lastEvolveAt ? 'evolution ' + tm(r.lastEvolveAt) : 'evolution —'
+      ].join(' · ');
+      const need = [r.needsStock ? 'stock' : '', r.needsCrypto ? 'crypto' : '', r.needsEvolution ? 'evolution' : ''].filter(Boolean).join(' + ');
+      const detail = hasTask
+        ? r.tasks.join(' · ').slice(0, 220) + ' · last: ' + times + (need ? ' · next work round: ' + need : '')
+        : (r.lastError ? 'last error: ' + r.lastError + ' · key/model check karo /aisetup par' : 'Abhi koi task nahi — AI WORK ROUND (har 5 min) ise stock + crypto + evolution me kaam dega');
+      return `<div class="br-vote"><b>${E(r.name)}</b><span class="tr-pill ${pillCls}">${pillTxt}</span><em>${E(detail)}</em></div>`;
+    }).join('') : '';
+    const sched = (work && work.scheduler) || (su && su.aiWorkScheduler) || null;
+    const schedLine = sched && sched.lastRun
+      ? `<div class="tr-note" style="margin-bottom:5px"><b>Last AI WORK ROUND:</b> ${tm(sched.lastRun)}${sched.lastResult && sched.lastResult.ran ? ' — ' + E(sched.lastResult.ran.join(' · ').slice(0, 260)) : ''}</div>`
+      : '';
+    const workBlock = workRows ? `<div class="br-sec" style="margin-top:8px">EVERY AI AT WORK · STOCK + CRYPTO + EVOLUTION <small>${Math.max(0, Number(work.working) || 0)}/${Math.max(0, Number(work.configured) || 0)} working · auto every 5 min</small></div>
+      <div class="tr-note" style="margin-bottom:5px">Har configured AI ko teen jagah kaam milta hai: stock/option debate + AI search, crypto debate/search (24x7), aur AI evolution. <b>AI WORK ROUND har 5 minute</b> me khud dekhta hai kaun sa AI idle/stale hai aur use stock + crypto + evolution me kaam de deta hai — AI TRADE ya CRYPTO AUTO off ho tab bhi (sirf analysis, koi order nahi). Jo AI fail ho raha hai uska error yahan dikhta hai.</div>
+      ${schedLine}
       <div class="br-votes">${workRows}</div>` : '';
     return `<div class="br-sec">AI EVOLUTION SABHA · SELF-UPDATE BY ALL AIs <small>every AI proposes · debates · votes · winner auto-applied safely</small></div>
       <div class="tr-note" style="margin-bottom:5px"><b>Kaise kaam karta hai:</b> har configured AI se ek concrete improvement idea maangi jaati hai (safe tuning parameter, lesson, scan/crypto rule ya code-level idea). <b>Round 2</b> me sab ek doosre ke ideas padhte hain, reply karte hain aur best idea ko vote dete hain (accuracy-weighted). Jeetne wala idea agar runtime-safe hai to abhi apne aap apply ho jata hai (tuning / lesson / future prompts); jo idea code change maangta hai wo honestly roadmap me save hota hai — <b>app apna code khud rewrite ya GitHub par push nahi kar sakta</b>. Safety rules (stop-loss, daily loss cap, no leverage/derivatives, no guaranteed profit) AI kabhi override nahi kar sakta.</div>
       <div class="br-chips" style="margin-bottom:5px">${aiRosterChips(aiList || [])}</div>
-      <div class="tr-actions" style="margin-bottom:6px">${btn}</div>
+      <div class="tr-actions" style="margin-bottom:6px">${btn} ${workBtn}</div>
       ${body}
       ${roadmapBlock}
       ${workBlock}`;
@@ -1621,7 +1644,7 @@
     pill.className = 'tr-pill ' + (top ? (top.decision === 'LONG' ? 'on' : top.decision === 'SHORT' ? 'off' : 'warn') : '');
     pill.textContent = top ? (top.decision === 'LONG' ? 'BULLISH SETUP' : top.decision === 'SHORT' ? 'BEARISH SETUP' : 'SCANNING') : 'WAITING';
     const srch = T.aiSearch || b.aiSearch || null;
-    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, top && top.movePotentialPct, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, auto.pnl && auto.pnl.total, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length, (b.ai || []).map(x => (x.configured ? 1 : 0) + (x.label || x.name)).join(','), T.aiVotes && T.aiVotes.symbol, T.aiVotes && T.aiVotes.consensus && T.aiVotes.consensus.view, (T.aiVotes && T.aiVotes.providers || []).length, srch && srch.at, srch && srch.best && srch.best.symbol, srch && srch.candidates && srch.candidates.length, srch && srch.available, b.aiDebate && b.aiDebate.at, b.aiDebate && b.aiDebate.ok, T.aiDebateBusy ? 1 : 0, T.selfUpd && T.selfUpd.evolution && T.selfUpd.evolution.at, T.selfUpd && T.selfUpd.evolution && T.selfUpd.evolution.applied && T.selfUpd.evolution.applied.text, T.selfUpd && T.selfUpd.aiWork && T.selfUpd.aiWork.working, T.aiEvolveBusy ? 1 : 0]);
+    const sig = JSON.stringify([scan && scan.at, top && top.symbol, top && top.decision, top && top.ai && top.ai.confidence, top && top.movePotentialPct, auto.on, auto.halted, auto.opt, auto.basket, auto.maxOpen, auto.signalsToday, auto.realizedPct, auto.pnl && auto.pnl.total, b.broker && b.broker.connected, (b.ai || []).filter(x => x.configured).length, (b.ai || []).map(x => (x.configured ? 1 : 0) + (x.label || x.name)).join(','), T.aiVotes && T.aiVotes.symbol, T.aiVotes && T.aiVotes.consensus && T.aiVotes.consensus.view, (T.aiVotes && T.aiVotes.providers || []).length, srch && srch.at, srch && srch.best && srch.best.symbol, srch && srch.candidates && srch.candidates.length, srch && srch.available, b.aiDebate && b.aiDebate.at, b.aiDebate && b.aiDebate.ok, T.aiDebateBusy ? 1 : 0, T.selfUpd && T.selfUpd.evolution && T.selfUpd.evolution.at, T.selfUpd && T.selfUpd.evolution && T.selfUpd.evolution.applied && T.selfUpd.evolution.applied.text, T.selfUpd && T.selfUpd.aiWork && T.selfUpd.aiWork.working, T.aiEvolveBusy ? 1 : 0, T.aiWorkBusy ? 1 : 0, T.selfUpd && T.selfUpd.aiWorkScheduler && T.selfUpd.aiWorkScheduler.lastRun]);
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     if (!top) {
@@ -2041,7 +2064,7 @@
       T.crypto = null; T.cryptoAuto = null;
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
       T.brain = null; T.brainAt = 0; T.aiVotes = null; T.aiVotesAt = 0; T.aiVotesFor = '';
-      T.aiSearch = null; T.aiSearchBusy = false; T.aiDebateBusy = false; T.cryptoDebateBusy = false; T.aiEvolveBusy = false;
+      T.aiSearch = null; T.aiSearchBusy = false; T.aiDebateBusy = false; T.cryptoDebateBusy = false; T.aiEvolveBusy = false; T.aiWorkBusy = false;
       T.stmtStock.data = null; T.stmtStock.at = 0; T.stmtStock.err = '';
       T.stmtCrypto.data = null; T.stmtCrypto.at = 0; T.stmtCrypto.err = '';
       T.stmtOpen = false; T.stmtKind = '';
@@ -2182,6 +2205,25 @@
       try { T.log = ((await apiGet('/api/trade/log')).items || []).slice().reverse(); renderLog(); } catch (e) { /* ignore */ }
     });
     on('trBrainCard', 'click', async e => {
+      const workBtn = e.target.closest('#trAiWork');
+      if (workBtn) {
+        if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
+        if (T.aiWorkBusy) return;
+        T.aiWorkBusy = true;
+        renderBrain();
+        try {
+          const r = await post('/api/ai/work', {});
+          if (r.selfUpdate) { T.selfUpd = r.selfUpdate; T.selfUpdAt = Date.now(); }
+          const wk = r.aiWork || {};
+          flash(r.ok
+            ? 'AI WORK ROUND: ' + (r.ran || []).join(' · ').slice(0, 180) + ' — working ' + (wk.working || 0) + '/' + (wk.configured || 0) + ' AI(s).'
+            : (r.note || 'AI work round could not run.'), !!r.ok);
+        } catch (err) { flash('AI work round: ' + err.message, false); }
+        T.aiWorkBusy = false;
+        renderBrain(); renderMain();
+        try { T.log = ((await apiGet('/api/trade/log')).items || []).slice().reverse(); renderLog(); } catch (err) { /* ignore */ }
+        return;
+      }
       const evoBtn = e.target.closest('#trAiEvolve');
       if (evoBtn) {
         if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
