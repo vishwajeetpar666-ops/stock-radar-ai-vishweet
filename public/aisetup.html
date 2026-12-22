@@ -43,6 +43,11 @@
   .preset:hover{background:rgba(252,213,53,.12)}
   .hint{font-size:9px;color:var(--mut);margin-top:4px;line-height:1.5}
   code{font-size:9.5px;color:var(--acc)}
+  .keylink{font-size:9px;font-weight:800;color:var(--acc);text-decoration:none;border:1px solid rgba(252,213,53,.45);border-radius:20px;padding:2px 8px;margin-left:auto}
+  .keylink:hover{background:rgba(252,213,53,.12)}
+  .guide{background:rgba(252,213,53,.06);border:1px solid rgba(252,213,53,.3);border-radius:8px;padding:9px 11px;margin:0 0 12px;font-size:10px;line-height:1.7;color:var(--tx)}
+  .guide b{color:var(--acc)}
+  .guide a{color:var(--acc);font-weight:700}
   .hidden{display:none!important}
 </style>
 </head>
@@ -78,6 +83,13 @@
     multi-analyst flow (scan → indicators → news → sector → regime → backtest → cross-AI vote → risk check) does the same job here.
       <b>TrendSpider / Trade Ideas (Holly AI)</b> are paid platforms with no open API; they cannot be called from here.
     </p>
+    <div class="guide">
+      <b>CLAUDE / GPT / GEMINI / GROK KO CHALU KARNE KA SABSE AASAN TARIKA:</b><br>
+      1) <b>OpenRouter</b> ki ek key lo (<a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>) — usme Claude Fable 5.2 / Opus 5.5, GPT-6.3 Astra, Gemini 4 Neon / Carbon, Grok 4.7, Llama sab models hain; free models bhi hain. Model box me presets se jitne models chahiye tap karo (comma-separated) — ek key se kai AI voters chalenge.<br>
+      2) Ya alag-alag free keys lo: <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google Gemini (free)</a> · <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq (free)</a> · <a href="https://cloud.cerebras.ai/" target="_blank" rel="noopener">Cerebras (free)</a> · <a href="https://cloud.sambanova.ai/" target="_blank" rel="noopener">SambaNova (free)</a> · <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">Hugging Face (free)</a> · <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">GitHub Models (free PAT)</a>.<br>
+      3) <b>Anthropic Claude</b> ki apni key: <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com/settings/keys</a> (paid) — ya OpenRouter se Claude model chalao.<br>
+      Key paste karke <b>SAVE</b> → <b>TEST</b> dabao. Key save hote hi AI WORK ROUND (har 5 min) us AI ko stock + crypto + evolution me kaam par laga dega. Bina key koi AI kaam nahi kar sakta — key aapke apne account se hi aayegi, app khud account nahi banata.
+    </div>
 
     <div id="loginBox" class="hidden">
       <div class="msg note">Log in on the home page first, then open this page again.</div>
@@ -128,6 +140,7 @@
     </datalist>
     <div id="msg" class="msg"></div>
     <div class="btns">
+      <button class="btn" id="testAll" type="button">TEST ALL CONFIGURED AIs</button>
       <button class="btn ghost" id="reload" type="button">REFRESH STATUS</button>
     </div>
   </div>
@@ -162,11 +175,36 @@
     });
   }
 
+  var KEY_URLS = {
+    openai: { url: 'https://platform.openai.com/api-keys', label: 'GET KEY' },
+    anthropic: { url: 'https://console.anthropic.com/settings/keys', label: 'GET CLAUDE KEY' },
+    gemini: { url: 'https://aistudio.google.com/app/apikey', label: 'GET FREE KEY' },
+    deepseek: { url: 'https://platform.deepseek.com/api_keys', label: 'GET KEY' },
+    sarvam: { url: 'https://dashboard.sarvam.ai/', label: 'GET KEY' },
+    kisan: { url: '', label: '' },
+    xai: { url: 'https://console.x.ai/', label: 'GET KEY' },
+    openrouter: { url: 'https://openrouter.ai/keys', label: 'GET KEY (Claude+GPT+Gemini)' },
+    groq: { url: 'https://console.groq.com/keys', label: 'GET FREE KEY' },
+    together: { url: 'https://api.together.xyz/settings/api-keys', label: 'GET KEY' },
+    perplexity: { url: 'https://www.perplexity.ai/settings/api', label: 'GET KEY' },
+    mistral: { url: 'https://console.mistral.ai/api-keys', label: 'GET KEY' },
+    qwen: { url: 'https://bailian.console.alibabacloud.com/', label: 'GET KEY' },
+    cerebras: { url: 'https://cloud.cerebras.ai/', label: 'GET FREE KEY' },
+    sambanova: { url: 'https://cloud.sambanova.ai/', label: 'GET FREE KEY' },
+    huggingface: { url: 'https://huggingface.co/settings/tokens', label: 'GET FREE TOKEN' },
+    github: { url: 'https://github.com/settings/tokens', label: 'GET FREE PAT' },
+    cohere: { url: 'https://dashboard.cohere.com/api-keys', label: 'GET KEY' },
+    fireworks: { url: 'https://fireworks.ai/account/api-keys', label: 'GET KEY' }
+  };
+  var lastList = [];
+
   function row(p) {
+    var ku = KEY_URLS[p.id] || { url: '', label: '' };
     return '<div class="row" data-row="' + esc(p.id) + '">' +
       '<div class="row-h"><b>' + esc(p.name) + '</b>' +
         '<span class="pill ' + (p.configured ? 'on' : '') + '">' + (p.configured ? 'CONNECTED' : 'NOT CONNECTED') + '</span>' +
         (p.configured && p.model ? '<em>' + esc(p.model) + '</em>' : '') +
+        (ku.url ? '<a class="keylink" href="' + esc(ku.url) + '" target="_blank" rel="noopener">' + esc(ku.label) + ' ↗</a>' : '') +
       '</div>' +
       '<label>API key' + (p.configured ? ' (leave empty to keep the saved one)' : '') +
         '<input type="password" autocomplete="off" data-key="' + esc(p.id) + '" placeholder="' + (p.configured ? 'saved — hidden' : 'paste API key') + '"></label>' +
@@ -176,7 +214,7 @@
         '<input type="text" autocomplete="off" list="modelPresets" data-model="' + esc(p.id) + '" placeholder="' + (p.configured && p.model ? esc(p.model) : 'default model') + '"></label>' +
       ((p.presets && p.presets.length)
         ? '<div class="presets">' + p.presets.map(function (m) { return '<button class="preset" type="button" data-preset="' + esc(p.id) + '" data-model-val="' + esc(m) + '">' + esc(m) + '</button>'; }).join('') + '</div>' +
-          '<div class="hint">Tap a preset to fill the Model box, then press SAVE. For OpenRouter you can put several (comma-separated) to ask many AIs with one key.</div>'
+          '<div class="hint">Tap a preset to fill the Model box, then press SAVE. Multi-model presets (comma-separated) ask several models with ONE key — e.g. OpenRouter, Perplexity, Anthropic, OpenAI, Gemini, Grok, Mistral, Qwen, Cerebras, SambaNova, GitHub Models, Cohere.</div>'
         : '') +
       '<div class="btns">' +
         '<button class="btn" type="button" data-save="' + esc(p.id) + '">SAVE</button>' +
@@ -188,9 +226,10 @@
   }
 
   function render(list) {
-    $('list').innerHTML = (list || []).map(row).join('');
-    var ready = (list || []).filter(function (p) { return p.configured; }).length;
-    var voters = (list || []).reduce(function (n, p) { return n + (p.voters || 0); }, 0);
+    lastList = list || [];
+    $('list').innerHTML = lastList.map(row).join('');
+    var ready = lastList.filter(function (p) { return p.configured; }).length;
+    var voters = lastList.reduce(function (n, p) { return n + (p.voters || 0); }, 0);
     note(ready ? (ready + ' AI provider(s) connected · ' + voters + ' AI voter(s) will be asked before every entry, by AI SEARCH, on crypto too, and in AI EVOLUTION SABHA (ideas + vote).')
                : 'No AI key saved yet. Add at least one — OpenRouter alone can run GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama with ONE key. Free tiers: Google Gemini, Groq, OpenRouter free models, Cerebras, SambaNova, Hugging Face, GitHub Models.', ready ? 'ok' : 'note');
   }
@@ -269,6 +308,32 @@
     }).catch(function (e) {
       if (out) { out.className = 'test err'; out.textContent = 'Test failed: ' + e.message; }
     }).then(function () { t.disabled = false; });
+  });
+
+  $('testAll').addEventListener('click', function () {
+    var btn = $('testAll');
+    var cfg = lastList.filter(function (p) { return p.configured; });
+    if (!cfg.length) { note('No AI key saved yet — pehle koi key daalo (free links upar guide me hain).', 'err'); return; }
+    btn.disabled = true;
+    note('Testing ' + cfg.length + ' configured AI provider(s)…', 'note');
+    var okN = 0, badN = 0, done = 0;
+    cfg.forEach(function (p) {
+      var out = document.querySelector('[data-testout="' + p.id + '"]');
+      if (out) { out.className = 'test'; out.textContent = 'Testing ' + p.name + '…'; }
+      api('/api/ai/test', { id: p.id }).then(function (d) {
+        okN++;
+        if (out) { out.className = 'test ok'; out.textContent = d.name + ' (' + d.model + ') → ' + d.view + ' ' + d.confidence + '% · ' + (d.reason || ''); }
+      }).catch(function (e) {
+        badN++;
+        if (out) { out.className = 'test err'; out.textContent = 'Test failed: ' + e.message; }
+      }).then(function () {
+        done++;
+        if (done === cfg.length) {
+          btn.disabled = false;
+          note('TEST ALL done: ' + okN + ' working, ' + badN + ' failed. Working AIs ko AI WORK ROUND (har 5 min) stock + crypto + evolution me automatically kaam dega.', badN ? 'err' : 'ok');
+        }
+      });
+    });
   });
 
   $('reload').addEventListener('click', load);
