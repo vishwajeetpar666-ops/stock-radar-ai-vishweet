@@ -80,7 +80,7 @@
       <code>anthropic/claude-opus-5.5</code>, <code>google/gemini-4-neon</code>, <code>google/gemini-4-carbon</code>,
       <code>x-ai/grok-4.7</code>, <code>meta-llama/llama-3.1-70b-instruct</code>.
       <b>TradingAgents / AI Hedge Fund</b> are open-source agent frameworks (not one-call APIs) — this app's own
-    multi-analyst flow (scan → indicators → news → sector → regime → backtest → cross-AI vote → risk check) does the same job here.
+      multi-analyst flow (scan → indicators → news → sector → regime → backtest → cross-AI vote → risk check) does the same job here.
       <b>TrendSpider / Trade Ideas (Holly AI)</b> are paid platforms with no open API; they cannot be called from here.
     </p>
     <div class="guide">
@@ -260,7 +260,6 @@
         var val = pr.getAttribute('data-model-val') || '';
         var cur = inp.value.trim();
         if (pr.getAttribute('data-preset') === 'openrouter') {
-          // OpenRouter: add to the list instead of replacing, so one key can ask many AIs.
           var parts = cur ? cur.split(',').map(function (s) { return s.trim(); }).filter(Boolean) : [];
           if (parts.indexOf(val) < 0) parts.push(val);
           inp.value = parts.join(', ');
@@ -294,7 +293,6 @@
     api('/api/ai/config', body).then(function (d) {
       render(d.providers || []);
       if (clear) { note('Key removed: ' + id, 'note'); return; }
-      // v203: SAVE ke turant baad khud test karo — user ko alag TEST dabane ki zarurat nahi.
       var out = document.querySelector('[data-testout="' + id + '"]');
       if (out) { out.className = 'test'; out.textContent = 'Saved — testing ' + id + '…'; }
       note('Saved: ' + id + ' — testing key…', 'note');
