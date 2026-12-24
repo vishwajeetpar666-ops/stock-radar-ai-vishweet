@@ -8184,6 +8184,244 @@ app.post('/api/crypto/exchange/cancel', async (req, res) => {
   } catch (e) { cxFail(res, e); }
 });
 
+/* ------------------------------------------------------------------
+   AI TRADER CENTER — one master switch that runs the whole AI
+   autonomous trading desk: stocks + options (Kite/Upstox live or
+   signal mode) and crypto spot (exchange live or signal mode).
+
+   - master ON: both engines run by themselves (scan, AI council
+     debate, entries, SL / target / profit lock / trail / AI exit,
+     rotation, daily loss cap, same-day close).
+   - master OFF: no new entries, but open REAL positions keep being
+     tracked and are exited by the rules (capital protection).
+   - master PANIC: close everything now, then switch both engines off.
+   State is persisted in data/aitrader.json so the desk stays ON
+   after a restart (always-on requirement).
+   ------------------------------------------------------------------ */
+const AITRADER_PATH = path.join(__dirname, 'data', 'aitrader.json');
+const AIT = { master: false, stocks: true, crypto: true, updatedAt: 0 };
+function loadAit() {
+  try {
+    const j = JSON.parse(fs.readFileSync(AITRADER_PATH, 'utf8'));
+    if (j && typeof j === 'object') {
+      AIT.master = !!j.master;
+      AIT.stocks = j.stocks !== false;
+      AIT.crypto = j.crypto !== false;
+      AIT.updatedAt = Number(j.updatedAt) || 0;
+    }
+  } catch (e) { /* first run */ }
+}
+function saveAit() {
+  try {
+    fs.mkdirSync(path.dirname(AITRADER_PATH), { recursive: true });
+    fs.writeFileSync(AITRADER_PATH, JSON.stringify({ master: AIT.master, stocks: AIT.stocks, crypto: AIT.crypto, updatedAt: AIT.updatedAt }, null, 2), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+loadAit();
+
+/* Turn the engines on/off while protecting open REAL positions: if real
+   stock positions are open, the stock engine stays on in HALTED state so
+   it keeps managing exits but never opens new entries. */
+function aitraderSyncStocks(on) {
+  if (on) {
+    if (!AUTO.on) {
+      AUTO.on = true;
+      AUTO.halted = false;
+      AUTO.haltReason = '';
+      autoLog('AI TRADER CENTER: stock + options engine ON');
+    }
+    return;
+  }
+  const realOpen = (AUTO.positions || []).some(p => p && p.real);
+  if (realOpen) {
+    if (!AUTO.on) AUTO.on = true;
+    AUTO.halted = true;
+    AUTO.haltReason = 'AI TRADER CENTER off — open positions are still managed to their exits; no new entries.';
+    autoLog(AUTO.haltReason);
+  } else {
+    if (AUTO.on) autoLog('AI TRADER CENTER: stock + options engine OFF');
+    AUTO.on = false;
+    AUTO.halted = false;
+    AUTO.haltReason = '';
+  }
+}
+function aitraderSyncCrypto(on) {
+  if (on) {
+    if (!CRYPTO_AUTO.on) {
+      CRYPTO_AUTO.on = true;
+      cryptoLog('AI TRADER CENTER: crypto engine ON' + (CX.autoReady() ? ' (REAL spot on ' + CX.exchangeLabel() + ')' : ' (analysis only — connect an exchange API key for real trades)'));
+    }
+    return;
+  }
+  // A real open crypto position keeps being tracked even when the engine is
+  // off (cryptoTick does this), so turning the engine off is always safe.
+  if (CRYPTO_AUTO.on) cryptoLog('AI TRADER CENTER: crypto engine OFF' + (CRYPTO_AUTO.open && CRYPTO_AUTO.open.real ? ' (open real position stays managed to its exit)' : ''));
+  CRYPTO_AUTO.on = false;
+}
+function aitraderApplyMaster() {
+  if (AIT.master) {
+    aitraderSyncStocks(AIT.stocks);
+    aitraderSyncCrypto(AIT.crypto);
+  } else {
+    aitraderSyncStocks(false);
+    aitraderSyncCrypto(false);
+  }
+}
+/* On boot: if the center was left ON, the engines resume by themselves. */
+aitraderApplyMaster();
+if (AIT.master) {
+  autoLog('AI TRADER CENTER restored ON after restart (always-on).');
+  setTimeout(() => { autoTick().catch(() => {}); }, 1500);
+  setTimeout(() => { cryptoTick().catch(() => {}); }, 2500);
+}
+
+/* 30s cache so the center status stays fast even when the crypto board
+   is fetched live. */
+let AIT_BOARD = { at: 0, board: null };
+async function aitraderBoard() {
+  if (AIT_BOARD.board && Date.now() - AIT_BOARD.at < 30000) return AIT_BOARD.board;
+  try { AIT_BOARD = { at: Date.now(), board: await cryptoBoard() }; } catch (e) { if (!AIT_BOARD.board) AIT_BOARD = { at: 0, board: null }; }
+  return AIT_BOARD.board;
+}
+
+function aitraderStatus() {
+  const st = autoStatus();
+  const cy = cryptoAutoStatus();
+  const sPnl = (st.pnl && st.pnl.total) || 0;
+  const cPnl = (cy.pnl && cy.pnl.totalInr) || 0;
+  const combined = {
+    todayInr: Math.round((sPnl + cPnl) * 100) / 100,
+    stocksInr: sPnl,
+    cryptoInr: cPnl,
+    openStocks: (st.positions || []).length,
+    openCrypto: cy.open ? 1 : 0
+  };
+  const aiList = AI.available();
+  const council = {
+    live: aiList.filter(x => x.configured).map(x => ({ id: x.id, label: x.label, voters: x.voters })),
+    liveCount: aiList.filter(x => x.configured).length,
+    stats: LEARN.stats.aiStats || {},
+    lastSearch: LAST_AI_SEARCH ? {
+      at: LAST_AI_SEARCH.at,
+      best: LAST_AI_SEARCH.best ? { symbol: LAST_AI_SEARCH.best.symbol, decision: LAST_AI_SEARCH.best.decision, conf: LAST_AI_SEARCH.best.conf, kind: LAST_AI_SEARCH.best.kind } : null,
+      note: LAST_AI_SEARCH.note || ''
+    } : null
+  };
+  return {
+    ok: true,
+    center: { master: AIT.master, stocks: AIT.stocks, crypto: AIT.crypto, updatedAt: AIT.updatedAt },
+    stocks: {
+      on: st.on, halted: st.halted, haltReason: st.haltReason,
+      mode: st.mode, liveEnabled: st.liveEnabled, broker: st.brokerLabel,
+      marketOpen: st.marketOpen, opt: st.opt, basket: st.basket, maxOpen: st.maxOpen,
+      profile: st.profile, capital: st.capital, dailyLossPct: st.dailyLossPct, dailyTargetPct: st.dailyTargetPct,
+      pnl: st.pnl, positions: st.positions, closed: st.closedTrades,
+      lastScan: st.lastScan, stage: st.stage, log: st.log.slice(-12)
+    },
+    crypto: {
+      on: cy.on, real: cy.real, exchange: cy.real.label, connected: cy.real.connected,
+      open: cy.open ? {
+        short: cy.open.short, side: cy.open.side, entry: cy.open.entry, last: cy.open.last,
+        pnlPct: cy.open.pnlPct, pnlInr: cy.open.pnlInr, stop: cy.open.stop, target: cy.open.target, real: !!cy.open.real
+      } : null,
+      pnl: cy.pnl, signalsToday: cy.signalsToday, log: cy.log.slice(-12)
+    },
+    combined,
+    council,
+    log: (st.log.slice(-14).map(l => Object.assign({}, l, { src: 'stocks' })).concat(cy.log.slice(-14).map(l => Object.assign({}, l, { src: 'crypto' })))).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28)
+  };
+}
+
+app.get('/api/aitrader/status', async (req, res) => {
+  const st = aitraderStatus();
+  const board = await aitraderBoard().catch(() => null);
+  const coins = board && Array.isArray(board.coins) ? board.coins.slice(0, 10) : [];
+  st.picks = {
+    stocks: (LAST_SCAN && Array.isArray(LAST_SCAN.picks) ? LAST_SCAN.picks : []).slice(0, 5).map(p => ({
+      symbol: p.symbol, exchange: p.exchange, decision: p.decision, price: p.price,
+      conf: p.conf != null ? p.conf : null, sector: p.sector && p.sector.name ? p.sector.name : '',
+      entry: p.levels ? p.levels.entry : null, stop: p.levels ? p.levels.stop : null, t1: p.levels ? p.levels.t1 : null, t2: p.levels ? p.levels.t2 : null,
+      aiAgree: p.aiAgree == null ? null : p.aiAgree, aiScore: p.aiScore != null ? p.aiScore : null
+    })),
+    scanAt: (LAST_SCAN && LAST_SCAN.at) || 0,
+    crypto: coins.map(c => ({ sym: c.sym, short: c.short, price: c.price, change24h: c.changePct, signal: c.signal ? { side: c.signal.side, conf: c.signal.conf, entry: c.signal.entry, stop: c.signal.stop, target: c.signal.target } : null })),
+    boardAt: board ? Date.now() : 0
+  };
+  res.json(st);
+});
+
+app.post('/api/aitrader/switch', async (req, res) => {
+  const b = req.body || {};
+  let action = String(b.master || '').toLowerCase();
+  let closeAll = !!b.closeAll || action === 'panic' || action === 'kill' || b.kill === true;
+  if (closeAll) {
+    // Close every open position on BOTH engines first (capital first).
+    for (const sig of ((AUTO.positions || []).slice())) {
+      let px = null;
+      if (sig.real) { try { px = await EXEC.ltp(sig.exchange, sig.symbol); } catch (e) { px = null; } }
+      if (!(px > 0)) px = await signalPrice(sig).catch(() => null);
+      if (!(px > 0)) px = Number(sig.last) || Number(sig.entry);
+      const long = sig.side === 'LONG';
+      const base = (sig.real && sig.real.opt) ? (sig.uEntry || sig.entry) : sig.entry;
+      const pct = long ? ((px - base) / base) * 100 : ((base - px) / base) * 100;
+      await autoClose(sig, pct, 'AI TRADER CENTER CLOSE ALL: ' + sig.symbol + ' @ ₹' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%');
+    }
+    if (CRYPTO_AUTO.open) {
+      CRYPTO_AUTO.open.exitPending = true;
+      CRYPTO_AUTO.open.exitReason = 'AI TRADER CENTER CLOSE ALL';
+      cryptoLog('CRYPTO CLOSE ALL requested for ' + CRYPTO_AUTO.open.short + '.');
+      try { await cryptoTick(); } catch (e) { /* reported in logs */ }
+    }
+  }
+  if (action === 'panic' || action === 'kill' || action === 'off') {
+    AIT.master = false;
+  } else if (action === 'on' || !closeAll) {
+    AIT.master = true;
+  }
+  if (typeof b.stocks === 'boolean') AIT.stocks = b.stocks;
+  if (typeof b.crypto === 'boolean') AIT.crypto = b.crypto;
+  aitraderApplyMaster();
+  AIT.updatedAt = Date.now();
+  saveAit();
+  saveAuto();
+  saveCryptoAuto();
+  setTimeout(() => { autoTick().catch(() => {}); }, 300);
+  setTimeout(() => { cryptoTick().catch(() => {}); }, 500);
+  res.json(aitraderStatus());
+});
+
+app.post('/api/aitrader/config', async (req, res) => {
+  const b = req.body || {};
+  if (b.capital !== undefined) {
+    let amt = Math.max(500, Math.min(1000000000, Math.round((Number(b.capital) || 0) * 100) / 100));
+    if (EXEC.connected()) {
+      try {
+        const f = await EXEC.funds();
+        if (f && Number(f.cash) > 0) amt = Math.min(amt, Math.round(Number(f.cash) * 100) / 100);
+      } catch (e) { /* keep the chosen limit */ }
+    }
+    AUTO.capital = amt;
+    AUTO.capitalLimit = amt;
+    try { LEDGER.capital = amt; saveLedger(); } catch (e) { /* ledger not ready */ }
+    autoLog('AI TRADER CENTER: total AI trading limit set to ₹' + amt + ' (stocks + crypto share it).');
+  }
+  if (b.dailyLossPct !== undefined) { AUTO.dailyLossPct = Math.max(0.5, Math.min(10, Number(b.dailyLossPct) || AUTO.dailyLossPct)); autoLog('AI TRADER CENTER: daily loss cap ' + AUTO.dailyLossPct + '% of starting capital.'); }
+  if (b.dailyTargetPct !== undefined) { AUTO.dailyTargetPct = Math.max(1, Math.min(50, Number(b.dailyTargetPct) || AUTO.dailyTargetPct)); autoLog('AI TRADER CENTER: day target ' + AUTO.dailyTargetPct + '% (the AI may book smaller early profits on its own).'); }
+  if (b.maxTrades !== undefined) AUTO.maxTrades = Math.max(1, Math.min(5, Number(b.maxTrades) || AUTO.maxTrades));
+  if (b.opt !== undefined) {
+    AUTO.opt = b.opt === 'mix' ? 'mix' : !!b.opt;
+    autoLog(AUTO.opt === 'mix' ? 'AI TRADER CENTER: stock + options mix mode.' : AUTO.opt ? 'AI TRADER CENTER: options (CE/PE) mode.' : 'AI TRADER CENTER: stock (cash/intraday) mode.');
+  }
+  if (b.basket !== undefined) {
+    AUTO.basket = !!b.basket;
+    AUTO.maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(b.maxOpen) || 3)) : 1;
+    autoLog(AUTO.basket ? 'AI TRADER CENTER: basket of up to ' + AUTO.maxOpen + ' stocks at once.' : 'AI TRADER CENTER: one stock position at a time.');
+  }
+  saveAuto();
+  saveAit();
+  res.json(aitraderStatus());
+});
+
 app.get('/api/health', (req, res) => {
   const m = process.memoryUsage();
   let subs = 0;

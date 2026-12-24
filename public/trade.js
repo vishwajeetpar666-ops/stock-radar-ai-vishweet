@@ -16,6 +16,7 @@
   const $ = id => document.getElementById(id);
   const T = {
     status: null, auth: null, auto: null, ledger: null, log: [],
+    cc: null, ccAt: 0, ccBusy: false, ccMsg: '',
     ai: { providers: [], ready: 0, note: '' },
     upx: null, upxFunds: null, upxPos: null, upxHold: null, upxMsg: '',
     upx2: null, upx2Funds: null, upx2Pos: null, upx2Hold: null, upx2Msg: '',
@@ -95,6 +96,35 @@
         <div id="trStmtPanel" style="display:none"></div>
       </div>
 
+      <div class="tr-card wide" id="trCC">
+        <div class="tr-h">AI TRADER · COMMAND CENTER <span class="sp"></span><span class="tr-pill" id="trCCPill">…</span></div>
+        <div class="tr-cc-top">
+          <button class="tr-cc-switch" id="trCCSwitch" type="button"><span class="tr-cc-dot" id="trCCDot"></span><b id="trCCSwitchTxt">AI AUTONOMOUS TRADING</b></button>
+          <div class="tr-cc-modes">
+            <button class="tr-mini" id="trCCStocks" type="button">STOCKS + OPTIONS</button>
+            <button class="tr-mini" id="trCCCrypto" type="button">CRYPTO</button>
+            <span class="tr-cc-sep"></span>
+            <button class="tr-mini" data-cc-opt="0" type="button">CASH</button>
+            <button class="tr-mini" data-cc-opt="1" type="button">OPTIONS</button>
+            <button class="tr-mini" data-cc-opt="mix" type="button">MIX</button>
+            <button class="tr-mini" id="trCCBasket" type="button">BASKET</button>
+          </div>
+          <div class="tr-cc-actions">
+            <button class="tr-btn ghost" id="trCCOne" type="button">EXIT LATEST</button>
+            <button class="tr-btn stop" id="trCCAll" type="button">CLOSE ALL + STOP</button>
+          </div>
+        </div>
+        <div class="tr-cc-pnl" id="trCCPnl"></div>
+        <div id="trCCPos"></div>
+        <div class="tr-cc-council" id="trCCCouncil"></div>
+        <div class="tr-note" id="trCCFlash" style="margin-top:6px"></div>
+      </div>
+
+      <div class="tr-card wide" id="trPicks">
+        <div class="tr-h">TODAY'S TOP PICKS · CHOSEN BY THE AI <span class="sp"></span><em>live prices · quant engine + AI council</em></div>
+        <div id="trPicksBody"></div>
+      </div>
+
       <div class="tr-cols" id="trCols">
         <div class="tr-col" id="trStockCol">
           <div class="tr-sec-h"><span class="tr-sec-dot"></span>STOCK MARKET · NSE / BSE</div>
@@ -120,7 +150,7 @@
           </div>
 
           <div class="tr-card" id="trMainCard">
-            <div class="tr-h">ONE SWITCH · AI TRADE <span class="sp"></span><span class="tr-pill" id="trPill">…</span></div>
+            <div class="tr-h">TRADING SETTINGS · CAPITAL &amp; LIMITS <span class="sp"></span><span class="tr-pill" id="trPill">…</span></div>
             <div class="tr-funds" style="margin:0 0 8px">
               <div><span>Mode</span><b id="trModeVal">SIGNAL</b></div>
               <div><span>Market</span><b id="trMktVal">—</b></div>
@@ -240,7 +270,7 @@
     const authed = !!(T.auth && T.auth.authenticated);
     const locked = !authed || !T.reauthed;
     gate.style.display = locked ? '' : 'none';
-    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtBar'].forEach(id => {
+    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtBar', 'trCC', 'trPicks'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
     });
     const body = $('trGateBody');
@@ -614,11 +644,13 @@
     const authed = !!(T.auth && T.auth.authenticated);
     const pill = $('trPill'), sw = $('trSwitch');
     if (!pill || !sw) return;
-    pill.className = 'tr-pill ' + (a.halted ? 'warn' : a.on ? 'on' : 'off');
-    pill.textContent = a.halted ? 'HALTED' : a.on ? 'RUNNING' : 'OFF';
-    sw.textContent = a.on ? 'AI TRADE ON ✓' : 'AI TRADE ON';
-    sw.disabled = !authed || !!T.busy;
-    sw.title = authed ? '' : 'Login first';
+    const cc = T.cc;
+    const ccOn = !!(cc && cc.center && cc.center.master);
+    pill.className = 'tr-pill ' + (ccOn ? 'on' : (a.halted ? 'warn' : 'off'));
+    pill.textContent = ccOn ? 'CENTER ON' : a.halted ? 'HALTED' : 'OFF';
+    sw.textContent = ccOn ? 'AI TRADE ON ✓ (command center at top)' : 'AI TRADE ON';
+    sw.disabled = !authed || !!T.busy || T.ccBusy;
+    sw.title = authed ? 'Or use the big switch on the AI TRADER COMMAND CENTER above.' : 'Login first';
     const sb = $('trAiSearch');
     if (sb) {
       sb.disabled = !authed || !!T.busy || T.aiSearchBusy;
@@ -2181,7 +2213,186 @@
       <div class="tr-note" style="margin-top:7px">${note}</div>`;
   }
 
-  function render() { renderAuth(); renderGate(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderFunds(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt(); }
+  function render() { renderAuth(); renderGate(); renderCC(); renderPicks(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderFunds(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt(); }
+
+  /* ---------- AI TRADER COMMAND CENTER ---------- */
+  function ccBusy_(fn) {
+    if (T.ccBusy) return;
+    T.ccBusy = true; renderCC();
+    const done = (ok, msg) => { T.ccBusy = false; T.ccMsg = msg || ''; if (msg) setTimeout(() => { if (T.ccMsg === msg) T.ccMsg = ''; }, 9000); };
+    fn().then(() => done(true, ''), e => done(false, e.message || String(e))).finally(() => { renderCC(); refresh(true); });
+  }
+  function ccMaster(on) {
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+    ccBusy_(async () => {
+      await post('/api/aitrader/switch', { master: on ? 'on' : 'off' });
+      T.ccMsg = on
+        ? 'AI TRADER CENTER ON — stocks/options + crypto run fully by themselves. No entry button needed from now on.'
+        : 'AI TRADER CENTER OFF — no new trades; open real positions are still managed to their exits.';
+    });
+  }
+  function ccMarket(kind) {
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+    const cur = T.cc && T.cc.center ? !!T.cc.center[kind] : true;
+    ccBusy_(async () => { await post('/api/aitrader/switch', kind === 'stocks' ? { stocks: !cur } : { crypto: !cur }); });
+  }
+  function ccOpt(v) {
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+    const opt = v === '0' ? false : v === '1' ? true : 'mix';
+    ccBusy_(async () => { await post('/api/aitrader/config', { opt }); });
+  }
+  function ccBasket() {
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+    const b = T.cc && T.cc.stocks ? !T.cc.stocks.basket : true;
+    ccBusy_(async () => { await post('/api/aitrader/config', { basket: b, maxOpen: 3 }); });
+  }
+  function ccExitOne() {
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+    const c = T.cc || {};
+    const st = c.stocks || {}, cy = c.crypto || {};
+    const lastSym = Array.isArray(st.positions) && st.positions.length ? st.positions[st.positions.length - 1].symbol : '';
+    ccBusy_(async () => {
+      if (lastSym) await post('/api/autopilot/exit', { symbol: lastSym });
+      if (cy.open) await post('/api/crypto/auto/exit', {});
+      if (!lastSym && !cy.open) throw new Error('No open position to exit.');
+      T.ccMsg = 'Latest position exited (booked).';
+    });
+  }
+  function ccCloseAll() {
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+    if (!window.confirm('CLOSE ALL + STOP: exit every open stock/option AND crypto position right now, then switch the AI trader OFF. Continue?')) return;
+    ccBusy_(async () => {
+      await post('/api/aitrader/switch', { master: 'panic' });
+      T.ccMsg = 'All positions closed and the AI trader is now OFF.';
+    });
+  }
+  function ccExitPos(kind, symbol) {
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
+    ccBusy_(async () => {
+      if (kind === 'crypto') await post('/api/crypto/auto/exit', {});
+      else await post('/api/autopilot/exit', { symbol });
+      T.ccMsg = (kind === 'crypto' ? 'Crypto position' : symbol) + ' exit sent (booked at the next tick).';
+    });
+  }
+
+  function renderCC() {
+    const c = T.cc || {};
+    const center = c.center || {};
+    const authed = !!(T.auth && T.auth.authenticated && T.reauthed);
+    const sw = $('trCCSwitch'), txt = $('trCCSwitchTxt'), dot = $('trCCDot'), pill = $('trCCPill');
+    if (sw) {
+      sw.classList.toggle('on', !!center.master);
+      sw.classList.toggle('off', !center.master);
+      sw.disabled = !authed || T.ccBusy;
+      txt.textContent = center.master ? 'AI AUTONOMOUS TRADING · RUNNING' : 'AI AUTONOMOUS TRADING · OFF';
+      dot.textContent = center.master ? '●' : '○';
+      sw.title = !authed ? 'Unlock the trading tab first' : (center.master ? 'Press to STOP the AI trader' : 'Press to let the AI trade by itself');
+    }
+    if (pill) {
+      const both = center.master && center.stocks !== false && center.crypto !== false;
+      pill.className = 'tr-pill ' + (center.master ? (both ? 'on' : 'warn') : 'off');
+      pill.textContent = center.master ? (both ? 'ALL MARKETS' : 'PARTIAL') : 'STOPPED';
+    }
+    const ms = $('trCCStocks'), mc = $('trCCCrypto');
+    if (ms) { ms.classList.toggle('on', center.stocks !== false); ms.disabled = !authed || T.ccBusy; }
+    if (mc) { mc.classList.toggle('on', center.crypto !== false); mc.disabled = !authed || T.ccBusy; }
+    const optV = (c.stocks && c.stocks.opt) === 'mix' ? 'mix' : (c.stocks && c.stocks.opt) ? '1' : '0';
+    document.querySelectorAll('[data-cc-opt]').forEach(b => {
+      b.classList.toggle('on', b.dataset.ccOpt === optV);
+      b.disabled = !authed || T.ccBusy;
+    });
+    const bk = $('trCCBasket');
+    if (bk) { bk.classList.toggle('on', !!(c.stocks && c.stocks.basket)); bk.disabled = !authed || T.ccBusy; }
+    ['trCCOne', 'trCCAll'].forEach(id => { const el = $(id); if (el) el.disabled = !authed || T.ccBusy; });
+
+    const pnl = $('trCCPnl');
+    if (pnl) {
+      const cb = c.combined || { todayInr: 0, stocksInr: 0, cryptoInr: 0, openStocks: 0, openCrypto: 0 };
+      const tot = Number(cb.todayInr) || 0;
+      const sp = Number(cb.stocksInr) || 0;
+      const cp = Number(cb.cryptoInr) || 0;
+      const cls = v => v >= 0 ? 'up' : 'down';
+      pnl.innerHTML = `
+        <div class="tr-cc-cell main ${cls(tot)}"><em>TODAY · ALL MARKETS</em><b>${rs(tot)}</b><span>stock+option ${rs(sp)} · crypto ${rs(cp)}</span></div>
+        <div class="tr-cc-cell"><em>OPEN POSITIONS</em><b>${(cb.openStocks || 0) + (cb.openCrypto || 0)}</b><span>${cb.openStocks || 0} stock · ${cb.openCrypto || 0} crypto</span></div>
+        <div class="tr-cc-cell"><em>STOCK MODE</em><b>${c.stocks && c.stocks.liveEnabled ? String(c.stocks.broker || 'LIVE').toUpperCase() : 'SIGNAL'}</b><span>${c.stocks && c.stocks.marketOpen ? 'market open' : 'market closed'}</span></div>
+        <div class="tr-cc-cell"><em>CRYPTO MODE</em><b>${c.crypto && c.crypto.real && c.crypto.real.enabled ? String(c.crypto.exchange || 'REAL').toUpperCase() : 'SIGNAL'}</b><span>${c.crypto && c.crypto.real && c.crypto.real.connected ? 'exchange connected' : 'exchange not connected'}</span></div>`;
+    }
+    const pos = $('trCCPos');
+    if (pos) {
+      const chips = [];
+      ((c.stocks && c.stocks.positions) || []).forEach(p => {
+        chips.push(`<div class="tr-cc-pos ${Number(p.pnlPct || 0) >= 0 ? 'up' : 'down'}">
+          <b>${E(p.symbol)}</b><span class="side ${p.side === 'LONG' ? 'long' : 'short'}">${E(p.side)}</span>
+          <span>entry ${p.entry}</span><span>now <b>${p.last != null ? p.last : p.entry}</b></span>
+          <span>SL ${p.stop}</span><span>T ${p.t2 || p.t1}</span>
+          <span class="${(Number(p.pnlPct) || 0) >= 0 ? 'up' : 'down'}">${pc(p.pnlPct)}</span>
+          <button class="tr-mini" type="button" data-cc-exit="stock:${E(p.symbol)}">EXIT</button></div>`);
+      });
+      if (c.crypto && c.crypto.open) {
+        const o = c.crypto.open;
+        chips.push(`<div class="tr-cc-pos ${Number(o.pnlPct || 0) >= 0 ? 'up' : 'down'}">
+          <b>${E(o.short)}</b><span class="side long">CRYPTO${o.real ? ' · REAL' : ''}</span>
+          <span>entry ${o.entry}</span><span>now <b>${o.last != null ? o.last : o.entry}</b></span>
+          <span>SL ${o.stop}</span><span>T ${o.target}</span>
+          <span class="${(Number(o.pnlPct) || 0) >= 0 ? 'up' : 'down'}">${pc(o.pnlPct)}</span>
+          <button class="tr-mini" type="button" data-cc-exit="crypto:">EXIT</button></div>`);
+      }
+      pos.innerHTML = chips.length
+        ? '<div class="tr-cc-rows">' + chips.join('') + '</div>'
+        : '<div class="tr-note" style="margin:4px 0 0">No open position right now — the AI opens the next one when a clean setup passes every check.</div>';
+    }
+    const co = $('trCCCouncil');
+    if (co) {
+      const council = c.council || {};
+      const live = council.live || [];
+      const stats = council.stats || {};
+      const statNames = Object.keys(stats).map(id => {
+        const s = stats[id];
+        return { id, wr: s.winRate || 0, n: s.n || 0 };
+      }).sort((a, b) => b.wr - a.wr).slice(0, 4);
+      const ls = council.lastSearch;
+      co.innerHTML = `
+        <div class="tr-cc-crow">
+          <span class="tr-cc-clabel">AI COUNCIL</span>
+          <b>${council.liveCount || 0} AI brains live</b>
+          <span>${live.length ? live.map(x => E(x.label)).join(' · ') : 'No AI keys configured yet — <a href="/aisetup" target="_blank" rel="noopener">add them (free) →</a>'}</span>
+        </div>
+        ${ls ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">LAST FULL SEARCH</span><span>${tm(ls.at)} · ${ls.best ? 'best: ' + E(ls.best.symbol) + ' ' + E(ls.best.decision === 'LONG' ? 'LONG' : 'SHORT') + (ls.best.conf != null ? ' (' + ls.best.conf + '%)' : '') : 'no clean candidate'}${council.liveCount ? '' : ' · quant engine only'}</span></div>` : ''}
+        ${statNames.length ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">ACCURACY</span>${statNames.map(s => `<span>${E((live.find(x => x.id === s.id) || {}).label || s.id)} <b class="${s.wr >= 50 ? 'up' : 'down'}">${s.wr}%</b> (${s.n})</span>`).join('')}</div>` : '<div class="tr-cc-crow"><span class="tr-cc-clabel">ACCURACY</span><span>learning from closed trades — stats appear after the first exits</span></div>'}
+        <div class="tr-note" style="margin-top:4px">Opinions only — no system guarantees profit. The stop-loss, daily loss cap and no-overnight rule always win. This app never holds your money.</div>`;
+    }
+    const fl = $('trCCFlash');
+    if (fl) fl.textContent = T.ccMsg || '';
+  }
+
+  function renderPicks() {
+    const p = (T.cc && T.cc.picks) || {};
+    const body = $('trPicksBody');
+    if (!body) return;
+    const st = Array.isArray(p.stocks) ? p.stocks : [];
+    const cy = Array.isArray(p.crypto) ? p.crypto.filter(c => c.signal && c.signal.side !== 'WAIT') : [];
+    const stockRows = st.length ? st.map((s, i) => `<div class="tr-pk-row">
+      <span class="tr-pk-rank">${i + 1}</span>
+      <div class="tr-pk-main"><b>${E(s.symbol)}</b><span class="ex">${E(s.exchange)}</span>${s.sector ? '<span class="tr-pk-sec">' + E(s.sector) + '</span>' : ''}</div>
+      <span class="side ${s.decision === 'LONG' ? 'long' : 'short'}">${s.decision === 'LONG' ? 'LONG' : 'SHORT'}</span>
+      <span class="tr-pk-px">${s.price != null ? '₹' + num(s.price) : '—'}</span>
+      ${s.entry != null ? `<span class="tr-pk-lv">in ${num(s.entry)} · SL ${num(s.stop)} · T ${num(s.t1 || s.t2)}</span>` : ''}
+      <span class="tr-pk-conf">AI ${s.aiScore != null ? s.aiScore : (s.conf != null ? s.conf + '%' : '—')}${s.aiAgree == null ? '' : s.aiAgree ? ' · confirmed' : s.aiAgree ? ' · against' : ' · split'}</span>
+    </div>`).join('') : '<div class="tr-note" style="padding:6px 0">Stock scan not ready yet — it runs automatically every 45s in the pre-market and during market hours.</div>';
+    const cyRows = cy.length ? cy.slice(0, 5).map(c => `<div class="tr-pk-row">
+      <div class="tr-pk-main"><b>${E(c.short)}</b><span class="ex">${E(c.sym)}</span></div>
+      <span class="side ${c.signal.side === 'BUY' ? 'long' : 'short'}">${c.signal.side === 'BUY' ? 'BUY' : 'SELL'}</span>
+      <span class="tr-pk-px">$${num(c.price)}</span>
+      <span class="tr-pk-chg ${Number(c.change24h) >= 0 ? 'up' : 'down'}">${pc(c.change24h)} 24h</span>
+      <span class="tr-pk-lv">in $${num(c.signal.entry)} · SL $${num(c.signal.stop)} · T $${num(c.signal.target)}</span>
+      <span class="tr-pk-conf">${c.signal.conf != null ? c.signal.conf + '%' : '—'}</span>
+    </div>`).join('') : '<div class="tr-note" style="padding:6px 0">No crypto setup passed the confidence check right now — the engine waits, it does not force a trade.</div>';
+    body.innerHTML = `<div class="tr-pk-grid">
+      <div class="tr-pk-col"><div class="tr-pk-h">STOCKS · TOP 5 (quant scan + AI council) ${p.scanAt ? '<time>' + tm(p.scanAt) + '</time>' : ''}</div>${stockRows}</div>
+      <div class="tr-pk-col"><div class="tr-pk-h">CRYPTO · TOP (24x7 live) ${p.boardAt ? '<time>live ' + tm(p.boardAt) + '</time>' : ''}</div>${cyRows}</div>
+    </div>`;
+  }
 
 
 
@@ -2239,6 +2450,10 @@
         apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});
         apiGet('/api/crypto/exchange/status').then(d => { T.cx = d; }).catch(() => {});
       }
+      if (force || !T.ccAt || now - T.ccAt > 8000) {
+        T.ccAt = now;
+        apiGet('/api/aitrader/status').then(d => { T.cc = d; }).catch(() => {});
+      }
       if (force || !T.brainAt || now - T.brainAt > 15000) {
         T.brainAt = now;
         apiGet('/api/autopilot/brain').then(d => { T.brain = d; if (d && d.aiSearch) T.aiSearch = d.aiSearch; }).catch(() => {});
@@ -2268,6 +2483,7 @@
       T.upx = null; T.upxFunds = null; T.upxPos = null; T.upxHold = null;
       T.upx2 = null; T.upx2Funds = null; T.upx2Pos = null; T.upx2Hold = null;
       T.crypto = null; T.cryptoAuto = null;
+      T.cc = null; T.ccAt = 0; T.ccMsg = '';
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
       T.brain = null; T.brainAt = 0; T.aiVotes = null; T.aiVotesAt = 0; T.aiVotesFor = '';
       T.aiSearch = null; T.aiSearchBusy = false; T.aiDebateBusy = false; T.cryptoDebateBusy = false; T.aiEvolveBusy = false; T.aiWorkBusy = false;
@@ -2313,6 +2529,16 @@
   function bind() {
     const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
     on('trBody', 'click', async e => {
+      if (e.target.closest('#trCCSwitch')) { ccMaster(!(T.cc && T.cc.center && T.cc.center.master)); return; }
+      if (e.target.closest('#trCCStocks')) { ccMarket('stocks'); return; }
+      if (e.target.closest('#trCCCrypto')) { ccMarket('crypto'); return; }
+      const cco = e.target.closest('[data-cc-opt]');
+      if (cco) { ccOpt(cco.dataset.ccOpt); return; }
+      if (e.target.closest('#trCCBasket')) { ccBasket(); return; }
+      if (e.target.closest('#trCCOne')) { ccExitOne(); return; }
+      if (e.target.closest('#trCCAll')) { ccCloseAll(); return; }
+      const ccx = e.target.closest('[data-cc-exit]');
+      if (ccx) { const k = (ccx.dataset.ccExit || '').split(':'); ccExitPos(k[0], k[1] || ''); return; }
       if (e.target.closest('#trSelfRun')) {
         if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
         const btn = e.target.closest('#trSelfRun');
@@ -2391,7 +2617,7 @@
       if (!b) return;
       post('/api/auth/logout', {}).then(() => refresh(true)).catch(() => {});
     });
-    on('trSwitch', 'click', () => { if (!T.auto || !T.auto.on) autoAction('on'); });
+    on('trSwitch', 'click', () => { if (!T.cc || !T.cc.center || !T.cc.center.master) ccMaster(true); else autoAction('off'); });
     on('trAiSearch', 'click', async () => {
       if (!T.auth || !T.auth.authenticated || !T.reauthed) { flash('Unlock the Trading tab first.', false); return; }
       if (T.aiSearchBusy) return;
@@ -2585,7 +2811,7 @@
       renderMain();
     });
     on('trStop', 'click', () => autoAction('off'));
-    on('trKill', 'click', () => autoAction('kill'));
+    on('trKill', 'click', () => ccCloseAll());
     on('trBody', 'input', e => {
       if (!T.stmtKind) return;
       if (e.target && e.target.id === 'trStmtFrom') stmtState(T.stmtKind).from = e.target.value;
