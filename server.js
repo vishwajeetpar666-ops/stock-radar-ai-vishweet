@@ -5,6 +5,7 @@ const compression = require('compression');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const EXEC = require('./execution');
 const CX = require('./crypto-exchange');
 const AUTH = require('./auth');
@@ -25,9 +26,9 @@ const UNIVERSE = require('./libdata/universe');
 const INDUSTRY = require('./libdata/industry');
 const FUNDAMENTALS = require('./libdata/fundamentals');
 
-/* Cloud bootstrap (Render etc.): agar account file nahi hai aur env mein
-   OWNER_PASSWORD diya hai, to owner account pehli baar khud ban jata hai.
-   Local PC par account pehle se hota hai, isliye kuch nahi hota. */
+/* Cloud bootstrap (Render etc.): if the account file is missing and OWNER_PASSWORD
+   is set in the environment, the owner account is created automatically on first run.
+   On the local PC the account already exists, so nothing happens. */
 try {
   if (!AUTH.status().configured && process.env.OWNER_PASSWORD) {
     AUTH.createAccount(
@@ -92,7 +93,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '2mb' }));
-// API responses live data hain — browser/edge cache bilkul na kare
+// API responses are live data - never cache them in the browser/edge
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store, max-age=0'); next(); });
 /* CSRF guard: state-changing API calls must come from this same site. */
 app.use('/api', (req, res, next) => {
@@ -148,7 +149,13 @@ app.use('/api/auth', (req, res, next) => {
 /* The app shell is public (market browsing is free). Only Trading and
    the paid AI calls need the owner login, and the Trading tab itself
    asks for email + mobile + password + OTP before it opens. */
-app.get(['/', '/index.html'], (req, res) => {
+app.get('/', (req, res) => {
+  res.set('Cache-Control', 'no-store, max-age=0');
+  // Already logged in: open the app directly. Otherwise show the login page.
+  if (AUTH.checkReq(req)) return res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  res.sendFile(path.join(__dirname, 'public', 'login.html'));
+});
+app.get('/index.html', (req, res) => {
   res.set('Cache-Control', 'no-store, max-age=0');
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
@@ -211,6 +218,40 @@ async function sendSmsNow(otp, text) {
       else out.error = r.ok ? 'SMS gateway replied: ' + String(r.body || '').slice(0, 120) : 'SMS gateway HTTP ' + r.status;
     } catch (e) { out.error = 'SMS gateway: ' + e.message; }
   }
+  /* Fast2SMS (India) - quick transactional/OTP route over HTTPS. */
+  const f2s = String(c.fast2smsKey || '').trim();
+  if (!out.ok && f2s) {
+    try {
+      const num = String(mobile).replace(/\D/g, '').slice(-10);
+      const u = 'https://www.fast2sms.com/dev/bulkV2?authorization=' + encodeURIComponent(f2s) +
+        '&route=q&message=' + encodeURIComponent(text) + '&numbers=' + encodeURIComponent(num) + '&flash=0';
+      const r = await fetch(u, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+      const t = await r.text();
+      let j = {}; try { j = JSON.parse(t); } catch (e) { /* text */ }
+      if (r.ok && j.return !== false && !/^(error|invalid|unauthor)/i.test(String(j.message || ''))) {
+        out.ok = true; out.via.push('Fast2SMS');
+      } else {
+        out.error = 'Fast2SMS: ' + String(j.message || t.slice(0, 140) || ('HTTP ' + r.status));
+      }
+    } catch (e) { out.error = 'Fast2SMS: ' + e.message; }
+  }
+  /* Twilio SMS API over HTTPS. */
+  const tsid = String(c.twilioSid || '').trim(), ttok = String(c.twilioToken || '').trim(), tfrom = String(c.twilioFrom || '').trim();
+  if (!out.ok && tsid && ttok && tfrom) {
+    try {
+      const to = /^\+\d/.test(String(mobile)) ? String(mobile) : '+91' + String(mobile).replace(/\D/g, '').slice(-10);
+      const form = new URLSearchParams({ To: to, From: tfrom, Body: text }).toString();
+      const r = await fetch('https://api.twilio.com/2010-04-01/Accounts/' + encodeURIComponent(tsid) + '/Messages.json', {
+        method: 'POST',
+        headers: { Authorization: 'Basic ' + Buffer.from(tsid + ':' + ttok).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form, signal: AbortSignal.timeout(20000)
+      });
+      const t = await r.text();
+      let j = {}; try { j = JSON.parse(t); } catch (e) { /* text */ }
+      if (r.ok && j.sid && j.status !== 'failed') { out.ok = true; out.via.push('Twilio SMS'); }
+      else out.error = 'Twilio: ' + String(j.message || ('HTTP ' + r.status));
+    } catch (e) { out.error = 'Twilio: ' + e.message; }
+  }
   // Real SMS from the owner's own SIM when the phone is on USB.
   if (!out.ok && SMS.available()) {
     try {
@@ -226,12 +267,16 @@ async function sendOtp(ch, subject) {
   const out = { email: false, sms: false, emailError: '', smsError: '' };
   if (MAILER.configured()) {
     try {
-      await MAILER.sendMail({
+      const r = await MAILER.sendMail({
         to: AUTH.OWNER.email, subject,
         text: 'Your Stock Radar email OTP is ' + ch.emailOtp + '\nIt is valid for 10 minutes. If this was not you, ignore this message.'
       });
       out.email = true;
-    } catch (e) { out.emailError = e.message; console.warn('OTP email failed:', e.message); }
+      if (r && r.port) console.log('[OTP] email sent via SMTP fallback port ' + r.port);
+    } catch (e) {
+      out.emailError = MAILER.errText ? MAILER.errText(e) : String((e && e.message) || e);
+      console.warn('OTP email failed:', out.emailError);
+    }
   }
   if (ch.mobileOtp) {
     const r = await sendSmsNow(ch.mobileOtp, 'Stock Radar OTP ' + ch.mobileOtp + ' (valid 10 min). Do not share.');
@@ -239,26 +284,48 @@ async function sendOtp(ch, subject) {
     if (!r.ok) out.smsError = r.error;
   }
   if (!out.email && !out.sms) {
-    console.log('[OTP] email ' + ch.emailOtp + (ch.mobileOtp ? ' · mobile ' + ch.mobileOtp : '') + ' (no email/SMS configured)');
+    const why = out.emailError || out.smsError || 'no email/SMS channel configured';
+    console.log('[OTP] email ' + ch.emailOtp + (ch.mobileOtp ? ' · mobile ' + ch.mobileOtp : '') +
+      ' → shown on screen only (delivery failed: ' + why + ')');
   }
   return out;
 }
+function briefMailErr(msg) {
+  const s = String(msg || '');
+  if (/relay/i.test(s)) return s.slice(0, 140);
+  if (/ETIMEDOUT|ECONN|ENETUNREACH|EHOSTUNREACH|blocked|timeout/i.test(s)) return 'the server host blocks outbound SMTP ports (465/587)';
+  if (/auth|login|535|password|credential/i.test(s)) return 'SMTP login was rejected (check the app password)';
+  if (/Email API 4\d\d|HTTP 4\d\d/i.test(s)) return s.slice(0, 140);
+  return s.slice(0, 140) || 'unknown error';
+}
 function otpNote(sent, ch) {
-  const emailPart = sent.email ? 'Email OTP sent to your email.' : '';
-  const mobilePart = sent.sms ? 'Mobile OTP sent as SMS.' : '';
-  const none = !sent.email && !sent.sms;
-  // Koi email/SMS channel nahi hai to OTP sirf server log mein rehta tha aur
-  // user phans jaata tha. Ab wahi OTP screen par bhi dikhta hai (OTP_FALLBACK=0
-  // se band kar sakte hain). Email/SMS configured hone par yeh kabhi nahi hota.
-  const showFallback = none && ch && process.env.OTP_FALLBACK !== '0';
+  const canFallback = process.env.OTP_FALLBACK !== '0';
+  const showEmailFallback = !sent.email && ch && !!ch.emailOtp && canFallback;
+  const showMobileFallback = ch && !!ch.mobileOtp && !sent.sms && canFallback;
+  const emailMissing = ch && !!ch.emailOtp && !sent.email;
+  const parts = [];
+  if (sent.email) parts.push('Email OTP sent to your email.');
+  if (sent.sms) parts.push('Mobile OTP sent by SMS.');
+  if (emailMissing) {
+    if (MAILER.configured()) {
+      parts.push('Email OTP delivery failed: ' + briefMailErr(sent.emailError) + '.' +
+        (showEmailFallback ? ' The OTP is shown on this screen so you can still log in.' : ''));
+      parts.push('Add RESEND_API_KEY (or BREVO_API_KEY) on the server for real email delivery.');
+    } else {
+      parts.push('No email/SMS channel is configured.' +
+        (showEmailFallback ? ' The OTP is shown on this screen so you can log in.' : '') +
+        ' Set SMTP_* or RESEND_API_KEY to get it by email.');
+    }
+  }
+  if (ch && ch.mobileOtp && !sent.sms) {
+    parts.push('Mobile SMS delivery failed: ' + briefMailErr(sent.smsError) + '.' +
+      (showMobileFallback ? ' The mobile OTP is shown on this screen.' : ''));
+  }
   return {
     channels: { email: sent.email, sms: sent.sms },
-    note: (emailPart || mobilePart ? [emailPart, mobilePart].filter(Boolean).join(' ') :
-      'No email/SMS channel is configured, so the OTP is shown on this screen (it is also printed in the server log). Set SMTP_* or RESEND_API_KEY to get it by email.') +
-      (sent.emailError ? ' Email delivery failed: ' + sent.emailError + ' (add RESEND_API_KEY on the server, or open /mailsetup on the server PC).' : '') +
-      (sent.smsError ? ' SIM SMS: ' + sent.smsError : ''),
-    fallbackOtp: showFallback ? ch.emailOtp : undefined,
-    fallbackMobileOtp: showFallback && ch.mobileOtp ? ch.mobileOtp : undefined
+    note: parts.join(' '),
+    fallbackOtp: showEmailFallback ? ch.emailOtp : undefined,
+    fallbackMobileOtp: showMobileFallback ? ch.mobileOtp : undefined
   };
 }
 async function notifyLogin(req) {
@@ -271,7 +338,7 @@ async function notifyLogin(req) {
       text: 'Your Stock Radar account was just logged in.\nTime: ' + when +
         '\nIP address: ' + ip + '\nDevice: ' + device +
         '\n\nIf this was not you, reset the password immediately.'
-    }).catch(e => console.warn('login notice email failed:', e.message));
+    }).catch(e => console.warn('login notice email failed:', MAILER.errText ? MAILER.errText(e) : String((e && e.message) || e)));
   }
 }
 
@@ -289,7 +356,7 @@ app.post('/api/auth/login', async (req, res) => {
     AUTH.throttle(ip);
     const b = req.body || {};
     if (!AUTH.configured()) throw new Error('Account is not set up yet');
-    if (AUTH.identEmail(b.email) !== AUTH.OWNER.email || AUTH.normMobile(b.mobile) !== AUTH.OWNER.mobile) {
+    if (AUTH.identEmail(b.email) !== AUTH.accountEmail() || AUTH.normMobile(b.mobile) !== AUTH.OWNER.mobile) {
       AUTH.noteFail(ip);
       throw new Error('Only the owner account can log in');
     }
@@ -299,16 +366,11 @@ app.post('/api/auth/login', async (req, res) => {
       const ch = AUTH.startChallenge('login', null, false);
       return res.json({ ok: true, needOtp: true, challenge: ch.id, totp: true, channels: { email: false, sms: false }, note: 'Enter the 6-digit code from your authenticator app.' });
     }
-    const needMobile = !!(process.env.SMS_URL || MAILER.cfg().smsUrl) || await SMS.modemReady();
+    // The mobile OTP is always part of the login (email + mobile, like the
+    // CoinDCX style). If SMS cannot be delivered, it is shown on screen.
+    const needMobile = true;
     let ch = AUTH.startChallenge('login', null, needMobile);
     let sent = await sendOtp(ch, 'Stock Radar login OTP');
-    if (needMobile && !sent.sms) {
-      // SMS could not be delivered (SIM not on network etc). Never require
-      // a mobile OTP the owner never received - restart without it.
-      AUTH.dropChallenge(ch.id);
-      ch = AUTH.startChallenge('login', null, false);
-      sent = await sendOtp(ch, 'Stock Radar login OTP');
-    }
     res.json(Object.assign({ ok: true, needOtp: true, challenge: ch.id }, otpNote(sent, ch)));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -316,11 +378,89 @@ app.post('/api/auth/login', async (req, res) => {
 app.post('/api/auth/verify', (req, res) => {
   try {
     const b = req.body || {};
-    AUTH.checkChallenge(b.challenge, b.otp, b.mobileOtp);
+    const ch = AUTH.checkChallenge(b.challenge, b.otp, b.mobileOtp);
+    if (!ch || ch.purpose !== 'login') throw new Error('Wrong OTP request');
     const token = AUTH.issueSession();
     const https = req.headers['x-forwarded-proto'] === 'https' || req.secure;
     res.setHeader('Set-Cookie', AUTH.cookieHeader(token, https));
     notifyLogin(req);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+/* ------------------------------------------------------------------
+   v206: MOBILE-ONLY OTP LOGIN (CoinDCX style).
+   Owner provides their registered mobile -> email OTP + (when SMS/SIM
+   is configured) mobile OTP -> verify -> session. A password is not needed
+   is unavailable - this is the same flow apps like CoinDCX use.
+   ------------------------------------------------------------------ */
+app.post('/api/auth/otp/start', async (req, res) => {
+  const ip = clientIp(req);
+  try {
+    AUTH.throttle(ip);
+    const b = req.body || {};
+    if (!AUTH.configured()) throw new Error('Account is not set up yet');
+    if (AUTH.normMobile(b.mobile) !== AUTH.OWNER.mobile) {
+      AUTH.noteFail(ip);
+      throw new Error('Only the owner mobile number can log in');
+    }
+    AUTH.noteOk(ip);
+    if (AUTH.totpEnabled()) {
+      const ch = AUTH.startChallenge('login', null, false);
+      return res.json({ ok: true, needOtp: true, challenge: ch.id, totp: true, channels: { email: false, sms: false }, note: 'Enter the 6-digit code from your authenticator app.' });
+    }
+    // The mobile OTP is always part of the login (email + mobile, like the
+    // CoinDCX style). If SMS cannot be delivered, it is shown on screen.
+    const needMobile = true;
+    let ch = AUTH.startChallenge('login', null, needMobile);
+    let sent = await sendOtp(ch, 'Stock Radar login OTP');
+    res.json(Object.assign({ ok: true, needOtp: true, challenge: ch.id }, otpNote(sent, ch)));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+/* ------------------------------------------------------------------
+   v206: CHANGE EMAIL ID - mobile OTP is required (exactly as the owner asked).
+   Step 1: give the mobile -> OTP challenge (purpose 'emailchange').
+   Step 2: OTP + new email -> the email is changed.
+   ------------------------------------------------------------------ */
+app.post('/api/auth/email/start', async (req, res) => {
+  const ip = clientIp(req);
+  try {
+    AUTH.throttle(ip);
+    const b = req.body || {};
+    if (!AUTH.configured()) throw new Error('Account is not set up yet');
+    if (AUTH.normMobile(b.mobile) !== AUTH.OWNER.mobile) {
+      AUTH.noteFail(ip);
+      throw new Error('Only the owner mobile number can change the email');
+    }
+    AUTH.noteOk(ip);
+    if (AUTH.totpEnabled()) {
+      const ch = AUTH.startChallenge('emailchange', null, false);
+      return res.json({ ok: true, challenge: ch.id, totp: true, channels: { email: false, sms: false }, note: 'Enter the 6-digit code from your authenticator app.' });
+    }
+    // The mobile OTP is required first (the email change only completes
+    // with the mobile OTP verified). If SMS cannot be delivered, it is
+    // shown on screen.
+    const needMobile = true;
+    let ch = AUTH.startChallenge('emailchange', null, needMobile);
+    let sent = await sendOtp(ch, 'Stock Radar email change OTP');
+    res.json(Object.assign({ ok: true, challenge: ch.id }, otpNote(sent, ch)));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.post('/api/auth/email/finish', (req, res) => {
+  try {
+    const b = req.body || {};
+    const ch = AUTH.checkChallenge(b.challenge, b.otp, b.mobileOtp);
+    if (!ch || ch.purpose !== 'emailchange') throw new Error('Wrong OTP request');
+    AUTH.changeEmail(b.newEmail);
+    if (MAILER.configured()) {
+      MAILER.sendMail({
+        to: AUTH.accountEmail(), subject: 'Stock Radar: email changed',
+        text: 'Your Stock Radar login email was changed to this address.\nTime: ' + new Date().toISOString() +
+          '\nIP address: ' + clientIp(req) + '\n\nIf this was not you, change it back immediately.'
+      }).catch(() => {});
+    }
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -338,7 +478,10 @@ app.post('/api/auth/reset/start', async (req, res) => {
     AUTH.throttle(ip);
     const b = req.body || {};
     if (!AUTH.configured()) throw new Error('Account is not set up yet');
-    if (AUTH.identEmail(b.email) !== AUTH.OWNER.email || AUTH.normMobile(b.mobile) !== AUTH.OWNER.mobile) {
+    // v206: email is optional - password reset works with mobile only
+    // (CoinDCX style). If an email is given, verify that too.
+    const wantEmail = String((b || {}).email || '').trim();
+    if ((wantEmail && AUTH.identEmail(wantEmail) !== AUTH.accountEmail()) || AUTH.normMobile(b.mobile) !== AUTH.OWNER.mobile) {
       AUTH.noteFail(ip);
       throw new Error('Only the owner account can reset the password');
     }
@@ -347,14 +490,12 @@ app.post('/api/auth/reset/start', async (req, res) => {
       const ch = AUTH.startChallenge('reset', null, false);
       return res.json({ ok: true, challenge: ch.id, totp: true, channels: { email: false, sms: false }, note: 'Enter the 6-digit code from your authenticator app.' });
     }
-    const needMobile = !!(process.env.SMS_URL || MAILER.cfg().smsUrl) || await SMS.modemReady();
+    // The mobile OTP is required first (the password reset only completes
+    // with the mobile OTP verified). If SMS cannot be delivered, it is
+    // shown on screen.
+    const needMobile = true;
     let ch = AUTH.startChallenge('reset', null, needMobile);
     let sent = await sendOtp(ch, 'Stock Radar password reset OTP');
-    if (needMobile && !sent.sms) {
-      AUTH.dropChallenge(ch.id);
-      ch = AUTH.startChallenge('reset', null, false);
-      sent = await sendOtp(ch, 'Stock Radar password reset OTP');
-    }
     res.json(Object.assign({ ok: true, challenge: ch.id }, otpNote(sent, ch)));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -473,8 +614,8 @@ a{color:var(--grn)}
 
 <div class="card">
   <h2>PHONE · SMS GATEWAY <span class="tag">India: DLT/TRAI needed</span></h2>
-  <p class="note">India me commercial SMS ke liye TRAI/DLT registration zaroori hai. Uske baad apne SMS provider (Fast2SMS, MSG91, etc.) ka API URL template daalo:
-  <b>{otp}</b>, <b>{mobile}</b> aur <b>{message}</b> apne aap replace honge.</p>
+  <p class="note">Commercial SMS in India requires TRAI/DLT registration. After that, paste your SMS provider (Fast2SMS, MSG91, etc.) API URL template:
+  <b>{otp}</b>, <b>{mobile}</b> and <b>{message}</b> are replaced automatically.</p>
   <label>SMS API URL template</label>
   <input id="smsUrl" placeholder="https://provider.example/send?authkey=KEY&mobile={mobile}&message={message}">
   <label>API key (optional Bearer header)</label>
@@ -492,8 +633,8 @@ a{color:var(--grn)}
 
 <div class="card">
   <h2>AUTHENTICATOR APP (TOTP) <span class="tag">no email/SMS needed</span></h2>
-  <p class="note">Google Authenticator / Authy me secret add karo. Iske ON hote hi login par 6-digit app code maanga jayega aur screen wala OTP band ho jaayega.
-  Secret ki backup rakh lo: app kho jaye to server PC par <b>data/auth.json</b> se <b>totpSecret</b> hata kar recover hota hai.</p>
+  <p class="note">Add the secret in Google Authenticator / Authy. Once this is ON, login asks for the 6-digit app code and the on-screen OTP turns off.
+  Keep a backup of the secret: if the app is lost, recover it on the server PC by removing <b>totpSecret</b> from <b>data/auth.json</b>.</p>
   <div id="totpNow" class="note">Authenticator OTP: checking…</div>
   <button class="btn alt" id="totpStart">GENERATE SECRET</button>
   <div id="totpSetup" style="display:none">
@@ -512,7 +653,7 @@ a{color:var(--grn)}
 </div>
 
 <div id="msg"></div>
-<p class="note">Email + SMS dono set ho to OTP dono jagah jaata hai. Cloud hosting par SMTP block hai - wahan Resend key use karo. SMS ke liye DLT/TRAI registration chahiye. Bina kisi channel ke OTP screen par dikhta hai (secure nahi - isliye ek channel zaroor set karo).</p>
+<p class="note">If both email + SMS are set, the OTP goes to both. SMTP is blocked on cloud hosting - use a Resend key there. SMS needs DLT/TRAI registration. With no channel the OTP is shown on screen (not secure - so always set one channel).</p>
 </div>
 <script>
 const msg=(t,c)=>{const m=document.getElementById('msg');m.textContent=t;m.className=c||'';};
@@ -562,13 +703,13 @@ document.getElementById('totpStart').onclick=async()=>{
     document.getElementById('totpSecret').value=j.secret;
     document.getElementById('totpUri').href=j.uri;
     document.getElementById('totpSetup').style.display='block';
-    msg('Secret ban gaya. Authenticator app me daalo, phir 6-digit code likho.','note');
+    msg('Secret created. Add it in your authenticator app, then enter the 6-digit code.','note');
   }catch(e){ msg('Error: '+e.message,'err'); }
 };
 document.getElementById('totpEnable').onclick=async()=>{
   try{
     await postJSON('/api/auth/totp/enable',{secret:document.getElementById('totpSecret').value,code:document.getElementById('totpCode').value});
-    msg('Authenticator OTP ON. Ab login par app ka code maanga jayega.','ok');
+    msg('Authenticator OTP ON. Login will now ask for the app code.','ok');
     document.getElementById('totpSetup').style.display='none';
     loadTotp();
   }catch(e){ msg('Error: '+e.message,'err'); }
@@ -639,6 +780,38 @@ app.post('/api/mail/setup', (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
+/* HTTPS mail relay: another Stock Radar server with working SMTP can hand
+   over an OTP email when this host blocks outbound SMTP ports. Only the
+   owner email is accepted and the shared secret must match. */
+app.post('/api/mail/relay', async (req, res) => {
+  try {
+    const c = MAILER.cfg();
+    const want = String(c.relaySecret || '');
+    const got = String(req.headers['x-relay-secret'] || '');
+    const a = Buffer.from(got), b = Buffer.from(want);
+    if (!want || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(403).json({ ok: false, error: 'Relay not allowed' });
+    }
+    if (!rateLimit('relay:' + clientIp(req), 30, 10 * 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: 'Too many relay requests' });
+    }
+    if (MAILER.provider() === 'relay') {
+      return res.status(503).json({ ok: false, error: 'Relay server has no direct email channel' });
+    }
+    const bd = req.body || {};
+    const to = AUTH.identEmail(bd.to || '');
+    if (to !== AUTH.OWNER.email) return res.status(400).json({ ok: false, error: 'Recipient must be the owner email' });
+    const subject = String(bd.subject || 'Stock Radar OTP').slice(0, 160);
+    const text = String(bd.text || '').slice(0, 6000);
+    if (!text) return res.status(400).json({ ok: false, error: 'Message text required' });
+    if (!MAILER.configured()) return res.status(503).json({ ok: false, error: 'Email is not configured on the relay server' });
+    const r = await MAILER.sendMail({ to, subject, text });
+    res.json({ ok: true, provider: (r && r.provider) || MAILER.provider() });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: MAILER.errText ? MAILER.errText(e) : String((e && e.message) || e) });
+  }
+});
+
 app.post('/api/mail/test', async (req, res) => {
   try {
     if (!setupAllowed(req)) return res.status(403).json({ error: 'Not allowed' });
@@ -674,16 +847,16 @@ const cache = new Map();
 const inflight = new Map();
 const LAST_GOOD = new Map();
 
-/* Cache ko unlimited mat hone do — warna hafte bhar mein memory bhar jati hai. */
+/* Never let the cache grow unlimited - otherwise memory fills up within a week. */
 const CACHE_MAX = 900;
 function cachePrune() {
   const now = Date.now();
-  // TTL cross ho chuki entries hata do (thodi stale tolerance ke saath)
+  // Drop entries whose TTL has passed (with a little stale tolerance)
   for (const [k, e] of cache) {
     if (!e || !e.ttl) continue;
     if (now - e.t > e.ttl * 2) cache.delete(k);
   }
-  // Phir bhi zyada hon to sabse purani entries nikaal do
+  // If there are still too many, remove the oldest entries
   while (cache.size > CACHE_MAX) {
     const first = cache.keys().next();
     if (first.done) break;
@@ -704,7 +877,7 @@ function rememberGood(key, data) {
 async function cached(key, ttl, producer) {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.t < ttl) return hit.v;
-  // same key ke liye duplicate network call mat karo (lag kam)
+  // Do not make a duplicate network call for the same key (less lag)
   if (inflight.has(key)) {
     try { return await inflight.get(key); } catch (e) { /* fall through */ }
   }
@@ -724,9 +897,9 @@ async function cached(key, ttl, producer) {
   }
 }
 
-/* Stale-while-revalidate for slow news/IPO feeds: jawab turant do (purana
-   cached), naya data background mein banta rahe. Isse UI kabhi network ka
-   intezaar nahi karta. */
+/* Stale-while-revalidate for slow news/IPO feeds: answer instantly (the old
+   cached), fresh data keeps building in the background, so the UI never waits
+   for the network. */
 const swrCache = new Map();
 function swr(key, ttl, producer) {
   const hit = swrCache.get(key);
@@ -767,7 +940,7 @@ async function fetchJSON(url) {
   return JSON.parse(await fetchText(url));
 }
 
-/* Base candles jo Yahoo se aate hain — inhi se baaki sab timeframe bante hain */
+/* Base candles coming from Yahoo - every other timeframe is built from these */
 const BASE_TF = {
   '1m':  { interval: '1m',  range: '5d',   secs: 60,    intraday: true },
   '5m':  { interval: '5m',  range: '60d',  secs: 300,   intraday: true },
@@ -778,7 +951,7 @@ const BASE_TF = {
   '1d10':{ interval: '1d',  range: '10y',  secs: 86400, intraday: false }
 };
 
-/* Poora ladder: 1s ... 12M + tick range bars */
+/* Full ladder: 1s ... 12M + tick range bars */
 const TFS = {
   '1s':   { kind: 'tick',      secs: 1,       label: '1 second',   intraday: true, minBars: 2 },
   '5s':   { kind: 'tick',      secs: 5,       label: '5 second',   intraday: true, minBars: 2 },
@@ -807,9 +980,9 @@ const TFS = {
   '10t':  { kind: 'tickn', n: 10,  label: '10 ticks', intraday: true, minBars: 2 },
   '100t': { kind: 'tickn', n: 100, label: '100 ticks', intraday: true, minBars: 2 }
 };
-const TIMEFRAMES = TFS; // purane references ke liye
+const TIMEFRAMES = TFS; // kept for older references
 
-/* Intraday bars 09:15 IST se align hote hain (TradingView jaisa) */
+/* Intraday bars are aligned from 09:15 IST (like TradingView) */
 const SESSION_OFFSET = 3 * 3600 + 15 * 60; // 03:15 UTC
 
 const istDate = ts => new Date((ts + 19800) * 1000).toISOString().slice(0, 10);
@@ -857,7 +1030,7 @@ function aggregateCandles(candles, def) {
   return candles.map(c => ({ time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 }));
 }
 
-/* Tick + tick-range candles (live stream se) */
+/* Tick + tick-range candles (from the live stream) */
 function candlesFromTicks(ticks, def) {
   if (!ticks.length) return [];
   const out = [];
@@ -890,7 +1063,7 @@ function candlesFromTicks(ticks, def) {
   return out;
 }
 
-/* Purane / BSE tickers -> aaj ka NSE symbol (Yahoo ke liye) */
+/* Old / BSE tickers -> today's NSE symbol (for Yahoo) */
 const SYMBOL_ALIASES = {
   INFOSYS: 'INFY', HPCL: 'HINDPETRO', TATAMOTORS: 'TMCV', TATAMTRDVR: 'TMCV',
   MINDTREE: 'LTIM', LTI: 'LTIM', HDFC: 'HDFCBANK', SBILIFE: 'SBILIFE',
@@ -900,7 +1073,7 @@ const SYMBOL_ALIASES = {
 };
 const aliasOf = s => Object.prototype.hasOwnProperty.call(SYMBOL_ALIASES, s) ? SYMBOL_ALIASES[s] : null;
 
-/* URL se aaya symbol saaf karo: path traversal / weird bytes upstream na jayein. */
+/* Clean the symbol received in the URL: path traversal / weird bytes must not go upstream. */
 function cleanSym(input) {
   let s = String(input == null ? '' : input);
   try { s = decodeURIComponent(s); } catch (e) { /* malformed % — as-is lo */ }
@@ -917,7 +1090,7 @@ async function yahooSearchSymbol(q) {
 }
 
 async function yahooFor(symbol, range = '1y', interval = '1d', opts = {}) {
-  // World chart: symbol already exact Yahoo symbol hai (AAPL, 7203.T, BTC-USD).
+  // World chart: the symbol is already the exact Yahoo symbol (AAPL, 7203.T, BTC-USD).
   if (opts.world) return yahooChart(symbol, range, interval);
   if (/^\^/.test(symbol) || /\.(NS|BO)$/.test(symbol)) return yahooChart(symbol, range, interval);
   try {
@@ -934,7 +1107,7 @@ async function yahooFor(symbol, range = '1y', interval = '1d', opts = {}) {
 }
 
 async function yahooChart(symbol, range = '1y', interval = '1d') {
-  // cache-buster: Yahoo ka CDN same URL par thodi der purana jawab deta hai
+  // cache-buster: Yahoo's CDN serves a slightly old answer for the same URL
   const bust = '&_=' + Date.now() + Math.random().toString(36).slice(2, 5);
   const url = 'https://query1.finance.yahoo.com/v8/finance/chart/' +
     encodeURIComponent(symbol) +
@@ -971,9 +1144,9 @@ function parseChart(json, intraday = false) {
     : (candles.length ? candles[candles.length - 1].close : 0);
 
   /* Previous session close.
-     Yahoo ka chartPreviousClose range ke hisaab se badalta hai (5d/6mo me
-     galat day ka close deta hai), isliye candles se khud nikalte hain:
-     last candle se pehle wale din ka aakhri close. */
+     Yahoo's chartPreviousClose changes with the range (in 5d/6mo it
+     returns the wrong day's close), so we derive it from the candles ourselves:
+     the last close of the day before the last candle. */
   let prev = [m.regularMarketPreviousClose, m.previousClose]
     .find(v => typeof v === 'number' && isFinite(v));
   if (!(typeof prev === 'number' && isFinite(prev)) && candles.length > 1) {
@@ -1314,9 +1487,9 @@ function patternHistory(candles, count = 6) {
 
 /* ------------------------------------------------------------------ */
 /* VISHWAJEET INDICATOR — multi-factor confluence engine               */
-/* Har factor weighted hai; signal + confidence + entry/target/stop.   */
-/* Note: koi bhi indicator 100% guaranteed nahi hota. Ye confluence     */
-/* probability batata hai, guarantee nahi. Risk manage karein.         */
+/* Every factor is weighted; signal + confidence + entry/target/stop.   */
+/* Note: no indicator is 100% guaranteed. This confluence             */
+/* shows probability, not a guarantee. Manage risk.                   */
 /* ------------------------------------------------------------------ */
 function vishwajeetModel(candles, closes, x) {
   const i = candles.length - 1;
@@ -1362,7 +1535,7 @@ function vishwajeetModel(candles, closes, x) {
   const stBias = st.dir[i] != null ? (st.dir[i] > 0 ? 1 : -1) : 0;
   add('Supertrend', 14, stBias, stBias > 0 ? 'Bullish trend' : stBias < 0 ? 'Bearish trend' : '—');
 
-  // 5. ADX trend strength (direction supertrend se)
+  // 5. ADX trend strength (direction from the supertrend)
   const adxVal = ax[i] || 0;
   const adxBias = adxVal >= 22 ? stBias * 0.8 : 0;
   add('ADX strength', 8, adxBias, 'ADX ' + adxVal.toFixed(1) + (adxVal >= 25 ? ' strong' : adxVal < 18 ? ' weak' : ''));
@@ -1465,7 +1638,7 @@ function vishwajeetModel(candles, closes, x) {
   let score = factors.reduce((a, f) => a + f.bias * f.weight, 0) / totalW * 100;
   score = Math.max(-100, Math.min(100, score));
 
-  // Agreement = kitne factors overall direction se agree karte hain
+  // Agreement = how many factors agree with the overall direction
   const dirSign = score >= 0 ? 1 : -1;
   const agreeW = factors.reduce((a, f) => a + (f.bias === 0 ? 0 : (sgn(f.bias) === dirSign ? f.weight : 0)), 0);
   const activeW = factors.reduce((a, f) => a + (f.bias === 0 ? 0 : f.weight), 0) || 1;
@@ -1518,7 +1691,7 @@ function vishwajeetModel(candles, closes, x) {
     prev = cur;
   }
 
-  // Backtest: isi logic ka historical win-rate (next 5 candles)
+  // Backtest: historical win-rate of this logic (next 5 candles)
   const bt = { trades: 0, wins: 0, horizon: 5 };
   for (let k = Math.max(6, i - 160); k <= i - 5; k++) {
     const q = quick(k);
@@ -1528,7 +1701,7 @@ function vishwajeetModel(candles, closes, x) {
   const winRate = bt.trades ? Math.round((bt.wins / bt.trades) * 100) : null;
 
   // Pro backtest — ATR bracket (target 1.5R, stop 1R, 10-bar horizon).
-  // Stop pehle check hota hai (conservative), taaki number optimistic na ho.
+  // Stop is checked first (conservative), so the number is not optimistic.
   const pro = { trades: 0, wins: 0, rr: 1.5, horizon: 10 };
   for (let k = Math.max(20, i - 200); k <= i - 2; k++) {
     const q = quick(k);
@@ -1596,7 +1769,7 @@ function normalizeCandles(list) {
       volume: Number(c.volume) || 0
     });
   });
-  // LightweightCharts ko strictly ascending, duplicate-free time chahiye
+  // LightweightCharts needs strictly ascending, duplicate-free time
   out.sort((a, b) => a.ts - b.ts);
   const dedup = [];
   for (const c of out) {
@@ -1612,11 +1785,11 @@ async function baseData(sym, base, opts = {}) {
     parseChart(await yahooFor(sym, b.range, b.interval, opts), b.intraday));
 }
 
-/* Kisi bhi timeframe ke candles — tick wale live buffer se, baaki Yahoo base se */
+/* Candles for any timeframe - from the live tick buffer, otherwise the Yahoo base */
 async function candlesForTf(sym, tf, opts = {}) {
   const def = TFS[tf] || TFS['1d'];
   if (def.kind === 'tick' || def.kind === 'tickn') {
-    // World stock par NSE ka tick feed nahi chalega — 1 minute candles do.
+    // NSE's tick feed does not work for world stocks - serve 1-minute candles.
     if (opts.world) {
       const one = TFS['1m'];
       const b = await baseData(sym, one.base, opts);
@@ -1624,7 +1797,7 @@ async function candlesForTf(sym, tf, opts = {}) {
     }
     let f = feedFor(sym);
     if (!f) {
-      // analysis maangte hi feed shuru — bars jaldi banne lagte hain
+      // feed starts as soon as analysis is requested - bars start forming sooner
       const ex = /\.BO$/.test(sym) ? 'BSE' : 'NSE';
       const base = sym.replace(/\.(NS|BO)$/, '');
       f = getFeed(sym, base, ex);
@@ -1635,7 +1808,7 @@ async function candlesForTf(sym, tf, opts = {}) {
     let prev = f.prev != null ? f.prev : null;
     let nm = f.name || sym.replace(/\.(NS|BO)$/, '');
     if (price == null) {
-      // stream abhi shuru nahi hua — ek live quote se price le lo
+      // stream not started yet - take the price from one live quote
       try {
         const q = await cached('liveq:' + sym, 4000, async () => parseChart(await yahooFor(sym, '1d', '1m')));
         price = q.price; prev = q.previousClose; nm = q.name || nm;
@@ -2255,7 +2428,7 @@ async function buildAnalysis(sym, tf = '1d', opts = {}) {
   const def = TFS[tf] || TFS['1d'];
   const hist = await candlesForTf(sym, tf, opts);
   const candles = hist.candles;
-  // tick timeframes aur bahut chhoti history — lite analysis (full backtest ka matlab nahi)
+  // tick timeframes and very short history - lite analysis (full backtest makes no sense)
   if (def.kind === 'tick' || def.kind === 'tickn' || (def.kind === 'month' && candles.length < 20)) {
     return liteAnalysis(sym, tf, hist, def);
   }
@@ -2454,7 +2627,7 @@ async function buildAnalysis(sym, tf = '1d', opts = {}) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Tick timeframe (1s / 5s / 10T ...) ka lite analysis                 */
+/* Tick timeframe (1s / 5s / 10T ...) light analysis                  */
 /* ------------------------------------------------------------------ */
 function liteAnalysis(sym, tf, hist, def) {
   const candles = hist.candles;
@@ -2564,8 +2737,8 @@ function liteAnalysis(sym, tf, hist, def) {
 /* ------------------------------------------------------------------ */
 /* Live tick engine — SSE, 1 second update                              */
 /* ------------------------------------------------------------------ */
-const TICK_MAX = 9000;            // ~2.5 ghante ka buffer
-const FEED_MAX = 30;              // ek waqt mein zyada se zyada 30 symbols ke live feeds
+const TICK_MAX = 9000;            // ~2.5 hours buffer
+const FEED_MAX = 30;              // at most 30 symbols with live feeds at a time
 const FEEDS = new Map();
 const POLL_MS = 1000;             // live poll (Yahoo freshness 1-2s)
 
@@ -2597,7 +2770,7 @@ setInterval(feedPrune, 60 * 1000).unref();
 function getFeed(symbol, base, ex) {
   let f = FEEDS.get(symbol);
   if (!f) {
-    // hard cap: purane idle feeds pehle nikaalo, phir naya banao
+    // hard cap: remove old idle feeds first, then create the new one
     if (FEEDS.size >= FEED_MAX) {
       for (const [k, g] of FEEDS) {
         if (FEEDS.size < FEED_MAX) break;
@@ -2616,7 +2789,7 @@ function getFeed(symbol, base, ex) {
   return f;
 }
 
-/* Groww public live feed — NSE ka 1 second fresh LTP (Yahoo se tez) */
+/* Groww public live feed — NSE 1-second fresh LTP (faster than Yahoo) */
 async function growwQuote(base) {
   const url = 'https://groww.in/v1/api/stocks_data/v1/tr_live_prices/exchange/NSE/segment/CASH/' +
     encodeURIComponent(base) + '/latest?ts=' + Date.now();
@@ -2680,7 +2853,7 @@ async function pollFeed(f) {
     let price = null, prev = null, open = null, high = null, low = null, volume = 0;
     let tickTs = now, buyQ = 0, sellQ = 0, alt = null;
 
-    // 1) Groww live feed (NSE) — sabse tez, 1 sec fresh
+    // 1) Groww live feed (NSE) — fastest, fresh every 1 second
     if (f.ex === 'NSE') {
       try {
         const g = await growwQuote(f.base);
@@ -2725,7 +2898,7 @@ async function pollFeed(f) {
     f.buyQty = buyQ; f.sellQty = sellQ;
     f.ts = now; f.srcTs = tickTs; f.src = alt;
 
-    // har second ka sample — sub-second charts continuous rehte hain
+    // one sample per second - sub-second charts stay continuous
     const last = f.ticks[f.ticks.length - 1];
     if (!last || now - last.t >= 1) {
       f.ticks.push({ t: now, p: price, v: volume });
@@ -2748,7 +2921,7 @@ function startFeed(f) {
   const loop = async () => {
     f.timer = null;
     if (f.stopped) return;
-    // SSE subscribers ya recent fast-poll requests — dono feed ko zinda rakhte hain
+    // SSE subscribers or recent fast-poll requests - both keep the feed alive
     if (!f.subs.size && Date.now() - (f.lastHit || 0) > 30000) return;
     await pollFeed(f);
     if (f.stopped) return;
@@ -2770,7 +2943,7 @@ app.get('/api/stocks', (req, res) => {
   res.json({ stocks: STOCKS, total: STOCKS.length });
 });
 
-/* NSE + BSE company search — har company ke dono listings alag rows mein */
+/* NSE + BSE company search - both listings of each company as separate rows */
 app.get('/api/search', async (req, res) => {
   try {
     const q = String(req.query.q || '').toUpperCase().trim();
@@ -2785,7 +2958,7 @@ app.get('/api/search', async (req, res) => {
       if (name.startsWith(q)) return 80;
       if (sym.includes(q)) return 70;
       if (name.includes(q)) return 60;
-      // multi-word: "tata sons", "oil india", "hdfc bank" — sabhi words match hone chahiye
+      // multi-word: "tata sons", "oil india", "hdfc bank" - all words must match
       if (tokens.length > 1 && tokens.every(t => both.includes(t))) return 50;
       return 0;
     };
@@ -2803,7 +2976,7 @@ app.get('/api/search', async (req, res) => {
       if (s.nse) results.push({ exchange: 'NSE', symbol: s.symbol, name: nm });
       if (s.bse) results.push({ exchange: 'BSE', symbol: s.symbol, name: nm });
     });
-    // Local list mein na mile to Yahoo se dhoondo (purane naam, naye listing, BSE-only)
+    // Not found in the local list: search Yahoo (old names, new listings, BSE-only)
     if (!results.length) {
       const alias = aliasOf(q.replace(/[^A-Z0-9&-]/g, '')) || aliasOf(q);
       if (alias) {
@@ -2844,8 +3017,8 @@ app.get('/api/search', async (req, res) => {
 /* WORLD MARKETS + CRYPTO SEARCH (every country Yahoo has a market for) */
 /* ------------------------------------------------------------------ */
 /* Yahoo exchange code -> [country code, exchange label]. Country code
-   se naam aur flag milta hai (flag emoji Windows par code letters dikha
-   sakta hai, isliye code bhi saath bhejte hain). */
+   the name and flag come from (the flag emoji may render as code letters on Windows,
+   so we send the code along too). */
 const WORLD_EX = {
   NMS: ['US', 'NASDAQ'], NYQ: ['US', 'NYSE'], ASE: ['US', 'NYSE American'], PCX: ['US', 'NYSE Arca'], BTS: ['US', 'BATS'], PNK: ['US', 'OTC'], OQX: ['US', 'OTC'], OQB: ['US', 'OTC'], OTC: ['US', 'OTC'], NGM: ['US', 'Nasdaq Global'], NCM: ['US', 'Nasdaq Capital'],
   NSI: ['IN', 'NSE'], BSE: ['IN', 'BSE'],
@@ -2941,8 +3114,8 @@ function worldInfo(x) {
   };
 }
 const TOP_COINS = ['BTC-USD', 'ETH-USD', 'BNB-USD', 'SOL-USD', 'XRP-USD', 'DOGE-USD', 'ADA-USD', 'TRX-USD', 'AVAX-USD', 'SHIB-USD', 'DOT-USD', 'LINK-USD', 'LTC-USD', 'BCH-USD', 'XLM-USD', 'ATOM-USD', 'UNI-USD', 'ICP-USD', 'FIL-USD', 'NEAR-USD', 'APT-USD', 'ARB-USD', 'OP-USD', 'SUI-USD', 'PEPE-USD', 'TON11419-USD', 'HBAR-USD', 'VET-USD', 'INJ-USD', 'SEI-USD', 'TIA-USD', 'STX-USD', 'IMX-USD', 'GRT-USD', 'SAND-USD', 'MANA-USD', 'AAVE-USD', 'MKR-USD', 'CRV-USD', 'COMP-USD', 'YFI-USD', 'ZEC-USD', 'DASH-USD', 'XMR-USD', 'NEO-USD', 'IOTA-USD', 'QTUM-USD', 'ZIL-USD', 'ONE-USD', 'KAVA-USD', 'ROSE-USD', 'CELO-USD', 'CHZ-USD', 'ENJ-USD', 'BAT-USD', 'ZRX-USD', 'ANKR-USD', 'LRC-USD', 'FET-USD', 'AKT-USD'];
-/* Country -> major listed stocks (Yahoo symbols). Chart search mein country
-   ka naam likhne par us desh ke bade stocks country flag + exchange ke saath. */
+/* Country -> major listed stocks (Yahoo symbols). In chart search, typing a country
+   name shows that country's big stocks with the country flag + exchange. */
 const COUNTRY_STOCKS = {
   US: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'BRK-B', 'JPM', 'V'],
   IN: ['RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'INFY.NS', 'ICICIBANK.NS', 'SBIN.NS', 'ITC.NS', 'BHARTIARTL.NS', 'LT.NS', 'HINDUNILVR.NS'],
@@ -3000,7 +3173,7 @@ const COUNTRY_STOCKS = {
   MA: ['ATW.CS', 'IAM.CS', 'BCP.CS', 'BOA.CS', 'CIH.CS', 'TMA.CS', 'MSA.CS', 'LBV.CS', 'HPS.CS', 'ADI.CS'],
   LU: ['MT.LU', 'ARCAD.LU', 'SESG.LU', 'REIN.LU', 'FAGR.LU', 'LUPA.LU', 'BRAIN.LU', 'PROX.LU', 'TIGO.LU', 'ADOC.LU']
 };
-/* Symbol suffix -> country code (chart search country filter ke liye). */
+/* Symbol suffix -> country code (for the chart search country filter). */
 const SUFFIX_COUNTRY = {
   NS: 'IN', BO: 'IN', T: 'JP', L: 'GB', IL: 'GB', DE: 'DE', PA: 'FR', AS: 'NL', MC: 'ES', MI: 'IT',
   ST: 'SE', SA: 'BR', MX: 'MX', SI: 'SG', KL: 'MY', BK: 'TH', JK: 'ID', PS: 'PH', VN: 'VN',
@@ -3022,7 +3195,7 @@ function worldInfoFromSymbol(sym) {
     exchLabel: exMap[suf] || (suf ? suf : 'US'), crypto: false, world: true
   };
 }
-/* Major stock names (country search results ke liye). */
+/* Major stock names (for country search results). */
 const STOCK_NAMES = {
   'AAPL': 'Apple', 'MSFT': 'Microsoft', 'NVDA': 'NVIDIA', 'AMZN': 'Amazon', 'GOOGL': 'Alphabet', 'META': 'Meta Platforms', 'TSLA': 'Tesla', 'BRK-B': 'Berkshire Hathaway', 'JPM': 'JPMorgan Chase', 'V': 'Visa',
   'RELIANCE.NS': 'Reliance Industries', 'TCS.NS': 'Tata Consultancy Services', 'HDFCBANK.NS': 'HDFC Bank', 'INFY.NS': 'Infosys', 'ICICIBANK.NS': 'ICICI Bank', 'SBIN.NS': 'State Bank of India', 'ITC.NS': 'ITC', 'BHARTIARTL.NS': 'Bharti Airtel', 'LT.NS': 'Larsen & Toubro', 'HINDUNILVR.NS': 'Hindustan Unilever',
@@ -3093,7 +3266,7 @@ COUNTRY_ALIAS['russia'] = 'RU'; COUNTRY_ALIAS['czech'] = 'CZ'; COUNTRY_ALIAS['cz
 COUNTRY_ALIAS['hong kong'] = 'HK'; COUNTRY_ALIAS['taiwan'] = 'TW'; COUNTRY_ALIAS['vietnam'] = 'VN';
 COUNTRY_ALIAS['south africa'] = 'ZA'; COUNTRY_ALIAS['new zealand'] = 'NZ'; COUNTRY_ALIAS['saudi arabia'] = 'SA';
 COUNTRY_ALIAS['crypto'] = 'XX'; COUNTRY_ALIAS['cryptocurrency'] = 'XX'; COUNTRY_ALIAS['coins'] = 'XX';
-/* Chart/watchlist ke liye currency: Yahoo symbol ke suffix se. */
+/* Currency for chart/watchlist: from the Yahoo symbol suffix. */
 const SUFFIX_CUR = {
   NS: 'INR', BO: 'INR', TO: 'CAD', V: 'CAD', CN: 'CAD', L: 'GBp', IL: 'GBp', T: 'JPY',
   DE: 'EUR', PA: 'EUR', AS: 'EUR', BR: 'EUR', LS: 'EUR', MC: 'EUR', MI: 'EUR', F: 'EUR',
@@ -3110,7 +3283,7 @@ function worldCurrency(sym) {
   if (m) return SUFFIX_CUR[m[1]] || 'USD';
   return 'USD';
 }
-/* Watchlist ke world/crypto symbols ke live prices ek spark call mein. */
+/* Live prices for the watchlist's world/crypto symbols in one spark call. */
 app.get('/api/world/quotes', async (req, res) => {
   const syms = String(req.query.symbols || '').split(',')
     .map(s => s.trim().toUpperCase())
@@ -3143,7 +3316,7 @@ app.get('/api/world/search', async (req, res) => {
     if (!q) {
       return res.json({ results: TOP_COINS.map(s => ({ symbol: s, name: s.replace('-USD', '') + ' (crypto)', exchange: 'Crypto', countryCode: 'XX', country: COUNTRY.XX[0], flag: COUNTRY.XX[1], exchLabel: 'Crypto', crypto: true, world: true })), total: TOP_COINS.length });
     }
-    // Country name/code (e.g. "Japan", "USA", "India", "crypto") -> us desh ke bade stocks.
+    // Country name/code (e.g. "Japan", "USA", "India", "crypto") -> major stocks of that country.
     const cc = COUNTRY_ALIAS[q.toLowerCase()];
     if (cc) {
       if (cc === 'XX') {
@@ -3201,7 +3374,7 @@ async function refreshMarketIndices() {
         { label: 'NIFTY INFRA', symbol: '^CNXINFRA' },
         { label: 'NIFTY CONSUMPTION', symbol: '^CNXCONSUM' }
       ];
-      // NSE ke apne live feed se index values (Yahoo se tez + exact).
+      // Index values from NSE's own live feed (faster + exact than Yahoo).
       let nseMap = null;
       try {
         const rows = await cached('nse:idx', 1200, () => NSE.indices());
@@ -3214,9 +3387,9 @@ async function refreshMarketIndices() {
         'NIFTY SERVICE': 'NIFTY SERVICES SECTOR',
         'NIFTY CONSUMPTION': 'NIFTY INDIA CONSUMPTION'
       };
-      // Sirf top 4 indices ko Yahoo ke 1-second tick se overlay karte hain.
-      // Baaki 17 NSE snapshot se hi (ek hi request, ~300ms) — isse /api/market
-      // 8 second ki jagah 1 second ke andar jawab deta hai.
+      // Only the top 4 indices are overlaid with Yahoo's 1-second tick.
+      // The other 17 from the NSE snapshot (single request, ~300ms) - this keeps /api/market
+      // Answers within 1 second instead of 8 seconds.
       const PINNED = new Set(['^NSEI', '^NSEBANK', '^BSESN', '^BSEBANKEX']);
       const ANCHOR = global.__idxAnchor || (global.__idxAnchor = new Map());
       const withTimeout = (p, ms) => Promise.race([
@@ -3238,13 +3411,13 @@ async function refreshMarketIndices() {
                   ANCHOR.set(d.symbol, { nse: nseRow.last, diff: nseRow.last - y.price });
                 }
                 const cand = y.price + (ANCHOR.get(d.symbol).diff || 0);
-                // anchor se 0.05% se zyada bhatke to NSE ka number hi rakho
+                // If it drifts more than 0.05% from the anchor, keep NSE's number
                 if (Math.abs(cand - nseRow.last) / nseRow.last < 0.0005) {
                   price = +cand.toFixed(2);
                   src = 'NSE+live';
                 }
               }
-            } catch (e) { /* NSE value hi rahegi */ }
+            } catch (e) { /* keep the NSE value */ }
           }
           const prev = nseRow.prevClose;
           const chg = prev ? +(price - prev).toFixed(2) : nseRow.change;
@@ -3256,14 +3429,14 @@ async function refreshMarketIndices() {
             prevClose: prev, marketState: 'NSE', source: src
           };
         }
-        // BSE BANKEX sirf BSE ke apne feed par milta hai (Yahoo par nahi).
+        // BSE BANKEX is only available on BSE's own feed (not on Yahoo).
         if (d.symbol === '^BSEBANKEX') {
           try {
             const q = await withTimeout(BSE.bankex(), 2200);
             if (q && q.price) {
               return { label: d.label, symbol: d.symbol, price: q.price, change: q.change, changePercent: q.pct, marketState: 'BSE', source: 'BSE' };
             }
-          } catch (e) { /* neeche null */ }
+          } catch (e) { /* null below */ }
           return null;
         }
         try {
@@ -3276,7 +3449,7 @@ async function refreshMarketIndices() {
             marketState: parsed.marketState, source: 'Yahoo'
           };
         } catch (e) {
-          // SENSEX: Yahoo na de to BSE ka apna quote try karo.
+          // SENSEX: if Yahoo doesn't provide it, try BSE's own quote.
           if (d.symbol === '^BSESN') {
             try {
               const q = await BSE.sensex();
@@ -3295,7 +3468,7 @@ app.get('/api/market', async (req, res) => {
     const hit = MARKET_MEM.indices;
     if (hit && Date.now() - MARKET_MEM.at < 900) return res.json({ indices: hit, time: Date.now() });
     if (hit) {
-      // Stale-while-revalidate: purane number turant do, naya background mein banao.
+      // Stale-while-revalidate: return the old number instantly, build the new one in the background.
       if (!MARKET_MEM.busy) {
         MARKET_MEM.busy = true;
         refreshMarketIndices().then(v => { MARKET_MEM.indices = v; MARKET_MEM.at = Date.now(); })
@@ -3335,7 +3508,7 @@ app.get('/api/quotes', async (req, res) => {
   }
 });
 
-/* fast live price — chart ke saath same time update (3-5s) */
+/* fast live price - updates at the same time as the chart (3-5s) */
 app.get('/api/live/:symbol', async (req, res) => {
   const raw = cleanSym(req.params.symbol);
   const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
@@ -3354,7 +3527,7 @@ app.get('/api/live/:symbol', async (req, res) => {
   }
 });
 
-/* live tick stream (SSE) — chart 1 second mein update hota hai */
+/* live tick stream (SSE) - the chart updates within 1 second */
 app.get('/api/stream/:symbol', async (req, res) => {
   const raw = cleanSym(req.params.symbol);
   const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
@@ -3371,7 +3544,7 @@ app.get('/api/stream/:symbol', async (req, res) => {
   catch (e) { base = raw; }
   symbol = symbolFor(base, ex);
   const f = getFeed(symbol, base, ex);
-  // ek hi symbol par bahut saari streams mat rakho (browser/tunnel connection limit)
+  // Do not keep too many streams on one symbol (browser/tunnel connection limit)
   if (f.subs.size >= 40) {
     try { res.write('data: {"type":"error","error":"too many live streams"}\n\n'); } catch (e) { /* gone */ }
     try { res.end(); } catch (e) { /* gone */ }
@@ -3391,7 +3564,7 @@ app.get('/api/stream/:symbol', async (req, res) => {
   });
 });
 
-/* fast 1-second snapshot (SSE buffered ho jaye to browser yahi poll karta hai) */
+/* fast 1-second snapshot (if the SSE is buffered, the browser polls exactly this) */
 app.get('/api/live-fast/:symbol', async (req, res) => {
   const raw = cleanSym(req.params.symbol);
   const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
@@ -3413,18 +3586,18 @@ async function analysisFor(symbol, base, ex, tf) {
   try {
     return await buildAnalysis(symbol, tf);
   } catch (err) {
-    // BSE: Yahoo ke paas BSE daily history kam hoti hai — NSE candles + BSE live price
+    // BSE: Yahoo has little BSE daily history - NSE candles + BSE live price
     if (ex === 'BSE') {
       const d = await buildAnalysis(base, tf);
       d.exchange = 'BSE';
       try {
         const q = parseChart(await yahooFor(base + '.BO', '1d', '1m'));
         if (q.price) { d.price = q.price; d.change = q.change; d.changePercent = q.changePercent; }
-      } catch (e2) { /* NSE price hi rahega */ }
+      } catch (e2) { /* keep the NSE price */ }
       d.note = 'BSE price · NSE candles (Yahoo BSE daily history limited)';
       return d;
     }
-    // NSE symbol badal gaya ho (TATAMOTORS split, HPCL vs HINDPETRO) — naam se dhoondo
+    // The NSE symbol may have changed (TATAMOTORS split, HPCL vs HINDPETRO) - search by name
     const nm = (await UNIVERSE.nameOf(base).catch(() => '')) ||
       ((STOCKS.find(s => s.symbol === base) || {}).name) || '';
     const alt = nm ? await yahooSearchSymbol(nm).catch(() => null) : null;
@@ -3493,7 +3666,22 @@ app.post('/api/ai/config', (req, res) => {
 app.post('/api/ai/test', async (req, res) => {
   try {
     const id = String((req.body || {}).id || '').toLowerCase();
-    const r = await AI.testProvider(id);
+    let r;
+    try {
+      r = await AI.testProvider(id);
+    } catch (e1) {
+      // The saved/default model may be retired or renamed at the provider.
+      // Ask the provider for its live model list, switch to one it actually
+      // offers (data/ai.json model name only), and retry the test once.
+      let up = null;
+      try { up = await AI.autoUpgradeModels(); } catch (e2) { up = null; }
+      const ch = up && Array.isArray(up.changed) ? up.changed.find(c => c.id === id) : null;
+      if (!ch) throw e1;
+      try {
+        r = await AI.testProvider(id);
+        r.autoModel = { from: ch.from, to: ch.to, reason: ch.reason };
+      } catch (e3) { throw e1; }
+    }
     res.json(r);
   } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
@@ -4051,7 +4239,7 @@ app.get('/api/fuel', async (req, res) => {
         source: 'goodreturns.in (OMC daily prices)',
         note: 'Petrol / diesel / LPG / CNG prices are revised once a day at 6 AM IST by the oil companies — they do not change every second. This card auto-refreshes and always shows the latest daily price.'
       };
-      // Adhoora scrape 30 min ke liye cache mat karo - warna "unavailable" chipak jata hai.
+      // Do not cache an incomplete scrape for 30 min - otherwise "unavailable" sticks.
       if (!arr.length || mains.petrol == null || mains.diesel == null) {
         const e = new Error('partial fuel data');
         e.partial = outObj;
@@ -4113,9 +4301,9 @@ app.get('/api/fuel/world', async (req, res) => {
 
 /* Index members - click a market card to see its stocks. */
 const INDEX_CSV = {
-  nifty50: ['https://archives.nseindia.com/content/indices/ind_nifty50list.csv', 'NIFTY 50'],
-  banknifty: ['https://archives.nseindia.com/content/indices/ind_niftybanklist.csv', 'BANK NIFTY'],
-  niftyit: ['https://archives.nseindia.com/content/indices/ind_niftyitlist.csv', 'NIFTY IT']
+  nifty50: ['https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv', 'NIFTY 50'],
+  banknifty: ['https://nsearchives.nseindia.com/content/indices/ind_niftybanklist.csv', 'BANK NIFTY'],
+  niftyit: ['https://nsearchives.nseindia.com/content/indices/ind_niftyitlist.csv', 'NIFTY IT']
 };
 const SENSEX_STOCKS = ['ADANIPORTS', 'ASIANPAINT', 'AXISBANK', 'BAJFINANCE', 'BAJAJFINSV', 'BHARTIARTL', 'HCLTECH', 'HDFCBANK', 'HINDUNILVR', 'ICICIBANK', 'INDUSINDBK', 'INFY', 'ITC', 'JSWSTEEL', 'KOTAKBANK', 'LT', 'M&M', 'MARUTI', 'NESTLEIND', 'NTPC', 'POWERGRID', 'RELIANCE', 'SBIN', 'SUNPHARMA', 'TATAMOTORS', 'TATASTEEL', 'TCS', 'TECHM', 'TITAN', 'ULTRACEMCO'];
 
@@ -4265,7 +4453,7 @@ app.get('/api/article', async (req, res) => {
       };
     });
     res.json(out);
-  } catch (e) { res.status(400).json({ error: 'Article open nahi hua: ' + e.message }); }
+  } catch (e) { res.status(400).json({ error: 'Could not open the article: ' + e.message }); }
 });
 
 /* ------------------------------------------------------------------
@@ -4299,7 +4487,7 @@ async function warmWorld() {
       const batch = todo.slice(i, i + 8);
       await Promise.allSettled(batch.map(async c => {
         const items = await fetchWorldOne(c);
-        // empty result ko 15 min tak cache mat karo - 1 min baad dobara try
+        // Do not cache an empty result for 15 min - retry after 1 min
         WORLD.set(c, { at: Date.now() - (items.length ? 0 : WORLD_TTL - 60 * 1000), items });
       }));
     }
@@ -5548,11 +5736,11 @@ async function autoOpenSignal(pick, slotCapital) {
         const f = await EXEC.funds();
         const need = prem * opt.lotSize * lots;
         if (f && Number(f.cash) <= 0) {
-          autoLog('PAISE NAHI HAIN — ' + EXEC.brokerLabel() + ' account me ₹0 cash hai, ' + opt.tradingsymbol + ' ka order nahi bheja. Broker account me paise daalo.');
+          autoLog('NO CASH — ' + EXEC.brokerLabel() + ' account has ₹0 cash, order for ' + opt.tradingsymbol + ' was not sent. Add money to your broker account.');
           return;
         }
         if (f && need > Number(f.cash) + 1) {
-          autoLog('PAISE KAM HAIN — ' + opt.tradingsymbol + ' order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
+          autoLog('LOW CASH — ' + opt.tradingsymbol + ' order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
           return;
         }
       } catch (e) { /* funds unreadable: continue */ }
@@ -5600,11 +5788,11 @@ async function autoOpenSignal(pick, slotCapital) {
         const f = await EXEC.funds();
         const need = qty * lv.entry;
         if (f && Number(f.cash) <= 0) {
-          autoLog('PAISE NAHI HAIN — ' + EXEC.brokerLabel() + ' account me ₹0 cash hai, ' + pick.symbol + ' ka order nahi bheja. Broker account me paise daalo.');
+          autoLog('NO CASH — ' + EXEC.brokerLabel() + ' account has ₹0 cash, order for ' + pick.symbol + ' was not sent. Add money to your broker account.');
           return;
         }
         if (f && need > Number(f.cash) + 1) {
-          autoLog('PAISE KAM HAIN — ' + pick.symbol + ' order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
+          autoLog('LOW CASH — ' + pick.symbol + ' order needs ₹' + Math.round(need) + ' but broker cash is ₹' + Math.round(Number(f.cash)) + '. No order sent.');
           return;
         }
       } catch (e) { /* funds unreadable: continue */ }
@@ -5913,6 +6101,33 @@ async function autoClose(sig, pct, text) {
   return true;
 }
 
+/* AI EXIT MANAGER (stocks + options + crypto): every configured AI is asked
+   HOLD or EXIT at most once a minute per open position, only once the trade
+   is meaningfully in profit (+0.8% or more, so a fading move can be booked
+   at 1-2%) or meaningfully in loss (-0.8%, so a losing trade can be cut
+   early). Hard stop / target / profit-lock rules run first; an AI can only
+   ask for an EARLIER exit, never more risk. */
+function aiExitConfigured() {
+  try { return AI.available().some(p => p.configured); } catch (e) { return false; }
+}
+function aiExitDue(sig, pct) {
+  if (!aiExitConfigured()) return false;
+  if (!(pct >= 0.8 || pct <= -0.8)) return false;
+  return Date.now() - (Number(sig.aiExitAt) || 0) >= 60000;
+}
+function aiExitMomentum(extra, pct, peakPct, giveBack, heldMin, sig) {
+  const parts = [
+    'now ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%',
+    'peak ' + (peakPct >= 0 ? '+' : '') + peakPct.toFixed(2) + '%',
+    'gave back ' + Math.max(0, giveBack).toFixed(2) + '% from peak',
+    'held ' + Math.round(heldMin) + ' min',
+    giveBack > 0.15 ? 'pullback from high — momentum weakening' : (pct >= 0 ? 'near high — momentum intact' : 'below entry — under pressure')
+  ];
+  if (sig && sig.conf != null) parts.push('entry conf ' + sig.conf + '%');
+  if (extra) parts.push(extra);
+  return parts.join(' · ');
+}
+
 async function autoTrackSignal(sig) {
   if (!sig) return;
   let px = null;
@@ -5991,6 +6206,40 @@ async function autoTrackSignal(sig) {
     closed = await autoClose(sig, pct, 'SIGNAL TREND TURN EXIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%) — profit locked, would exit here. No money moved.');
   } else if (stallExit) {
     closed = await autoClose(sig, pct, 'SIGNAL ROTATE EXIT ' + sig.symbol + ' @ ₹' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '% (no profit momentum in ' + Math.round(heldMin) + ' min, peak +' + peakPct.toFixed(2) + '%) — slot freed for the next strong pick. No money moved.');
+  }
+  // AI EXIT MANAGER: ask every configured AI whether to HOLD or EXIT now.
+  // Books a 1-2% early profit when momentum is weakening, or cuts a loss
+  // early, on stocks and options alike.
+  if (!closed && aiExitDue(sig, profitPct)) {
+    const isOpt = !!(sig.opt || (sig.real && sig.real.opt));
+    const realOpt = !!(sig.real && sig.real.opt);
+    try {
+      const adv = await AI.exitAdvice({
+        kind: isOpt ? 'OPTION' : 'STOCK',
+        symbol: realOpt ? sig.real.tradingsymbol : sig.symbol,
+        side: sig.side, entry: realOpt ? Number(sig.real.entry) : base,
+        price: realOpt ? (Number(sig.real.lastPremium) || Number(sig.real.entry)) : px,
+        pct: profitPct, peakPct, giveBack: Math.max(0, giveBack),
+        stop: sig.stop, target, heldMin,
+        momentum: aiExitMomentum(realOpt ? 'option premium move; underlying ' + pct.toFixed(2) + '%' : '', profitPct, peakPct, giveBack, heldMin, sig),
+        note: (isOpt ? 'Option contract ' + (realOpt ? sig.real.tradingsymbol : ((sig.opt && sig.opt.tradingsymbol) || sig.symbol)) + ' (CE/PE long). ' : '') +
+          (sig.sector ? 'sector ' + sig.sector + '. ' : '') + (sig.exchange || 'NSE') + ' intraday trade (MIS, same-day close).'
+      });
+      sig.aiExitAt = Date.now();
+      sig.aiExitLast = {
+        at: Date.now(), action: adv.action, confidence: adv.confidence, note: adv.note, reason: adv.reason || '',
+        votes: (adv.votes || []).map(v => ({ name: v.name, ok: !!v.ok, action: v.action, confidence: v.confidence, reason: v.reason || '', error: v.error || '' }))
+      };
+      if (adv.available) {
+        autoLog('AI EXIT CHECK ' + sig.symbol + ': ' + adv.note + (adv.reason ? ' — ' + adv.reason : ''));
+        if (adv.action === 'EXIT') {
+          autoLog('AI EXIT VOTES ' + sig.symbol + ' — ' + (adv.votes || []).filter(v => v.ok).map(v => v.name + ' ' + v.action + ' ' + v.confidence + '%' + (v.reason ? ' (' + v.reason + ')' : '')).join(' · ').slice(0, 420));
+          closed = await autoClose(sig, pct, 'AI EARLY EXIT ' + sig.symbol + ' @ ₹' + (realOpt ? (Number(sig.real.lastPremium) || sig.real.entry) : px) + ' · ' + (profitPct >= 0 ? '+' : '') + profitPct.toFixed(2) + '% (peak ' + (peakPct >= 0 ? '+' : '') + peakPct.toFixed(2) + '%) — ' + adv.note + (adv.reason ? ' · ' + adv.reason : '') + '. No money moved.');
+        }
+      }
+    } catch (e) {
+      sig.aiExitAt = Date.now();
+    }
   }
   if (!closed) saveAuto();
 }
@@ -6077,7 +6326,7 @@ async function autoTick() {
         if (f && Number(f.cash) <= 0) {
           if (Date.now() - AUTO.lastNote > 10 * 60 * 1000) {
             AUTO.lastNote = Date.now();
-            autoLog('PAISE NAHI HAIN — ' + EXEC.brokerLabel() + ' account me ₹0 cash hai. Broker account me paise daalo, tab hi AI trade lagega.');
+            autoLog('NO CASH — ' + EXEC.brokerLabel() + ' account has ₹0 cash. Add money to your broker account, then AI trading can start.');
           }
           return;
         }
@@ -6205,14 +6454,14 @@ app.get('/api/analysis/:symbol', async (req, res) => {
   const def = TFS[tf];
   const key = ex + ':' + symbol + ':' + tf;
   try {
-    // tick timeframes har second badalte hain — cache nahi
+    // tick timeframes change every second - do not cache
     const tickTf = def.kind === 'tick' || def.kind === 'tickn';
     const data = tickTf
       ? await analysisFor(symbol, base, ex, tf)
       : await swr('analysis:' + symbol + ':' + tf, 60 * 1000, () => analysisFor(symbol, base, ex, tf));
     rememberGood(key, data);
-    // News picks ko sirf target chahiye — 90 KB ka poora payload bhejna
-    // 6 symbols par 540 KB ho jata tha. Slim mode se ~200 B.
+    // News picks only need the target - sending the whole 90 KB payload
+    // 540 KB for 6 symbols. Slim mode makes it ~200 B.
     if (req.query.slim === '1') {
       return res.json({
         symbol: base, exchange: ex, name: data.name,
@@ -6222,12 +6471,12 @@ app.get('/api/analysis/:symbol', async (req, res) => {
     }
     res.json(data);
   } catch (e) {
-    // ek baar retry — Yahoo kabhi-kabhi transient fail karta hai
+    // retry once - Yahoo sometimes fails transiently
     try {
       const data = await analysisFor(symbol, base, ex, tf);
       rememberGood(key, data);
       return res.json(data);
-    } catch (e2) { /* niche stale/error */ }
+    } catch (e2) { /* stale/error handled below */ }
     const stale = LAST_GOOD.get(key);
     if (stale) {
       return res.json({ ...stale, stale: true, warn: 'Live refresh failed — showing the previous data' });
@@ -6248,7 +6497,7 @@ app.get('/api/world/analysis/:symbol', async (req, res) => {
     data.worldSymbol = ysym;
     res.json(data);
   } catch (e) {
-    res.status(502).json({ error: e.message, symbol: ysym, hint: 'Yahoo symbol galat ho sakta hai. Search se sahi symbol chuno.' });
+    res.status(502).json({ error: e.message, symbol: ysym, hint: 'The Yahoo symbol may be wrong. Pick the correct symbol in search.' });
   }
 });
 
@@ -6368,8 +6617,8 @@ app.get('/api/news-live', async (req, res) => {
   }
 });
 
-/* Halka signature check: client har 20s par poora 30 KB news nahi maange,
-   sirf yeh ~100 B dekhe. Badla to tab poora news load kare. */
+/* Light signature check: the client should not request the full 30 KB news every 20s,
+   just this ~100 B. If it changed, load the full news then. */
 app.get('/api/news-sig', async (req, res) => {
   try {
     const news = await swr('news-live', 45 * 1000, () => UNIVERSE.newsLive());
@@ -6427,7 +6676,7 @@ async function sectorPerformance() {
       groups.get(sec).push(s);
     });
 
-    // Saare 79 sectors ka 1W/1M/3M sample — 2 liquid stocks per sector (cached 30 min).
+    // 1W/1M/3M sample for all 79 sectors - 2 liquid stocks per sector (cached 30 min).
     const big = [...groups.entries()].filter(([, m]) => m.length >= 1)
       .sort((a, b) => b[1].length - a[1].length);
 
@@ -6474,7 +6723,7 @@ async function sectorPerformance() {
   });
 }
 
-/* Poora sector tree: 79 granular sectors, har sector ke saare real equity stocks. */
+/* Full sector tree: 79 granular sectors, every real equity stock in each sector. */
 async function sectorTree() {
   return cached('sector-tree', 10 * 60 * 1000, async () => {
     const [u, report] = await Promise.all([
@@ -6521,7 +6770,11 @@ app.get('/api/setup/inside-candle', async (req, res) => {
     let universe = [];
     try {
       const tree = await sectorTree();
-      for (const sec of (tree.sectors || [])) for (const st of (sec.stocks || [])) universe.push({ symbol: st.symbol, name: st.name });
+      for (const sec of (tree.sectors || [])) for (const st of (sec.stocks || [])) {
+        // The scan fetches NSE (.NS) candles first - keep the NSE-listed
+        // universe so BSE-only shells do not fill the progress with errors.
+        if (st && st.symbol && st.nse !== false) universe.push({ symbol: st.symbol, name: st.name });
+      }
     } catch (e) {
       universe = STOCKS.map(s => ({ symbol: s.symbol, name: s.name }));
     }
@@ -6608,9 +6861,9 @@ app.get('/api/sector-performance', async (req, res) => {
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-/* UI ko sirf summary chahiye (count/up/down/flat) — poori 1.6 MB 'all' list
-   har baar bhejne se page slow hota tha. Full list internal kaam ke liye
-   UNIVERSE.marketReport() mein waise hi rehti hai. */
+/* The UI only needs the summary (count/up/down/flat) - the full 1.6 MB 'all' list
+   sending it every time made the page slow. The full list is for internal work
+   stays in UNIVERSE.marketReport() anyway. */
 app.get('/api/market-report', async (req, res) => {
   try {
     const r = await swr('market-report-slim', 60 * 1000, async () => {
@@ -6686,8 +6939,8 @@ app.get('/api/scan', async (req, res) => {
 /* ------------------------------------------------------------------ */
 const BOOT_AT = Date.now();
 
-/* Last-resort guard: agar memory phir bhi bahut badh jaye to process khud exit kare,
-   watchdog use 20-40 second mein restart kar dega (page reload se jud jayega). */
+/* Last-resort guard: if memory still grows too much, let the process exit by itself,
+   the watchdog restarts it in 20-40 seconds (the page reconnects on reload). */
 setInterval(() => {
   const rssMB = process.memoryUsage().rss / 1048576;
   if (rssMB > 1100) {
@@ -6727,7 +6980,7 @@ app.get('/api/report/:file', (req, res) => {
   res.send('\ufeff' + r.html);
 });
 
-/* ---- NSE ke apne live endpoints (indices + poora option chain) ---- */
+/* ---- NSE's own live endpoints (indices + full option chain) ---- */
 app.get('/api/nse/probe', async (req, res) => {
   try { res.json(await NSE.probe()); } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -6756,7 +7009,7 @@ app.get('/api/nse/stocks', async (req, res) => {
 app.get('/api/nse/expiries', async (req, res) => {
   try { res.json(await NSE.optionExpiries(req.query.symbol)); } catch (e) { res.status(502).json({ error: e.message }); }
 });
-/* Poora live option chain: LTP, change, OI, change-in-OI, volume, IV, bid/ask. */
+/* Full live option chain: LTP, change, OI, change-in-OI, volume, IV, bid/ask. */
 app.get('/api/nse/optionchain', async (req, res) => {
   try {
     const symbol = String(req.query.symbol || req.query.underlying || 'NIFTY').toUpperCase();
@@ -6766,8 +7019,8 @@ app.get('/api/nse/optionchain', async (req, res) => {
   } catch (e) { res.status(502).json({ error: e.message, source: 'NSE' }); }
 });
 
-/* Fast live prices: har stock ka LTP (1-3 second freshness).
-   ?watch=RELIANCE,TCS — jo abhi screen par dikh rahe hain, wo sabse pehle. */
+/* Fast live prices: LTP for every stock (1-3 second freshness).
+   ?watch=RELIANCE,TCS - whatever is on screen right now comes first. */
 app.get('/api/prices/live', async (req, res) => {
   try {
     if (!global.__liveInitAt || Date.now() - global.__liveInitAt > 5 * 60 * 1000) {
@@ -6786,16 +7039,16 @@ app.get('/api/prices/live', async (req, res) => {
         } catch (e) { all = STOCKS.map(s => s.symbol); }
         LIVE.setUniverse(all, [...m.keys()], bseOnly);
       };
-      // Pehli baar await (warna universe khaali reh jayega); baad mein
-      // background mein refresh taaki 5-minute par 7-second stall na ho.
+      // First time await (otherwise the universe stays empty); afterwards
+      // refresh in the background so there is no 7-second stall every 5 minutes.
       if (first) await initFn(); else initFn().catch(() => {});
     }
     const w = String(req.query.watch || '').split(',')
       .map(s => s.trim().toUpperCase()).filter(Boolean).slice(0, 400);
     if (w.length) LIVE.setWatch(w);
     res.setHeader('cache-control', 'no-store');
-    // Sirf maange gaye (screen par dikh rahe) symbols bhejo — poora 3,800
-    // ka map har second bhejna mobile/Render bandwidth barbaad karta tha.
+    // Send only the requested (currently on screen) symbols - not the full 3,800
+    // sending the map every second wasted mobile/Render bandwidth.
     res.json({ at: Date.now(), rows: LIVE.prices(w), stats: LIVE.stats() });
   } catch (e) { res.status(500).json({ error: e.message, rows: [] }); }
 });
@@ -6808,7 +7061,7 @@ app.get('/api/options/underlyings', async (req, res) => {
     res.json({ exchange: String(req.query.ex || 'NSE').toUpperCase(), underlyings: list });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
-/* Live premiums / OI / greeks for one expiry (sirf Kite connected hone par). */
+/* Live premiums / OI / greeks for one expiry (only when Kite is connected). */
 app.get('/api/options/live', async (req, res) => {
   try {
     const underlying = String(req.query.underlying || '').toUpperCase();
@@ -6964,9 +7217,9 @@ async function cryptoBoard() {
     return { ok: true, at: Date.now(), source: 'yahoo', coins };
   });
   if (!board || board.source !== 'coingecko' || !Array.isArray(board.coins) || !board.coins.length) return board;
-  /* Light price tick: ~15 KB instead of 1 MB, refreshed every 45 seconds. */
+  /* Light price tick: ~15 KB instead of 1 MB, refreshed every 15 seconds. */
   try {
-    const light = await cached('crypto:board:px', 45 * 1000, async () => {
+    const light = await cached('crypto:board:px', 15 * 1000, async () => {
       const ids = board.coins.map(c => c.sym).filter(Boolean).join(',');
       const r = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=' + ids + '&vs_currencies=usd&include_24hr_change=true', {
         headers: { 'Accept': 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(15000)
@@ -7128,8 +7381,37 @@ async function cryptoTick() {
         // positions are booked at 23:30 IST (target / stop / trail / profit
         // lock still exit earlier when hit) and no new entry after 23:00 IST.
         const dailyExit = istMinute() >= CRYPTO_DAY_CUTOFF_MIN;
-        if (hit7 || hitTarget || hitStop || beHit || lockHit || trail || sig.exitPending || dailyExit) {
-          const why = sig.exitReason || (hit7 ? 'PROFIT 7% BOOKED' : hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : beHit ? 'BREAKEVEN EXIT (was up +3%, exited at cost)' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : trail ? 'TRAIL EXIT' : 'DAILY CLOSE 23:30 IST (no overnight hold)');
+        // AI EXIT MANAGER for crypto: every configured AI is asked whether to
+        // book an early 1-2% profit on weakening momentum or cut a loss early.
+        let aiExitC = false, aiNoteC = '';
+        if (!(hit7 || hitTarget || hitStop || beHit || lockHit || trail || sig.exitPending || dailyExit) &&
+            aiExitDue(sig, pct)) {
+          try {
+            const heldC = sig.at ? (Date.now() - sig.at) / 60000 : 0;
+            const adv = await AI.exitAdvice({
+              kind: 'CRYPTO', symbol: sig.short, side: sig.side === 'BUY' ? 'LONG' : 'SHORT',
+              entry: sig.entry, price: px, pct, peakPct, giveBack: Math.max(0, giveBack),
+              stop: sig.stop, target: sig.target, heldMin: heldC,
+              momentum: aiExitMomentum('crypto spot 24x7' + (sig.name ? ' · ' + sig.name : ''), pct, peakPct, giveBack, heldC, sig),
+              note: 'Crypto spot, no leverage, same-day close at 23:30 IST.'
+            });
+            sig.aiExitAt = Date.now();
+            sig.aiExitLast = {
+              at: Date.now(), action: adv.action, confidence: adv.confidence, note: adv.note, reason: adv.reason || '',
+              votes: (adv.votes || []).map(v => ({ name: v.name, ok: !!v.ok, action: v.action, confidence: v.confidence, reason: v.reason || '', error: v.error || '' }))
+            };
+            if (adv.available) {
+              cryptoLog('CRYPTO AI EXIT CHECK ' + sig.short + ': ' + adv.note + (adv.reason ? ' — ' + adv.reason : ''));
+              if (adv.action === 'EXIT') {
+                aiExitC = true;
+                aiNoteC = adv.note + (adv.reason ? ' · ' + adv.reason : '');
+                cryptoLog('CRYPTO AI EXIT VOTES ' + sig.short + ' — ' + (adv.votes || []).filter(v => v.ok).map(v => v.name + ' ' + v.action + ' ' + v.confidence + '%' + (v.reason ? ' (' + v.reason + ')' : '')).join(' · ').slice(0, 420));
+              }
+            }
+          } catch (e) { sig.aiExitAt = Date.now(); }
+        }
+        if (hit7 || hitTarget || hitStop || beHit || lockHit || trail || sig.exitPending || dailyExit || aiExitC) {
+          const why = sig.exitReason || (hit7 ? 'PROFIT 7% BOOKED' : aiExitC ? 'AI EARLY EXIT (' + aiNoteC + ')' : hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : beHit ? 'BREAKEVEN EXIT (was up +3%, exited at cost)' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : trail ? 'TRAIL EXIT' : 'DAILY CLOSE 23:30 IST (no overnight hold)');
           let closed = true;
           if (sig.real) {
             closed = false;
@@ -7299,7 +7581,7 @@ async function cryptoTick() {
           quoteAmt = Math.min(quoteAmt, Math.floor(maxQuote * 100) / 100);
           const minQuote = qCcy === 'INR' ? 100 : 2;
           if (quoteAmt < minQuote) {
-            cryptoLog('CRYPTO SKIP ' + best.short + ' · AI limit ₹' + Math.round(capInr) + ' me se stocks ₹' + Math.round(stockUsed) + ' use kar rahe hain, crypto ke liye free sirf ₹' + Math.round(freeInr) + ' — naya crypto trade nahi.');
+            cryptoLog('CRYPTO SKIP ' + best.short + ' · of the AI limit ₹' + Math.round(capInr) + ', stocks are using ₹' + Math.round(stockUsed) + ', so only ₹' + Math.round(freeInr) + ' is free for crypto - no new crypto trade.');
             best = null;
           }
         }
@@ -7318,7 +7600,7 @@ async function cryptoTick() {
         cryptoLog('CRYPTO SIGNAL ' + best.signal.side + ' ' + best.short + ' @ $' + best.signal.entry + ' · stop $' + best.signal.stop + ' · target $' + best.signal.target + ' · conf ' + best.signal.conf + '% · size ' + (qCcy === 'INR' ? '₹' : '') + quoteAmt + (qCcy === 'INR' ? '' : ' ' + qCcy) + (CX.autoReady() ? '' : ' (analysis only)'));
         if (CX.autoReady()) {
           if (best.signal.side === 'BUY') {
-            // Exchange cash check before a real buy: "PAISE NAHI HAIN" if empty.
+            // Exchange cash check before a real buy: "NO CASH" if empty.
             let cashOk = true;
             try {
               let bals = CX.status().balances;
@@ -7327,10 +7609,10 @@ async function cryptoTick() {
                 const free = Number(bals.quoteFree) || 0;
                 if (!(free > 0)) {
                   cashOk = false; sig.cashBlocked = true;
-                  cryptoLog('PAISE NAHI HAIN — ' + CX.exchangeLabel() + ' account me ' + (qCcy === 'INR' ? '₹' : '') + '0 ' + qCcy + ' balance hai, ' + best.short + ' ka real order nahi bheja. Exchange me paise daalo.');
+                  cryptoLog('NO CASH — ' + CX.exchangeLabel() + ' account has ' + (qCcy === 'INR' ? '₹' : '') + '0 ' + qCcy + ' balance, real order for ' + best.short + ' was not sent. Add money to the exchange.');
                 } else if (free + 0.0001 < quoteAmt) {
                   cashOk = false; sig.cashBlocked = true;
-                  cryptoLog('PAISE KAM HAIN — ' + best.short + ' order needs ' + qCcy + ' ' + quoteAmt + ' but ' + CX.exchangeLabel() + ' balance is ' + qCcy + ' ' + free.toFixed(2) + '. No real order sent.');
+                  cryptoLog('LOW CASH — ' + best.short + ' order needs ' + qCcy + ' ' + quoteAmt + ' but ' + CX.exchangeLabel() + ' balance is ' + qCcy + ' ' + free.toFixed(2) + '. No real order sent.');
                 }
               }
             } catch (e) { /* balance unreadable: the exchange still rejects an unfunded order */ }
@@ -7392,6 +7674,7 @@ function stmtHoldText(min) {
 }
 function stmtReason(text) {
   const s = String(text || '');
+  if (/AI EARLY EXIT/.test(s)) return 'AI EARLY EXIT (profit booked / loss cut)';
   if (/7% PROFIT/.test(s)) return '7% PROFIT BOOKED';
   if (/PROFIT LOCK/.test(s)) return 'PROFIT LOCK EXIT';
   if (/TARGET HIT/.test(s)) return 'TARGET HIT';
@@ -8270,7 +8553,7 @@ async function selfEvolve() {
     const w = ev.winner;
     if (!w) {
       selfLog('AI EVOLUTION SABHA: ' + (ev.proposals || []).length + ' idea(s) from ' + (ev.answered || 0) + ' AI(s), no winning vote — nothing applied');
-      try { autoLog('AI EVOLUTION: ' + (ev.proposals || []).length + ' proposal(s), no winning vote — kuch apply nahi hua.'); } catch (e2) { /* ignore */ }
+      try { autoLog('AI EVOLUTION: ' + (ev.proposals || []).length + ' proposal(s), no winning vote - nothing applied.'); } catch (e2) { /* ignore */ }
       evolveSave();
       return ev;
     }
@@ -8681,9 +8964,9 @@ process.on('unhandledRejection', (e) => {
   console.error('[unhandledRejection]', e && e.stack ? e.stack : e);
 });
 
-/* Boot ke baad important APIs background mein warm karo, taaki pehla
-   click 3-6 second ke cold wait par na jaye. 3 ke batch mein parallel,
-   taaki 11 endpoints ~10 second mein warm ho jayein (sequential 40s lagta tha). */
+/* Warm the important APIs in the background after boot, so the first
+   click doesn't hit a 3-6 second cold wait. Batches of 3 in parallel,
+   so 11 endpoints warm up in ~10 seconds (sequential took 40s). */
 function prewarm(port) {
   if (process.env.STOCKRADAR_PREWARM === '0') return;
   const paths = ['/api/prices/live?watch=RELIANCE,TCS,HDFCBANK,INFY,SBIN,ITC',
@@ -8703,9 +8986,9 @@ function prewarm(port) {
   setTimeout(next, 2000);
 }
 
-/* Cloud (Render) par chalte hi apna public URL link board par publish karo,
-   taaki GitHub Pages portal seedha cloud site khole — PC off ho to bhi.
-   Local PC par watchdog tunnel URL publish karta hai. */
+/* On the cloud (Render), publish our public URL on the link board as soon as we run,
+   so the GitHub Pages portal opens the cloud site directly - even when the PC is off.
+   on the local PC the watchdog publishes the tunnel URL. */
 function publishCloudLink() {
   const railway = String(process.env.RAILWAY_PUBLIC_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
   const space = String(process.env.SPACE_HOST || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
@@ -8742,7 +9025,16 @@ function start(port = PORT) {
     prewarm(realPort);
     publishCloudLink();
   });
-  // hung request/connection se event loop block na ho
+  // A duplicate instance must die instead of lingering as a zombie that
+  // holds nothing: the uncaughtException handler would otherwise keep it alive.
+  srv.on('error', (e) => {
+    if (e && e.code === 'EADDRINUSE') {
+      console.error('Port ' + port + ' is already in use - another Stock Radar instance is running. Exiting this duplicate.');
+      process.exit(1);
+    }
+    console.error('Server error:', (e && e.message) || e);
+  });
+  // Do not let a hung request/connection block the event loop
   srv.requestTimeout = 60 * 1000;
   srv.headersTimeout = 20 * 1000;
   srv.keepAliveTimeout = 65 * 1000;

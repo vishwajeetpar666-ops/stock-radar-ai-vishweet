@@ -1,19 +1,19 @@
 /* ====================================================================
-   FAST LIVE PRICES  (har stock ka LTP, 1-5 second freshness)
+   FAST LIVE PRICES  (LTP for every stock, 1-5 second freshness)
 
-   NSE ka bulk snapshot (equity-stock-indices) sirf ~1 minute par refresh
-   hota hai. Isliye yahan ek rotating poller hai jo Groww ke public
-   live-price endpoint se per-symbol LTP leta hai — wahi feed jo unki app
-   par har tick par chalta hai (~60-150 ms per symbol).
+   NSE's bulk snapshot (equity-stock-indices) refreshes only ~every minute
+   is. So here is a rotating poller that takes the per-symbol LTP from Groww's public
+   live-price endpoint - the same feed that runs on their app
+   on every tick (~60-150 ms per symbol).
 
    Design:
-   - "Tez lane"  = NIFTY 500 + Smallcap/IPO ke symbols (sabse zyada traded).
-   - "Dheemi lane" = poora NSE universe (baaki 3000+ naam).
-   - Har cycle mein SABSE PURANE data wale symbols pehle uthaye jaate hain,
-     isliye koi bhi stock zyada der bina tick ke nahi rehta.
-   - Token-bucket rate limit: request rate kabhi RPS se zyada nahi jaata,
-     isliye Groww throttle nahi karta (throttle par khud rate gir jaata hai).
-   - 404 mila symbol yaad rakh liya jaata hai (Groww par nahi hai).
+   - "fast lane" = NIFTY 500 + Smallcap/IPO symbols (most traded).
+   - "Slow lane" = the whole NSE universe (the remaining 3000+ names).
+   - In each cycle, symbols with the OLDEST data are fetched first,
+     so no stock stays long without a tick.
+   - Token-bucket rate limit: the request rate never exceeds the RPS,
+     so Groww does not throttle us (on throttle the rate drops by itself).
+   - A 404 marks the symbol as remembered (not available on Groww).
    ==================================================================== */
 'use strict';
 
@@ -21,14 +21,14 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const BASE = 'https://groww.in/v1/api/stocks_data/v1/tr_live_prices/exchange/NSE/segment/CASH/';
 
 const map = new Map();      // SYMBOL -> { p, pct, c, o, h, l, pc, v, at }
-const skip = new Set();     // Groww (NSE) par na milne wale symbols
-const bseSkip = new Set();  // Yahoo spark (BSE) par na milne wale symbols
-const errs = {};            // diagnostics: kaunsi error kitni baar
+const skip = new Set();     // symbols not found on Groww (NSE)
+const bseSkip = new Set();  // symbols not found on Yahoo spark (BSE)
+const errs = {};            // diagnostics: which error occurred how many times
 
-let watch = new Map();      // SYMBOL -> wo screen par kab dikha tha (sabse tez lane)
-let top = [];               // tez lane
-let rest = [];              // dheemi lane
-let bseOnly = new Set();    // sirf BSE-listed symbols (Groww par NSE nahi milta)
+let watch = new Map();      // SYMBOL -> when it was last on screen (fastest lane)
+let top = [];               // fast lane
+let rest = [];              // slow lane
+let bseOnly = new Set();    // BSE-listed only symbols (not on Groww/NSE)
 let bseQueue = [];
 let bseCursor = 0;
 let bseRunning = false;
@@ -36,10 +36,10 @@ let bseLast = 0;
 const bseMiss = new Map();
 let running = false;
 let lastUse = 0;
-let rps = 80;               // current rate (token bucket) — auto-tune hota hai
-let maxRps = 170;           // ceiling (Groww ~200 rps tak aaram se deta hai)
-let minRps = 8;             // floor (throttle hone par bhi chalta rahe)
-let conc = 14;              // ek waqt mein kitne request
+let rps = 80;               // current rate (token bucket) - auto-tuned
+let maxRps = 170;           // ceiling (Groww comfortably serves ~200 rps)
+let minRps = 8;             // floor (keep running even when throttled)
+let conc = 14;              // concurrent requests at a time
 let inflight = 0;
 let okRun = 0, errRun = 0;
 
@@ -52,8 +52,8 @@ function marketOpen() {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-/* Priority: NSE ke bulk snapshot wale symbols pehle, phir baaki universe.
-   BSE-only symbols alag (Yahoo spark) batch lane par jaate hain. */
+/* Priority: NSE bulk-snapshot symbols first, then the rest of the universe.
+   BSE-only symbols go on a separate batch lane (Yahoo spark). */
 function setUniverse(all, priority, bse) {
   bseOnly = new Set((bse || []).map(s => String(s).toUpperCase()).filter(Boolean));
   bseQueue = [...bseOnly];
@@ -65,8 +65,8 @@ function setUniverse(all, priority, bse) {
   rest = slow;
 }
 
-/* BSE-only stocks: Yahoo spark ek request mein 20 symbols tak deta hai
-   (Groww par BSE price nahi milti). 20-20 ka batch, ~4-5 request/second. */
+/* BSE-only stocks: Yahoo spark returns up to 20 symbols per request
+   (Groww does not provide BSE prices). Batches of 20, ~4-5 requests/second. */
 const BSE_BATCH = 20;
 async function fetchBseBatch(syms) {
   if (!syms.length) return;
@@ -86,8 +86,8 @@ async function fetchBseBatch(syms) {
         if (n >= 4) bseSkip.add(sym);
         continue;
       }
-      // fulldayPrice Yahoo ka latest price hai (kuch symbols mein close array
-      // ke aakhir mein null hota hai). Fallback: last non-null close.
+      // fulldayPrice is Yahoo's latest price (for some symbols the close array
+      // ends with null). Fallback: last non-null close.
       let p = Number(v.fulldayPrice);
       if (!Number.isFinite(p) || p <= 0) {
         const closes = Array.isArray(v.close) ? v.close : [];
@@ -123,7 +123,7 @@ async function bseLoop() {
     while (Date.now() - lastUse < 3 * 60 * 1000 && marketOpen() && bseQueue.length) {
       const now = Date.now();
       if (now - bseLast < 250) { await sleep(60); continue; }
-      // 1) screen par dikh rahe BSE stocks (sabse purane pehle), 2) round-robin baaki
+      // 1) BSE stocks on screen (oldest first), 2) round-robin the rest
       const age = s => { const q = map.get(s); return q ? now - q.at : 1e12; };
       const wl = [...watch.keys()].filter(s => bseOnly.has(s) && !bseSkip.has(s)).sort((a, b) => age(b) - age(a));
       const batch = wl.slice(0, BSE_BATCH);
@@ -137,8 +137,8 @@ async function bseLoop() {
       }
       if (!batch.length) { await sleep(150); continue; }
       bseLast = Date.now();
-      // Hard cap: agar Yahoo ek batch par atak jaye to loop 12s se zyada
-      // na ruke (warna BSE stocks minute-bhar update nahi hote).
+      // Hard cap: if Yahoo hangs on a batch, the loop must not wait
+      // more than 12s (otherwise BSE stocks stay a minute without updates).
       await Promise.race([
         fetchBseBatch(batch),
         sleep(12000).then(() => { throw new Error('bse batch timeout'); })
@@ -148,8 +148,8 @@ async function bseLoop() {
 }
 
 async function fetchOne(sym) {
-  // BSE-only symbols Groww (NSE) par 404 dete hain — unhe yahan bhejo hi mat,
-  // warna NSE poller unhe skip list mein daal ke BSE lane bhi band kar deta hai.
+  // BSE-only symbols return 404 on Groww (NSE) - never send them there,
+  // otherwise the NSE poller puts them in the skip list and kills the BSE lane too.
   if (skip.has(sym) || bseOnly.has(sym)) return;
   inflight++;
   try {
@@ -188,7 +188,7 @@ async function fetchOne(sym) {
   }
 }
 
-/* Sabse purane data wale symbols chuno — jinhe zaroorat hai pehle. */
+/* Pick the symbols with the oldest data - the ones that need it most first. */
 function pick(n, pool) {
   if (n <= 0 || !pool.length) return [];
   const now = Date.now();
@@ -203,17 +203,17 @@ function pick(n, pool) {
   return scored.slice(0, n).map(x => x[1]);
 }
 
-/* UI batata hai kaun se symbol is waqt screen par dikh rahe hain —
-   unki price sabse pehle refresh hoti hai (~1-2 second). */
+/* The UI tells which symbols are on screen right now -
+   their price is refreshed first (~1-2 seconds). */
 function setWatch(list) {
   const now = Date.now();
-  // Merge: kai tabs/devices ki watchlists mil kar sabse pehle refresh hoti hain.
+  // Merge: watchlists from several tabs/devices are refreshed first together.
   for (const s of list || []) {
     const k = String(s).toUpperCase();
     if (k) watch.set(k, now);
   }
-  // Purane (10 minute se zyada dekhe nahi gaye) symbols hata do — warna
-  // scroll karte-karte watch list hazaaron tak badh jaati hai.
+  // Drop symbols not seen for over 10 minutes - otherwise the watch list
+  // grows to thousands while scrolling.
   for (const [k, t] of watch) if (now - t > 10 * 60 * 1000) watch.delete(k);
   lastUse = now;
   loop();
@@ -233,9 +233,9 @@ async function loop() {
       bucket.t = now;
       const room = Math.min(conc - inflight, Math.floor(bucket.n));
       if (room <= 0) { await sleep(25); continue; }
-      // 1) screen par dikh rahe stocks (watch) — sabse pehle
-      // 2) NSE bulk list (liquid naam) — baaki ka 75%
-      // 3) poora universe — jo bacha
+      // 1) stocks on screen (watch) - first
+      // 2) NSE bulk list (liquid names) - the other 75%
+      // 3) full universe — whatever is left
       const nowW = Date.now();
       for (const [s, ts] of watch) if (nowW - ts > 90 * 1000) watch.delete(s);
       const wl = [...watch.keys()].filter(s => !bseOnly.has(s));
@@ -249,7 +249,7 @@ async function loop() {
       bucket.n -= batch.length;
       await Promise.all(batch.map(fetchOne));
 
-      // auto-tune: error zyada to rate girao, sab theek to ceiling tak badhao
+      // auto-tune: more errors -> lower the rate, all good -> raise it to the ceiling
       if (errRun > Math.max(12, okRun / 8)) {
         rps = Math.max(minRps, Math.round(rps * 0.6));
         conc = Math.max(4, conc - 2);
@@ -264,7 +264,7 @@ async function loop() {
   } finally { running = false; }
 }
 
-/* UI ne poocha: agar loop band hai to chalu karo, aur map do. */
+/* The UI asked: if the loop is stopped, start it, and return the map. */
 function prices(only) {
   lastUse = Date.now();
   loop();

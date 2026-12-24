@@ -1,15 +1,15 @@
 /* ====================================================================
-   SIM SMS SENDER (aapke phone ke SIM se asli SMS)
+   SIM SMS SENDER (real SMS from your phone's SIM)
    --------------------------------------------------------------------
-   Do raste:
-   1) adb (USB debugging ON) - sabse bharosemand:
+   Two routes:
+   1) adb (USB debugging ON) - most reliable:
         adb shell am start -a android.intent.action.SENDTO \
           -d sms:<number> --es sms_body "<text>" --ez exit_on_sent true
-      Samsung Messages asli SMS bhejta hai (aapke SIM se).
-   2) Serial AT modem (COM port) - Auto Blocker OFF ho to:
+      Samsung Messages sends the actual SMS (from your SIM).
+   2) Serial AT modem (COM port) - when Auto Blocker is OFF:
         AT+CMGF=1, AT+CMGS="+91...", text, Ctrl+Z
 
-   Agar phone nahi juda to sendSms() saaf error deta hai. Kuch fake nahi.
+   If the phone is not connected, sendSms() returns a clear error. Nothing is faked.
    ==================================================================== */
 'use strict';
 

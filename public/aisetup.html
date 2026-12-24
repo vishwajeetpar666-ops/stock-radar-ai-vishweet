@@ -84,13 +84,13 @@
       <b>TrendSpider / Trade Ideas (Holly AI)</b> are paid platforms with no open API; they cannot be called from here.
     </p>
     <div class="guide">
-      <b>CLAUDE / GPT / GEMINI / GROK KO CHALU KARNE KA SABSE AASAN TARIKA:</b><br>
-      <b>1-CLICK:</b> neeche <b>CONNECT OPENROUTER (1-CLICK)</b> dabao → OpenRouter ka apna login page khulega → wahan apne Gmail se login/authorize karo → key apne aap save ho jayegi (Claude Fable 5.2 / Opus 5.5, GPT-6.3 Astra, Gemini 4 Neon, Grok 4.7, Llama models ke saath). App aapka password kabhi nahi dekhta.<br>
-      1) Ya <b>OpenRouter</b> ki key khud lo (<a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>) — usme Claude Fable 5.2 / Opus 5.5, GPT-6.3 Astra, Gemini 4 Neon / Carbon, Grok 4.7, Llama sab models hain; free models bhi hain. Model box me presets se jitne models chahiye tap karo (comma-separated) — ek key se kai AI voters chalenge.<br>
+      <b>THE EASIEST WAY TO TURN ON CLAUDE / GPT / GEMINI / GROK:</b><br>
+      <b>1-CLICK:</b> press <b>CONNECT OPENROUTER (1-CLICK)</b> below → OpenRouter's own login page opens → log in / authorize with your Gmail there → the key is saved automatically (with Claude Fable 5.2 / Opus 5.5, GPT-6.3 Astra, Gemini 4 Neon, Grok 4.7, Llama models). The app never sees your password.<br>
+      1) Or get an <b>OpenRouter</b> key yourself (<a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>) — it carries Claude Fable 5.2 / Opus 5.5, GPT-6.3 Astra, Gemini 4 Neon / Carbon, Grok 4.7 and all Llama models; free models too. In the model box tap as many models from the presets as you want (comma-separated) — one key runs several AI voters.<br>
       2) Ya alag-alag free keys lo: <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google Gemini (free)</a> · <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq (free)</a> · <a href="https://cloud.cerebras.ai/" target="_blank" rel="noopener">Cerebras (free)</a> · <a href="https://cloud.sambanova.ai/" target="_blank" rel="noopener">SambaNova (free)</a> · <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">Hugging Face (free)</a> · <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">GitHub Models (free PAT)</a>.<br>
-      3) <b>Anthropic Claude</b> ki apni key: <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com/settings/keys</a> (paid) — ya OpenRouter se Claude model chalao.<br>
-      Key paste karke <b>SAVE</b> dabao — app khud key test karke WORKING / ERROR dikha dega. Key save hote hi AI WORK ROUND (har 5 min) us AI ko stock + crypto + evolution me kaam par laga dega. Bina key koi AI kaam nahi kar sakta — key aapke apne account se hi aayegi, app khud account nahi banata.<br>
-      <b style="color:var(--red)">SAFETY:</b> Apna Gmail/ broker password ya OTP kabhi kisi ko na do — na AI ko, na kisi website ko. Ye app sirf API key leta hai; password/OTP kabhi nahi maangta.
+      3) <b>Anthropic Claude</b> with its own key: <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com/settings/keys</a> (paid) — or run a Claude model via OpenRouter.<br>
+      Paste the key and press <b>SAVE</b> — the app tests the key itself and shows WORKING / ERROR. As soon as a key is saved, the AI WORK ROUND (every 5 min) puts that AI to work on stock + crypto + evolution. Without a key no AI can work — the key comes from your own account, the app never creates accounts itself.<br>
+      <b style="color:var(--red)">SAFETY:</b> Never give your Gmail / broker password or OTP to anyone — not to an AI, not to any website. This app only takes API keys; it never asks for a password/OTP.
     </div>
 
     <div id="loginBox" class="hidden">
@@ -197,7 +197,8 @@
     huggingface: { url: 'https://huggingface.co/settings/tokens', label: 'GET FREE TOKEN' },
     github: { url: 'https://github.com/settings/tokens', label: 'GET FREE PAT' },
     cohere: { url: 'https://dashboard.cohere.com/api-keys', label: 'GET KEY' },
-    fireworks: { url: 'https://fireworks.ai/account/api-keys', label: 'GET KEY' }
+    fireworks: { url: 'https://fireworks.ai/account/api-keys', label: 'GET KEY' },
+    pollinations: { url: 'https://enter.pollinations.ai/', label: 'GET FREE KEY' }
   };
   var lastList = [];
 
@@ -298,10 +299,10 @@
       note('Saved: ' + id + ' — testing key…', 'note');
       return api('/api/ai/test', { id: id }).then(function (td) {
         if (out) { out.className = 'test ok'; out.textContent = '✓ WORKING: ' + td.name + ' (' + td.model + ') → ' + td.view + ' ' + td.confidence + '% · ' + (td.reason || ''); }
-        note('✓ ' + td.name + ' WORKING hai. AI WORK ROUND (har 5 min) ise stock + crypto + evolution me automatically kaam dega.', 'ok');
+        note('✓ ' + td.name + ' is WORKING. The AI WORK ROUND (every 5 min) will automatically give it work on stock + crypto + evolution.', 'ok');
       }).catch(function (te) {
         if (out) { out.className = 'test err'; out.textContent = 'Saved, but test failed: ' + te.message; }
-        note('Key saved, lekin test failed: ' + te.message + ' — key/model check karo ya doosri key try karo.', 'err');
+        note('Key saved, but the test failed: ' + te.message + ' — check the key/model or try another key.', 'err');
       });
     }).catch(function (e) {
       note('Save failed: ' + e.message, 'err');
@@ -325,7 +326,7 @@
   $('testAll').addEventListener('click', function () {
     var btn = $('testAll');
     var cfg = lastList.filter(function (p) { return p.configured; });
-    if (!cfg.length) { note('No AI key saved yet — pehle koi key daalo (free links upar guide me hain).', 'err'); return; }
+    if (!cfg.length) { note('No AI key saved yet — add a key first (free links are in the guide above).', 'err'); return; }
     btn.disabled = true;
     note('Testing ' + cfg.length + ' configured AI provider(s)…', 'note');
     var okN = 0, badN = 0, done = 0;
@@ -342,14 +343,14 @@
         done++;
         if (done === cfg.length) {
           btn.disabled = false;
-          note('TEST ALL done: ' + okN + ' working, ' + badN + ' failed. Working AIs ko AI WORK ROUND (har 5 min) stock + crypto + evolution me automatically kaam dega.', badN ? 'err' : 'ok');
+          note('TEST ALL done: ' + okN + ' working, ' + badN + ' failed. Working AIs get stock + crypto + evolution work automatically from the AI WORK ROUND (every 5 min).', badN ? 'err' : 'ok');
         }
       });
     });
   });
 
   $('orConnect').addEventListener('click', function () {
-    note('OpenRouter ke apne login page par le ja raha hoon — wahan login/authorize karo, key apne aap save ho jayegi.', 'note');
+    note('Taking you to OpenRouter\'s own login page — log in / authorize there and the key is saved automatically.', 'note');
     window.location.href = '/api/ai/openrouter/start';
   });
 
@@ -359,19 +360,19 @@
       var q = new URLSearchParams(location.search);
       var or = q.get('openrouter');
       if (or === 'connected') {
-        note('✓ OpenRouter connected (1-click)! Key save ho gayi — Claude + GPT + Gemini + Grok + Llama models ready. Ab test ho raha hai…', 'ok');
+        note('✓ OpenRouter connected (1-click)! Key saved — Claude + GPT + Gemini + Grok + Llama models ready. Testing now…', 'ok');
         var out = document.querySelector('[data-testout="openrouter"]');
         if (out) { out.className = 'test'; out.textContent = 'Testing OpenRouter…'; }
         api('/api/ai/test', { id: 'openrouter' }).then(function (td) {
           if (out) { out.className = 'test ok'; out.textContent = '✓ WORKING: ' + td.name + ' (' + td.model + ') → ' + td.view + ' ' + td.confidence + '% · ' + (td.reason || ''); }
-          note('✓ OpenRouter WORKING hai — Claude + GPT + Gemini + Grok + Llama sab AI WORK ROUND me stock + crypto + evolution par lag jayenge.', 'ok');
+          note('✓ OpenRouter is WORKING — Claude + GPT + Gemini + Grok + Llama will all join the AI WORK ROUND on stock + crypto + evolution.', 'ok');
         }).catch(function (te) {
           if (out) { out.className = 'test err'; out.textContent = 'Test failed: ' + te.message; }
-          note('OpenRouter key save hui lekin test failed: ' + te.message + ' — model/key check karo.', 'err');
+          note('OpenRouter key saved but the test failed: ' + te.message + ' — check the model/key.', 'err');
         });
         if (history.replaceState) history.replaceState(null, '', '/aisetup');
       } else if (or === 'error') {
-        note('OpenRouter connect nahi hua (cancel ya error). Dobara CONNECT OPENROUTER dabao ya key manually paste karo.', 'err');
+        note('OpenRouter was not connected (cancel or error). Press CONNECT OPENROUTER again or paste the key manually.', 'err');
         if (history.replaceState) history.replaceState(null, '', '/aisetup');
       }
     } catch (e) { /* ignore */ }

@@ -5,7 +5,7 @@
      waking up, last saved copy is shown immediately and refreshed by itself
      as soon as the server answers.
    - Live prices, login, trading and streaming endpoints are NEVER cached. */
-const VERSION = 'stockradar-v205';
+const VERSION = 'stockradar-v214';
 const SHELL_CACHE = VERSION;
 const DATA_CACHE = 'stockradar-data-v1';
 const SHELL = ['/', '/index.html', '/login.html', '/login.js', '/styles.css', '/app.js',
@@ -145,15 +145,52 @@ async function apiRespond(event, req, url) {
 
 async function navRespond(event, req, url) {
   const cache = await caches.open(SHELL_CACHE);
-  let target = '';
-  if (url.pathname === '/login.html' || url.pathname === '/login') target = '/login.html';
-  else if (url.pathname === '/aisetup.html' || url.pathname === '/aisetup') target = '/aisetup.html';
-  else if (url.pathname === '/' || url.pathname === '/index.html') target = '/index.html';
+  const p = url.pathname;
 
-  // Server-rendered pages (e.g. /mailsetup) aur unknown routes: pehle network,
-  // offline par app shell. Warna mail setup page ki jagah app khul jata tha.
-  if (!target) {
+  // Root and login: the server decides what "/" shows (login page), so always go
+  // to the network first. Only when offline fall back to the saved login page.
+  if (p === '/' || p === '/login' || p === '/login.html') {
+    try {
+      const res = await fetch(req, { cache: 'no-store' });
+      if (res && res.ok) {
+        const ct = res.headers.get('content-type') || '';
+        if (p !== '/' && ct.indexOf('text/html') !== -1) cache.put('/login.html', res.clone()).catch(() => {});
+      }
+      return res;
+    } catch (err) {
+      const fb = (await cache.match('/login.html')) || (await cache.match('/'));
+      if (fb) return fb;
+      return new Response('<h1>Stock Radar</h1><p>Opening… please check your internet connection.</p>',
+        { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    }
+  }
+
+  // AI setup page: always fresh from network, app shell when offline.
+  if (p === '/aisetup' || p === '/aisetup.html') {
     try { return await fetch(req, { cache: 'no-store' }); }
+    catch (err) {
+      const fb = (await cache.match('/aisetup.html')) || (await cache.match('/index.html'));
+      if (fb) return fb;
+      return new Response('<h1>Stock Radar</h1><p>Opening… please check your internet connection.</p>',
+        { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    }
+  }
+
+  // App shell: stale-while-revalidate so it opens in the same frame and updates quietly.
+  if (p === '/index.html') {
+    const cached = (await cache.match('/index.html')) || (await cache.match('/'));
+    const net = fetch(req, { cache: 'no-store' }).then(res => {
+      if (res && res.ok) {
+        const ct = res.headers.get('content-type') || '';
+        if (ct.indexOf('text/html') !== -1) cache.put('/index.html', res.clone()).catch(() => {});
+      }
+      return res;
+    });
+    if (cached) {
+      event.waitUntil(net.catch(() => {}));
+      return cached;
+    }
+    try { return await net; }
     catch (err) {
       const fb = await cache.match('/index.html');
       if (fb) return fb;
@@ -162,23 +199,10 @@ async function navRespond(event, req, url) {
     }
   }
 
-  const cached = (await cache.match(target, { ignoreSearch: true })) || await cache.match('/index.html');
-  const net = fetch(req, { cache: 'no-store' }).then(res => {
-    if (res && res.ok && target !== '/aisetup.html') {
-      const ct = res.headers.get('content-type') || '';
-      if (ct.indexOf('text/html') !== -1) cache.put(target, res.clone()).catch(() => {});
-    }
-    return res;
-  });
-
-  if (cached) {
-    // Stale-while-revalidate: app opens in the same frame; fresh shell lands for next open.
-    event.waitUntil(net.catch(() => {}));
-    return cached;
-  }
-  try {
-    return await net;
-  } catch (err) {
+  // Server-rendered pages (e.g. /mailsetup) and unknown routes: network first,
+  // app shell when offline. Otherwise the app opened instead of the mail setup page.
+  try { return await fetch(req, { cache: 'no-store' }); }
+  catch (err) {
     const fb = await cache.match('/index.html');
     if (fb) return fb;
     return new Response('<h1>Stock Radar</h1><p>Opening… please check your internet connection.</p>',
@@ -243,7 +267,7 @@ async function fillShell(diag) {
     const keys = await caches.keys();
     prev = keys.filter(k => k.startsWith('stockradar-') && k !== SHELL_CACHE && k !== DATA_CACHE);
   } catch (e) { /* none */ }
-  // Sirf missing files bharo: install ke baad activate bhi adhura shell heal kar deta hai.
+  // Fill only missing files: after install, activate also heals an incomplete shell.
   const queue = [];
   for (const u of SHELL) {
     try { if (!(await cache.match(u))) queue.push(u); } catch (e) { queue.push(u); }
@@ -290,7 +314,7 @@ self.addEventListener('activate', event => {
         .map(k => caches.delete(k)));
     } catch (e) { /* ignore */ }
     try { await self.clients.claim(); } catch (e) { /* ignore */ }
-    // Adhura shell (jaise caches clear hone ke baad) chup-chaap poora kar do.
+    // An incomplete shell (e.g. after caches were cleared) is quietly completed.
     try { await fillShell(null); } catch (e) { /* ignore */ }
   })());
 });

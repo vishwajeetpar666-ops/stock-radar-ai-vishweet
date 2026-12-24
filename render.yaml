@@ -3,23 +3,14 @@ services:
     name: stock-radar
     runtime: node
     plan: free
-    buildCommand: tar -xzf app.tar.gz && npm install --omit=dev
+    buildCommand: npm install --omit=dev
     startCommand: node server.js
-    healthCheckPath: /api/health
     envVars:
-      - key: OWNER_EMAIL
-        sync: false
-      - key: OWNER_MOBILE
-        sync: false
-      - key: OWNER_PASSWORD
-        sync: false
-      - key: SMTP_HOST
-        value: smtp.gmail.com
-      - key: SMTP_PORT
-        value: "465"
-      - key: SMTP_SECURE
-        value: "1"
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASS
-        sync: false
+      - key: NODE_ENV
+        value: production
+    # Render's free plan has no persistent disk. To keep sessions / Upstox
+    # token / ledger across restarts you need a paid instance with a disk:
+    # disk:
+    #   name: stock-radar-data
+    #   mountPath: /opt/render/project/src/data
+    #   sizeGB: 1

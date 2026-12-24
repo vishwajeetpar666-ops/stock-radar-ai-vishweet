@@ -66,7 +66,7 @@ button,input{font:inherit}button{cursor:pointer}a{color:inherit}
 .cta:hover{filter:brightness(1.06)}
 
 /* market tape */
-/* Teenon tapes header ke neeche chipki rehti hain - page scroll par nahi hatti. */
+/* All three tapes stay pinned under the header - they do not leave on page scroll. */
 .tape-sticky{position:sticky;top:58px;z-index:9;background:var(--bg)}
 .tape{height:34px;background:var(--pnl);border-bottom:1px solid var(--line);overflow:hidden;display:flex;align-items:center}
 .tape-track{display:inline-flex;gap:26px;white-space:nowrap;animation:run 70s linear infinite;padding-left:14px;flex:none;min-width:max-content;position:relative;z-index:1}
@@ -74,7 +74,7 @@ button,input{font:inherit}button{cursor:pointer}a{color:inherit}
 .tape-pin{display:flex;align-items:center;gap:16px;padding:0 12px 0 14px;border-right:1px solid var(--line);flex:none;white-space:nowrap;overflow:hidden;max-width:72vw;background:var(--pnl);position:relative;z-index:2}
 .tape-pin .tk{flex:none}
 .tape-pin .tk{font-size:10.5px}
-/* Index tape: naam saaf, numbers (price + %) yellow aur bade */
+/* Index tape: clear name, numbers (price + %) in yellow and bigger */
 .tape .tk{font-size:10.5px;font-weight:700}
 .tape .tk b,.tape .tk b.up,.tape .tk b.down{color:var(--acc);font-size:11.5px;font-weight:800;font-variant-numeric:tabular-nums}
 .tape2{height:28px;border-bottom:1px solid var(--line)}
@@ -135,7 +135,7 @@ button,input{font:inherit}button{cursor:pointer}a{color:inherit}
 .ex-tag.bse{background:rgba(252,213,53,.16);color:var(--acc)}
 .symbar .live-tm{margin-left:8px;display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:700;color:var(--grn);background:rgba(14,203,129,.1);padding:3px 8px;border-radius:6px}.symbar .live-tm b{font-weight:600;color:var(--mut);font-variant-numeric:tabular-nums}
 #candles{position:relative}
-/* chart draw fail ho to blank ke bajaye saaf message + retry */
+/* if the chart draw fails, show a clear message + retry instead of blank */
 .ch-err{position:absolute;inset:0;z-index:6;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:rgba(24,26,32,.88);color:var(--tx);text-align:center;padding:14px;font-size:11px}
 .ch-err b{color:var(--red);font-size:12px;letter-spacing:.4px}
 .ch-err button{background:var(--acc);color:#181A20;border:0;border-radius:6px;padding:6px 14px;font-weight:700;font-size:11px;cursor:pointer}
@@ -468,7 +468,7 @@ body[data-view="chart"] .top .search{display:none}
   .tape-track{animation-duration:70s}
   .drawer{width:min(300px,86vw);right:calc(-1 * min(300px,86vw))}
   .drawer.open{right:0}
-  /* phone: chat sidebar ke liye chart ko squeeze mat karo — stack karo */
+  /* phone: do not squeeze the chart for the chat sidebar - stack it */
   .grid{grid-template-columns:1fr;gap:10px}
   .grid aside.chat{position:static;top:auto;height:auto;min-height:260px;max-height:52vh;order:2}
   .tf button{padding:7px 12px;font-size:11px}
@@ -615,8 +615,8 @@ body.chart-full{overflow:hidden}
 #terminal.chart-full .tf button{padding:2px 6px;font-size:9.5px}
 #terminal.chart-full .pane-head{padding-bottom:5px;margin-bottom:5px;font-size:9.5px}
 #terminal.chart-full .chart-pane.ind-hidden .ind-toggles{display:none}
-/* fullscreen = sirf chart. Trade plan / analysis / news screen se hata do,
-   warna wahi 400px kha kar chart ko 0-height par dhakel dete the. */
+/* fullscreen = chart only. Remove the trade plan / analysis / news screen,
+   otherwise they ate those 400px and pushed the chart to 0 height. */
 #terminal.chart-full .vw-card,
 #terminal.chart-full .tp-card,
 #terminal.chart-full #indPanel,
@@ -749,7 +749,7 @@ body.sp-open{position:fixed;left:0;right:0;width:100%;overflow:hidden}
   #spReport .sp-report-head{display:none}
   #spReport .sp-report-body{overflow:visible;padding:0}
 }
-/* Share sheet: options sirf Share dabane par khulte hain */
+/* Share sheet: options open only when Share is pressed */
 .sp-share-sheet{position:fixed;inset:0;z-index:190;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center}
 .sp-share-sheet[hidden]{display:none!important}
 .sp-share-card{width:min(560px,100%);background:var(--bg);border:1px solid var(--line);border-radius:14px 14px 0 0;padding:12px 14px 18px;box-shadow:0 -10px 40px rgba(0,0,0,.5)}
@@ -1002,7 +1002,7 @@ body.sp-open{position:fixed;left:0;right:0;width:100%;overflow:hidden}
 
 
 
-/* ALL HEADINGS YELLOW (chhote se bade tak har heading) */
+/* ALL HEADINGS YELLOW (every heading, small to large) */
 h1, h2, h3, h4, h5,
 .sec-title,
 .pane-head,
@@ -1119,7 +1119,7 @@ h1, h2, h3, h4, h5,
 .instant-banner b{color:#FCD535}
 @media(max-width:760px){ .instant-banner{bottom:74px;font-size:11px;padding:8px 12px} }
 
-/* AI DESK · chart ke andar 8 deshon ke analysts + Vishwajeet */
+/* AI DESK · analysts from 8 countries inside the chart + Vishwajeet */
 .desk-chips{display:flex;gap:4px;flex-wrap:wrap;padding:6px 8px 0;background:var(--pnl);border-top:1px solid var(--line);flex:0 0 auto}
 .desk-chips button{background:var(--pnl2);border:1px solid var(--line);color:var(--mut);border-radius:12px;padding:3px 8px;font-size:9px;font-weight:700;line-height:1.5}
 .desk-chips button:hover{color:var(--acc);border-color:var(--acc)}
@@ -1160,10 +1160,10 @@ h1, h2, h3, h4, h5,
 
 /* ==================================================================
    PREMIUM UI LAYER (v146) — depth, glow, motion, polish.
-   Sirf visual; koi layout/behaviour change nahi.
+   Visual only; no layout/behaviour change.
    ================================================================== */
 
-/* 1) Page depth: halka radial glow top par, taaki flat na lage */
+/* 1) Page depth: a light radial glow at the top so it does not look flat */
 body[data-theme="dark"]{
   background:
     radial-gradient(1100px 420px at 18% -8%, rgba(252,213,53,.055), transparent 60%),

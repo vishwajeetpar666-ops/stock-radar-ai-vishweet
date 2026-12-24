@@ -38,7 +38,8 @@
     oauth: null,
     busy: false, started: false, timer: null, reauthed: false,
     gateStep: 'login', challenge: '', gateChannels: null, gateNote: '',
-    gateFallback: '', gateMobileFallback: '', gateCreds: null, gateExp: 0, gateTimer: null
+    gateFallback: '', gateMobileFallback: '', gateCreds: null, gateExp: 0, gateTimer: null,
+    gateStage: 1, gateResChallenge: '', gateResChannels: null, gateResFallback: ''
   };
 
   const money = n => (n == null || !isFinite(n)) ? '—' : '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -58,7 +59,7 @@
         body: JSON.stringify(body || {})
       });
     } catch (e) {
-      // Free cloud plan pehli request par jaagta hai (~30-60s); tab connection fail ho sakta hai.
+      // The free cloud plan wakes on the first request (~30-60s); the connection may fail until then.
       const err = new Error('Cannot reach the server. Check your internet, or wait 30 seconds and try again (the free cloud app may be waking up).');
       err.code = 'NETWORK';
       throw err;
@@ -82,7 +83,7 @@
     box.dataset.built = '1';
     box.innerHTML = `
       <div class="tr-card wide" id="trGate">
-        <div class="tr-h">CONFIRM PASSWORD <span class="sp"></span><em>trading tab lock</em></div>
+        <div class="tr-h"><span id="trGateTitle">MOBILE OTP LOGIN</span> <span class="sp"></span><em id="trGateSub">trading tab lock</em></div>
         <div id="trGateBody"></div>
       </div>
 
@@ -244,10 +245,24 @@
     });
     const body = $('trGateBody');
     if (!body || !locked) return;
-    const sig = T.gateStep + ':' + (T.challenge || '') + ':' + (authed ? 'a' : 'n') + ':' + (T.oauth ? T.oauth.broker + T.oauth.res + (T.oauth.why || '') : '');
+    const titles = {
+      login: ['MOBILE OTP LOGIN', 'trading tab lock'],
+      pass: ['PASSWORD LOGIN', 'trading tab lock'],
+      otp: ['ENTER OTP', 'trading tab lock'],
+      reset: ['RESET PASSWORD', 'mobile OTP verification'],
+      email: ['CHANGE EMAIL ID', 'mobile OTP verification']
+    };
+    const tt = titles[T.gateStep] || titles.login;
+    const gt = $('trGateTitle'), gs = $('trGateSub');
+    if (gt) gt.textContent = tt[0];
+    if (gs) gs.textContent = tt[1];
+    const sig = T.gateStep + ':' + (T.gateStage || '') + ':' + (T.challenge || '') + ':' + (authed ? 'a' : 'n') + ':' + (T.oauth ? T.oauth.broker + T.oauth.res + (T.oauth.why || '') : '');
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     if (T.gateStep === 'otp') gateOtpUI(body);
+    else if (T.gateStep === 'pass') gatePassUI(body, authed);
+    else if (T.gateStep === 'reset') gateResetUI(body);
+    else if (T.gateStep === 'email') gateEmailUI(body);
     else gateLoginUI(body, authed);
     const cp = $('trGateCopyRedir');
     if (cp) cp.addEventListener('click', () => {
@@ -264,35 +279,223 @@
     }
   }
 
-  function gateLoginUI(body, authed) {
-    const countries = [['+91', 'India'], ['+1', 'USA'], ['+44', 'UK'], ['+971', 'UAE'], ['+61', 'Australia'], ['+65', 'Singapore'], ['+977', 'Nepal'], ['+92', 'Pakistan'], ['+880', 'Bangladesh'], ['+94', 'Sri Lanka']]
+  /* ---------- v206: CoinDCX-style mobile OTP gate ---------- */
+  function gateCountries() {
+    return [['+91', 'India'], ['+1', 'USA'], ['+44', 'UK'], ['+971', 'UAE'], ['+61', 'Australia'], ['+65', 'Singapore'], ['+977', 'Nepal'], ['+92', 'Pakistan'], ['+880', 'Bangladesh'], ['+94', 'Sri Lanka']]
       .map(([v, n]) => `<option value="${v}">${v} ${n}</option>`).join('');
+  }
+  function gateLoginUI(body, authed) {
     body.innerHTML = `
       ${oauthBanner()}
-      <div class="tr-note" style="margin-bottom:8px">${authed ? 'You are signed in. Enter your details once more to open Trading.' : 'Login required to use Trading.'}</div>
+      <div class="tr-note" style="margin-bottom:8px">${authed ? 'To open Trading enter your registered mobile - we will send a login OTP.' : 'Login required to use Trading · enter your registered mobile - we will send a login OTP.'}</div>
+      <label>Mobile number
+        <div class="tr-row"><select id="trGateCc">${gateCountries()}</select><input id="trGateMobile" inputmode="numeric" placeholder="10-digit mobile" autocomplete="tel"></div>
+      </label>
+      <button class="tr-btn" id="trGateBtn" type="button">GET OTP</button>
+      <div class="tr-row" style="margin-top:8px;gap:6px;flex-wrap:wrap">
+        <button class="tr-mini" id="trGatePassLink" type="button">Log in with password</button>
+        <button class="tr-mini" id="trGateResetLink" type="button">Forgot password?</button>
+        <button class="tr-mini" id="trGateEmailLink" type="button">Change email ID</button>
+      </div>
+      <div class="tr-note" id="trGateErr" style="color:var(--red)"></div>`;
+    $('trGateBtn').addEventListener('click', gateMobileLogin);
+    const mob = $('trGateMobile');
+    if (mob) mob.addEventListener('keydown', e => { if (e.key === 'Enter') gateMobileLogin(); });
+    if (mob) { try { mob.focus(); } catch (e) { /* ignore */ } }
+    const to = (step) => () => { T.gateStep = step; T.gateStage = 1; renderGate(); };
+    $('trGatePassLink').addEventListener('click', to('pass'));
+    $('trGateResetLink').addEventListener('click', to('reset'));
+    $('trGateEmailLink').addEventListener('click', to('email'));
+  }
+
+  /* Password login (alternative path) */
+  function gatePassUI(body, authed) {
+    body.innerHTML = `
+      ${oauthBanner()}
+      <div class="tr-note" style="margin-bottom:8px">${authed ? 'Open Trading with your password.' : 'Log in with your password.'}</div>
       <label>Email<input id="trGateEmail" type="email" autocomplete="username"></label>
       <label>Mobile number
-        <div class="tr-row"><select id="trGateCc">${countries}</select><input id="trGateMobile" inputmode="numeric" placeholder="10-digit mobile" autocomplete="tel"></div>
+        <div class="tr-row"><select id="trGateCc">${gateCountries()}</select><input id="trGateMobile" inputmode="numeric" placeholder="10-digit mobile" autocomplete="tel"></div>
       </label>
       <label>Password<input id="trGatePass" type="password" autocomplete="current-password"></label>
       <button class="tr-btn" id="trGateBtn" type="button">LOGIN</button>
+      <div class="tr-row" style="margin-top:7px;gap:6px;flex-wrap:wrap">
+        <button class="tr-mini" id="trGateBack2" type="button">← Back to OTP login</button>
+      </div>
       <div class="tr-note" id="trGateErr" style="color:var(--red)"></div>`;
     $('trGateBtn').addEventListener('click', gateLogin);
     ['trGateEmail', 'trGateMobile', 'trGatePass'].forEach(id => {
       const el = $(id);
       if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') gateLogin(); });
     });
+    $('trGateBack2').addEventListener('click', () => { T.gateStep = 'login'; renderGate(); });
+  }
+
+  /* Forgot password: mobile → OTP → new password */
+  function gateResetUI(body) {
+    const stage = T.gateStage || 1;
+    const sms = !!(T.gateResChannels && T.gateResChannels.sms);
+    const fb = T.gateResFallback || '';
+    body.innerHTML = `
+      ${oauthBanner()}
+      <div class="tr-note" style="margin-bottom:8px">FORGOT PASSWORD · enter your registered mobile - the OTP sets a new password.</div>
+      <label>Mobile number
+        <div class="tr-row"><select id="trGateCc">${gateCountries()}</select><input id="trGateMobile" inputmode="numeric" placeholder="10-digit mobile" autocomplete="tel"></div>
+      </label>
+      ${stage === 2 ? `
+        <label>OTP (email or authenticator)<input id="trGateOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="6 or 7 digits" autocomplete="one-time-code" value="${fb ? E(fb) : ''}"></label>
+        ${sms ? '<label>Mobile OTP (SMS)<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"></label>' : ''}
+        <label>New password<input id="trGateNewPass" type="password" autocomplete="new-password" placeholder="min 8 characters"></label>
+      ` : ''}
+      ${fb ? `<div class="tr-otp-fb">EMAIL/SMS NOT DELIVERED · OTP<b>${E(fb)}</b></div>` : ''}
+      <button class="tr-btn" id="trGateBtn" type="button">${stage === 2 ? 'SET NEW PASSWORD' : 'SEND OTP'}</button>
+      <div class="tr-row" style="margin-top:7px;gap:6px;flex-wrap:wrap">
+        <button class="tr-mini" id="trGateBack2" type="button">← Back to OTP login</button>
+        ${stage === 2 ? '<button class="tr-mini" id="trGateRestart" type="button">Resend OTP</button>' : ''}
+      </div>
+      <div class="tr-note" id="trGateErr" style="color:var(--red)"></div>`;
+    $('trGateBtn').addEventListener('click', gateResetStep);
+    $('trGateBack2').addEventListener('click', () => { T.gateStep = 'login'; T.gateStage = 1; renderGate(); });
+    const rs = $('trGateRestart');
+    if (rs) rs.addEventListener('click', () => { T.gateStage = 1; renderGate(); });
+  }
+
+  async function gateResetStep() {
+    const err = $('trGateErr');
+    const btn = $('trGateBtn');
+    if (btn) btn.disabled = true;
+    try {
+      if ((T.gateStage || 1) === 1) {
+        const cc = (($('trGateCc') || {}).value || '+91').replace(/\D/g, '');
+        const mobile = ((($('trGateMobile') || {}).value) || '').replace(/\D/g, '');
+        if (!mobile) throw new Error('Enter the mobile number.');
+        const r = await post('/api/auth/reset/start', { mobile: cc + mobile });
+        T.gateResChallenge = r.challenge;
+        T.gateResChannels = r.channels || {};
+        T.gateResFallback = r.fallbackOtp || '';
+        T.gateResNote = r.note || '';
+        T.gateStage = 2;
+        renderGate();
+      } else {
+        const otp = (($('trGateOtp') || {}).value || '').trim();
+        const mobileOtp = (($('trGateMobileOtp') || {}).value || '').trim();
+        const password = ($('trGateNewPass') || {}).value || '';
+        if (!/^\d{6,7}$/.test(otp)) throw new Error('Enter the full OTP.');
+        if (String(password || '').length < 8) throw new Error('The new password must be at least 8 characters.');
+        await post('/api/auth/reset/finish', { challenge: T.gateResChallenge, otp, mobileOtp, password });
+        T.gateStep = 'login'; T.gateStage = 1;
+        T.gateResChallenge = ''; T.gateResFallback = ''; T.gateResChannels = null;
+        renderGate();
+        const e2 = $('trGateErr');
+        if (e2) { e2.style.color = 'var(--grn)'; e2.textContent = '✓ Password changed! Now log in with your mobile.'; }
+      }
+    } catch (e) {
+      if (err) { err.style.color = 'var(--red)'; err.textContent = e.message; }
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  /* Change email ID: mobile → OTP → new email */
+  function gateEmailUI(body) {
+    const stage = T.gateStage || 1;
+    const sms = !!(T.gateResChannels && T.gateResChannels.sms);
+    const fb = T.gateResFallback || '';
+    body.innerHTML = `
+      ${oauthBanner()}
+      <div class="tr-note" style="margin-bottom:8px">CHANGE EMAIL ID · first verify your registered mobile (OTP), then the new email is set.</div>
+      <label>Mobile number
+        <div class="tr-row"><select id="trGateCc">${gateCountries()}</select><input id="trGateMobile" inputmode="numeric" placeholder="10-digit mobile" autocomplete="tel"></div>
+      </label>
+      ${stage === 2 ? `
+        <label>OTP (email or authenticator)<input id="trGateOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="6 or 7 digits" autocomplete="one-time-code" value="${fb ? E(fb) : ''}"></label>
+        ${sms ? '<label>Mobile OTP (SMS)<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"></label>' : ''}
+        <label>New email ID<input id="trGateNewEmail" type="email" placeholder="new@email.com"></label>
+      ` : ''}
+      ${fb ? `<div class="tr-otp-fb">EMAIL/SMS NOT DELIVERED · OTP<b>${E(fb)}</b></div>` : ''}
+      <button class="tr-btn" id="trGateBtn" type="button">${stage === 2 ? 'CHANGE EMAIL NOW' : 'SEND OTP'}</button>
+      <div class="tr-row" style="margin-top:7px;gap:6px;flex-wrap:wrap">
+        <button class="tr-mini" id="trGateBack2" type="button">← Back to OTP login</button>
+        ${stage === 2 ? '<button class="tr-mini" id="trGateRestart" type="button">Resend OTP</button>' : ''}
+      </div>
+      <div class="tr-note" id="trGateErr" style="color:var(--red)"></div>`;
+    $('trGateBtn').addEventListener('click', gateEmailStep);
+    $('trGateBack2').addEventListener('click', () => { T.gateStep = 'login'; T.gateStage = 1; renderGate(); });
+    const rs = $('trGateRestart');
+    if (rs) rs.addEventListener('click', () => { T.gateStage = 1; renderGate(); });
+  }
+
+  async function gateEmailStep() {
+    const err = $('trGateErr');
+    const btn = $('trGateBtn');
+    if (btn) btn.disabled = true;
+    try {
+      if ((T.gateStage || 1) === 1) {
+        const cc = (($('trGateCc') || {}).value || '+91').replace(/\D/g, '');
+        const mobile = ((($('trGateMobile') || {}).value) || '').replace(/\D/g, '');
+        if (!mobile) throw new Error('Enter the mobile number.');
+        const r = await post('/api/auth/email/start', { mobile: cc + mobile });
+        T.gateResChallenge = r.challenge;
+        T.gateResChannels = r.channels || {};
+        T.gateResFallback = r.fallbackOtp || '';
+        T.gateStage = 2;
+        renderGate();
+      } else {
+        const otp = (($('trGateOtp') || {}).value || '').trim();
+        const mobileOtp = (($('trGateMobileOtp') || {}).value || '').trim();
+        const newEmail = (($('trGateNewEmail') || {}).value || '').trim();
+        if (!/^\d{6,7}$/.test(otp)) throw new Error('Enter the full OTP.');
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(newEmail)) throw new Error('Enter a valid new email (example@email.com).');
+        await post('/api/auth/email/finish', { challenge: T.gateResChallenge, otp, mobileOtp, newEmail });
+        T.gateStep = 'login'; T.gateStage = 1;
+        T.gateResChallenge = ''; T.gateResFallback = ''; T.gateResChannels = null;
+        renderGate();
+        const e2 = $('trGateErr');
+        if (e2) { e2.style.color = 'var(--grn)'; e2.textContent = '✓ Email changed! Now log in with your mobile.'; }
+      }
+    } catch (e) {
+      if (err) { err.style.color = 'var(--red)'; err.textContent = e.message; }
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  /* Mobile OTP login (CoinDCX style): mobile → OTP → session */
+  async function gateMobileLogin() {
+    const err = $('trGateErr');
+    const cc = (($('trGateCc') || {}).value || '+91').replace(/\D/g, '');
+    const mobile = ((($('trGateMobile') || {}).value) || '').replace(/\D/g, '');
+    if (!mobile) { if (err) err.textContent = 'Enter the mobile number.'; return; }
+    const btn = $('trGateBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const creds = { mobile: cc + mobile };
+      const r = await post('/api/auth/otp/start', creds);
+      T.gateCreds = creds;   // kept in memory for resend
+      T.challenge = r.challenge;
+      T.gateChannels = r.channels || {};
+      T.gateNote = r.note || '';
+      T.gateFallback = r.fallbackOtp || '';
+      T.gateMobileFallback = r.fallbackMobileOtp || '';
+      T.gateExp = Date.now() + 10 * 60 * 1000;
+      T.gateStep = 'otp';
+      renderGate();
+    } catch (e) {
+      if (err) err.textContent = e.message;
+      if (btn) btn.disabled = false;
+    }
   }
 
   function gateOtpUI(body) {
     const sms = !!(T.gateChannels && T.gateChannels.sms);
+    const showMobile = sms || !!T.gateMobileFallback;
     const fb = T.gateFallback || '';
+    const otpLabel = sms ? 'Email OTP' : (T.gateChannels && T.gateChannels.email ? 'Email OTP (check your inbox)' : 'OTP (email or authenticator)');
     body.innerHTML = `
       ${oauthBanner()}
       <div class="tr-note" style="margin-bottom:8px">${E(T.gateNote || 'Enter the OTPs.')}</div>
       ${fb ? `<div class="tr-otp-fb">EMAIL/SMS NOT DELIVERED · OTP<b>${E(fb)}</b></div>` : ''}
-      <label>OTP (email or authenticator)<input id="trGateOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="6 or 7 digits" autocomplete="one-time-code" value="${fb ? E(fb) : ''}"></label>
-      ${sms ? '<label>Mobile OTP (SMS)<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"' + (T.gateMobileFallback ? ' value="' + E(T.gateMobileFallback) + '"' : '') + '></label>' : ''}
+      ${!sms && T.gateMobileFallback ? `<div class="tr-otp-fb">MOBILE OTP NOT DELIVERED · OTP<b>${E(T.gateMobileFallback)}</b></div>` : ''}
+      <label>${otpLabel}<input id="trGateOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="6 or 7 digits" autocomplete="one-time-code" value="${fb ? E(fb) : ''}"></label>
+      ${showMobile ? '<label>' + (sms ? 'Mobile OTP (SMS)' : 'Mobile OTP (shown on screen)') + '<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"' + (T.gateMobileFallback ? ' value="' + E(T.gateMobileFallback) + '"' : '') + '></label>' : ''}
       <button class="tr-btn" id="trGateBtn" type="button">VERIFY &amp; OPEN</button>
       <div class="tr-row" style="margin-top:7px;gap:6px;align-items:center">
         <button class="tr-mini" id="trGateResend" type="button">Resend OTP</button>
@@ -336,7 +539,7 @@
     try {
       const creds = { email, mobile: cc + mobile, password };
       const r = await post('/api/auth/login', creds);
-      T.gateCreds = creds;   // sirf memory mein (resend ke liye), kabhi save nahi hota
+      T.gateCreds = creds;   // memory only (for resend), never saved
       T.challenge = r.challenge;
       T.gateChannels = r.channels || {};
       T.gateNote = r.note || '';
@@ -357,7 +560,10 @@
     const btn = $('trGateResend');
     if (btn) btn.disabled = true;
     try {
-      const r = await post('/api/auth/login', T.gateCreds);
+      // v206: mobile-only creds → /api/auth/otp/start; password creds → /api/auth/login
+      const r = T.gateCreds.password
+        ? await post('/api/auth/login', T.gateCreds)
+        : await post('/api/auth/otp/start', { mobile: T.gateCreds.mobile });
       T.challenge = r.challenge;
       T.gateChannels = r.channels || {};
       T.gateNote = r.note || '';
@@ -924,7 +1130,7 @@
         <div><span>AI limit now</span><b>${money(cap)}</b></div>
         <div><span>Share of cash</span><b>${pct != null ? pct + '%' : '—'}</b></div>
       </div>
-      ${noCash ? `<div class="tr-note" style="margin-top:6px;color:var(--red)"><b>PAISE NAHI HAIN</b> — ${E(label)} account me ₹0 cash hai. Pehle broker account me paise daalo, tab hi AI trade lagega. Abhi koi order nahi jayega.</div>` : ''}
+      ${noCash ? `<div class="tr-note" style="margin-top:6px;color:var(--red)"><b>NO CASH</b> — ${E(label)} account has ₹0 cash. Add money to the broker account first, then AI trading can start. No order will be sent now.</div>` : ''}
       <div class="tr-note" style="margin-top:6px"><b>How much should the AI use?</b> Pick an amount — the AI will never use more than this limit. Each trade is sized by stop-loss risk (2% daily loss cap), and an order is skipped if broker cash is not enough.</div>
       <div class="tr-funds-quick">${quick}${allBtn}</div>
       <div class="tr-auto-grid" style="margin-top:6px">
@@ -1086,7 +1292,7 @@
     const crCan = !!(T.auth && T.auth.authenticated && T.reauthed);
     const crRosterRows = crAi.map(p => {
       const pill = p.configured ? '<span class="tr-pill on">READY</span>' : '<span class="tr-pill off">NO KEY</span>';
-      return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') + ' · votes on crypto too' : 'key nahi hai — /aisetup par daalo (free: Gemini, Groq, OpenRouter)'}</em></div>`;
+      return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') + ' · votes on crypto too' : 'no key — add one on /aisetup (free: Gemini, Groq, OpenRouter)'}</em></div>`;
     }).join('');
     const crVoteRows = crVotes.map(v => {
       const cls = v.view === 'BUY' ? 'on' : v.view === 'SELL' ? 'off' : 'warn';
@@ -1095,13 +1301,13 @@
     }).join('');
     const cryptoAiBlock = `<div class="cr-ai" style="margin-top:9px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)">
       <div class="br-sec">CRYPTO AI SABHA · EVERY AI BY NAME <small>${crCfg ? crCfg + ' AI connected' : 'no AI keys'}</small></div>
-      <div class="tr-note" style="margin-bottom:5px">Stock ki tarah crypto par bhi har configured AI ka naam yahan live dikhta hai. Crypto BUY se pehle sab AI 2 round debate karte hain (Round 1 alag vote, Round 2 ek doosre ko reply + final vote) — koi AI confirm na kare to trade block ho jaati hai.</div>
+      <div class="tr-note" style="margin-bottom:5px">Like stocks, every configured AI's name is shown live for crypto too. Before a crypto BUY all AIs debate for 2 rounds (Round 1 separate votes, Round 2 reply to each other + final vote) - if no AI confirms, the trade is blocked.</div>
       <div class="br-chips" style="margin-bottom:5px">${aiRosterChips(crAi)}</div>
       <div class="br-votes">${crRosterRows || '<div class="tr-empty">AI list loading…</div>'}</div>
       <div class="tr-actions" style="margin:6px 0">
         <button class="tr-btn ghost" id="trCryptoDebate" type="button"${crCan && !T.cryptoDebateBusy ? '' : ' disabled'}>${T.cryptoDebateBusy ? 'CRYPTO AI SABHA DEBATING…' : 'ASK ALL AIs NOW · CRYPTO DEBATE'}</button>
       </div>
-      ${crDb ? aiDebateBody(crDb) : (crVoteRows ? `<div class="br-votes">${crVoteRows}</div>` : `<div class="tr-note">${crCfg ? 'Abhi tak koi crypto AI debate save nahi hui — button dabao ya CRYPTO AUTO on karo.' : 'AI keys nahi hain — /aisetup par key daalo taaki saare AI crypto par bhi vote karein.'}</div>`)}
+      ${crDb ? aiDebateBody(crDb) : (crVoteRows ? `<div class="br-votes">${crVoteRows}</div>` : `<div class="tr-note">${crCfg ? 'No crypto AI debate saved yet - press the button or turn CRYPTO AUTO on.' : 'No AI keys - add a key on /aisetup so all AIs vote on crypto too.'}</div>`)}
       ${(() => {
         const w = T.selfUpd && T.selfUpd.aiWork;
         const rows = w && Array.isArray(w.rows) ? w.rows.filter(r => r.configured) : [];
@@ -1596,7 +1802,7 @@
     } else if (evo && evo.last && evo.last.available === false) {
       body = `<div class="tr-note">All AI calls failed last time — check keys/models on <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">/aisetup</a>. Nothing was applied.</div>`;
     } else {
-      body = `<div class="tr-note">${cfgN ? 'Abhi tak AI EVOLUTION SABHA nahi chali — button dabao ya 6-hour self-update me apne aap chalegi.' : 'AI keys nahi hain — /aisetup par key daalo (free: Google Gemini, Groq, OpenRouter) taaki saare AI ideas dein, discuss karein aur best idea chunein.'}</div>`;
+      body = `<div class="tr-note">${cfgN ? 'AI EVOLUTION SABHA has not run yet - press the button or it runs itself on the 6-hour self-update.' : 'No AI keys — add a key on /aisetup (free: Google Gemini, Groq, OpenRouter) so all AIs give ideas, discuss and pick the best one.'}</div>`;
     }
     const roadmap = (evo && Array.isArray(evo.roadmap)) ? evo.roadmap.slice(-6).reverse() : [];
     const roadmapBlock = roadmap.length ? `<div class="br-sec" style="margin-top:8px">ROADMAP · IDEAS THAT NEED THE NEXT CODE DEPLOY (advisory — NOT self-applied)</div>
@@ -1613,7 +1819,7 @@
       const need = [r.needsStock ? 'stock' : '', r.needsCrypto ? 'crypto' : '', r.needsEvolution ? 'evolution' : ''].filter(Boolean).join(' + ');
       const detail = hasTask
         ? r.tasks.join(' · ').slice(0, 220) + ' · last: ' + times + (need ? ' · next work round: ' + need : '')
-        : (r.lastError ? 'last error: ' + r.lastError + ' · key/model check karo /aisetup par' : 'Abhi koi task nahi — AI WORK ROUND (har 5 min) ise stock + crypto + evolution me kaam dega');
+        : (r.lastError ? 'last error: ' + r.lastError + ' · check the key/model on /aisetup' : 'No task yet - the AI WORK ROUND (every 5 min) will give it stock + crypto + evolution work');
       return `<div class="br-vote"><b>${E(r.name)}</b><span class="tr-pill ${pillCls}">${pillTxt}</span><em>${E(detail)}</em></div>`;
     }).join('') : '';
     const sched = (work && work.scheduler) || (su && su.aiWorkScheduler) || null;
@@ -1621,11 +1827,11 @@
       ? `<div class="tr-note" style="margin-bottom:5px"><b>Last AI WORK ROUND:</b> ${tm(sched.lastRun)}${sched.lastResult && sched.lastResult.ran ? ' — ' + E(sched.lastResult.ran.join(' · ').slice(0, 260)) : ''}</div>`
       : '';
     const workBlock = workRows ? `<div class="br-sec" style="margin-top:8px">EVERY AI AT WORK · STOCK + CRYPTO + EVOLUTION <small>${Math.max(0, Number(work.working) || 0)}/${Math.max(0, Number(work.configured) || 0)} working · auto every 5 min</small></div>
-      <div class="tr-note" style="margin-bottom:5px">Har configured AI ko teen jagah kaam milta hai: stock/option debate + AI search, crypto debate/search (24x7), aur AI evolution. <b>AI WORK ROUND har 5 minute</b> me khud dekhta hai kaun sa AI idle/stale hai aur use stock + crypto + evolution me kaam de deta hai — AI TRADE ya CRYPTO AUTO off ho tab bhi (sirf analysis, koi order nahi). Jo AI fail ho raha hai uska error yahan dikhta hai.</div>
+      <div class="tr-note" style="margin-bottom:5px">Every configured AI gets work in three places: stock/option debate + AI search, crypto debate/search (24x7), and AI evolution. <b>The AI WORK ROUND every 5 minutes</b> checks by itself which AI is idle/stale and gives it stock + crypto + evolution work - even when AI TRADE or CRYPTO AUTO is off (analysis only, no order). A failing AI shows its error here.</div>
       ${schedLine}
       <div class="br-votes">${workRows}</div>` : '';
     return `<div class="br-sec">AI EVOLUTION SABHA · SELF-UPDATE BY ALL AIs <small>every AI proposes · debates · votes · winner auto-applied safely</small></div>
-      <div class="tr-note" style="margin-bottom:5px"><b>Kaise kaam karta hai:</b> har configured AI se ek concrete improvement idea maangi jaati hai (safe tuning parameter, lesson, scan/crypto rule ya code-level idea). <b>Round 2</b> me sab ek doosre ke ideas padhte hain, reply karte hain aur best idea ko vote dete hain (accuracy-weighted). Jeetne wala idea agar runtime-safe hai to abhi apne aap apply ho jata hai (tuning / lesson / future prompts); jo idea code change maangta hai wo honestly roadmap me save hota hai — <b>app apna code khud rewrite ya GitHub par push nahi kar sakta</b>. Safety rules (stop-loss, daily loss cap, no leverage/derivatives, no guaranteed profit) AI kabhi override nahi kar sakta.</div>
+      <div class="tr-note" style="margin-bottom:5px"><b>How it works:</b> each configured AI is asked for one concrete improvement idea (safe tuning parameter, lesson, scan/crypto rule or code-level idea). In <b>Round 2</b> all read each other's ideas, reply, and vote for the best idea (accuracy-weighted). If the winning idea is runtime-safe it is applied right away by itself (tuning / lesson / future prompts); an idea that needs a code change is honestly saved to the roadmap - <b>the app cannot rewrite its own code or push to GitHub</b>. The AI can never override safety rules (stop-loss, daily loss cap, no leverage/derivatives, no guaranteed profit).</div>
       <div class="br-chips" style="margin-bottom:5px">${aiRosterChips(aiList || [])}</div>
       <div class="tr-actions" style="margin-bottom:6px">${btn} ${workBtn}</div>
       ${body}
@@ -1654,7 +1860,7 @@
       const noCan = !!(T.auth && T.auth.authenticated && T.reauthed);
       const noRoster = noAiList.map(p => {
         const pill = p.configured ? '<span class="tr-pill on">READY</span>' : '<span class="tr-pill off">NO KEY</span>';
-        return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') : 'key nahi hai — /aisetup par daalo (free: Gemini, Groq, OpenRouter)'}</em></div>`;
+        return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') : 'no key — add one on /aisetup (free: Gemini, Groq, OpenRouter)'}</em></div>`;
       }).join('');
       body.innerHTML = `<div class="tr-empty">The AI is waiting for the first market scan. It scans NSE + BSE automatically every 45 seconds during market hours (pre-market from 8:00 IST).</div>
         <div class="br-sec">AI SABHA — EVERY AI BY NAME <small>${noAiCfg ? noAiCfg + ' AI connected' : 'no AI keys'}</small></div>
@@ -1662,7 +1868,7 @@
         <div class="br-votes">${noRoster || '<div class="tr-empty">AI list loading…</div>'}</div>
         <div class="br-sec">AI SABHA — LIVE COMMITTEE DEBATE</div>
         <div class="tr-actions" style="margin-bottom:6px"><button class="tr-btn ghost" id="trAiDebate" type="button"${noCan && !T.aiDebateBusy ? '' : ' disabled'}>${T.aiDebateBusy ? 'AI SABHA DEBATING…' : 'ASK ALL AIs NOW · STOCK DEBATE'}</button></div>
-        ${noDb ? aiDebateBody(noDb) : `<div class="tr-note">${noAiCfg ? 'Market scan ka intezaar hai — jald hi AI SABHA debate shuru hogi.' : 'Pehle /aisetup par AI key daalo (free: Gemini, Groq, OpenRouter).'}</div>`}
+        ${noDb ? aiDebateBody(noDb) : `<div class="tr-note">${noAiCfg ? 'Waiting for the market scan - the AI SABHA debate will start soon.' : 'First add an AI key on /aisetup (free: Gemini, Groq, OpenRouter).'}</div>`}
         ${aiEvolutionBlock(noAiList, T.selfUpd, noCan)}
         <div class="tr-note" style="margin-top:7px">Engine: EMA 9/20/50/200 · Supertrend · MACD · RSI · Stochastic · Bollinger · ADX · ATR · OBV · volume surge · 20-bar breakout · 52-week high/low · relative strength vs NIFTY · candlestick patterns (hammer, engulfing, marubozu, stars) · news sentiment · sector strength · market regime · Vishwajeet model · backtest · learning from closed trades.</div>`;
       return;
@@ -1743,16 +1949,16 @@
       if (!p.configured) pill = '<span class="tr-pill off">NO KEY</span>';
       else if (sp) pill = sp.ok ? `<span class="tr-pill on">${E(sp.best || '—')} ${E(String(sp.confidence || 0))}%</span>` : '<span class="tr-pill warn">ERROR</span>';
       else pill = '<span class="tr-pill warn">READY</span>';
-      return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') : 'key nahi hai — /aisetup par daalo (free options: Gemini, Groq, OpenRouter)'}</em></div>`;
+      return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') : 'no key — add one on /aisetup (free options: Gemini, Groq, OpenRouter)'}</em></div>`;
     }).join('');
     const notApiRows = [
-      ['TradingAgents', 'open-source framework (GitHub) — API nahi, direct call nahi ho sakta'],
-      ['AI Hedge Fund', 'open-source framework (GitHub) — API nahi, direct call nahi ho sakta'],
-      ['TrendSpider', 'paid platform — public API nahi'],
-      ['Trade Ideas (Holly AI)', 'paid platform — public API nahi']
+      ['TradingAgents', 'open-source framework (GitHub) - no API, cannot be called directly'],
+      ['AI Hedge Fund', 'open-source framework (GitHub) - no API, cannot be called directly'],
+      ['TrendSpider', 'paid platform - no public API'],
+      ['Trade Ideas (Holly AI)', 'paid platform - no public API']
     ].map(([n, d]) => `<div class="br-vote"><b>${E(n)}</b><span class="tr-pill off">NOT CALLABLE</span><em>${E(d)}</em></div>`).join('');
     const voterBlock = `<div class="br-sec">AI SEARCH · LIVE VOTERS — STOCK + OPTION + CRYPTO</div>
-      <div class="tr-note" style="margin-bottom:5px">${aiCfg.length ? 'AI TRADE ON dabate hi ye sab AI apne aap se poochhe jate hain (stock, option aur crypto — dono taraf).' : 'Abhi ek bhi AI key nahi hai — isliye koi AI vote nahi ho raha. Neeche har AI ka status hai.'}</div>
+      <div class="tr-note" style="margin-bottom:5px">${aiCfg.length ? 'As soon as AI TRADE is ON, all these AIs are asked by themselves (stock, option and crypto - both sides).' : 'There is not a single AI key yet - so no AI is voting. Below is every AI\'s status.'}</div>
       <div class="br-votes">${voterRows}${notApiRows}</div>`;
     const aiStats = (b && b.aiStats && typeof b.aiStats === 'object') ? b.aiStats : {};
     const statRows = Object.keys(aiStats).map(id => {
@@ -1763,18 +1969,18 @@
       return `<div class="br-vote"><b>${E(nm)}</b><span class="tr-pill ${pillCls}">${s.n || 0} votes · ${s.winRate || 0}% right</span><em>weight ×${w.toFixed(2)} — ${s.n >= 5 ? 'used in AI consensus' : 'needs 5 closed trades to get a weight'}</em></div>`;
     }).join('');
     const trackBlock = `<div class="br-sec">AI TRACK RECORD — WHICH AI HAS BEEN RIGHT</div>
-      <div class="tr-note" style="margin-bottom:5px">Har closed trade ke baad app check karti hai ki kaun sa AI sahi tha. Jo AI zyada baar sahi hota hai uska vote zyada weight paata hai (×0.7–×1.3).</div>
-      <div class="br-votes">${statRows || '<div class="tr-empty">Abhi koi AI vote wala trade close nahi hua — pehla trade band hone par yahan track record dikhega.</div>'}</div>`;
+      <div class="tr-note" style="margin-bottom:5px">After every closed trade the app checks which AI was right. The AI that is right more often gets a heavier vote weight (×0.7-×1.3).</div>
+      <div class="br-votes">${statRows || '<div class="tr-empty">No AI-voted trade has closed yet - the track record appears here once the first trade closes.</div>'}</div>`;
     const db = b.aiDebate || null;
     const canDebate = !!(T.auth && T.auth.authenticated && T.reauthed);
     const debateBlock = `<div class="br-sec">AI SABHA — LIVE COMMITTEE DEBATE <small>all AIs talk before any trade</small></div>
-      <div class="tr-note" style="margin-bottom:5px">Har trade se pehle jitne bhi AI configured hain, sab 2 round me baat karte hain: <b>Round 1</b> har AI alag se vote deta hai, <b>Round 2</b> har AI doosre AIs ka jawab padh kar unko reply karta hai aur apna final vote deta hai. Neeche pichhli debate ka record hai.</div>
+      <div class="tr-note" style="margin-bottom:5px">Before every trade, all configured AIs talk for 2 rounds: <b>Round 1</b> each AI votes separately, <b>Round 2</b> each AI reads the others' answers, replies to them and gives its final vote. Below is the record of the last debate.</div>
       <div class="br-chips" style="margin-bottom:5px">${aiRosterChips(aiList)}</div>
       <div class="tr-actions" style="margin-bottom:6px">
         <button class="tr-btn ghost" id="trAiDebate" type="button"${canDebate && !T.aiDebateBusy ? '' : ' disabled'}>${T.aiDebateBusy ? 'AI SABHA DEBATING…' : 'ASK ALL AIs NOW · STOCK DEBATE'}</button>
       </div>
-      ${db ? aiDebateBody(db) : `<div class="tr-note">Abhi koi AI SABHA debate save nahi hui. ${aiCfg.length ? aiCfg.length + ' AI(s) connected — button dabao ya AI TRADE ON karo.' : 'Pehle /aisetup par AI key daalo (free: Gemini, Groq, OpenRouter).'}</div>`}`;
-    const noAiBanner = aiCfg.length ? '' : `<div class="tr-warn" style="margin-bottom:7px"><b>AI KEYS NAHI HAIN:</b> abhi koi AI (GPT / Claude / Gemini / Grok / Llama) vote nahi kar raha — sirf built-in quant engine chal raha hai. <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a></div>`;
+      ${db ? aiDebateBody(db) : `<div class="tr-note">No AI SABHA debate saved yet. ${aiCfg.length ? aiCfg.length + ' AI(s) connected - press the button or turn AI TRADE ON.' : 'First add an AI key on /aisetup (free: Gemini, Groq, OpenRouter).'}</div>`}`;
+    const noAiBanner = aiCfg.length ? '' : `<div class="tr-warn" style="margin-bottom:7px"><b>NO AI KEYS:</b> no AI (GPT / Claude / Gemini / Grok / Llama) is voting right now - only the built-in quant engine is running. <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a></div>`;
     body.innerHTML = `
       ${noAiBanner}
       <div class="br-top">
@@ -1901,7 +2107,7 @@
           <a class="tr-btn" href="/api/statement.csv?${E(q)}">DOWNLOAD EXCEL (CSV)</a>
           <a class="tr-btn ghost" href="/api/statement.json?${E(q)}">JSON</a>
         </div>
-        <div class="tr-note" style="margin-top:3px">PDF: print window khulega → destination me <b>Save as PDF</b> chuniye. Excel: CSV file download hogi jo Excel me khulti hai.</div>
+        <div class="tr-note" style="margin-top:3px">PDF: the print window opens → choose <b>Save as PDF</b> as destination. Excel: a CSV file downloads that opens in Excel.</div>
       </div>`;
     if (s.err) { panel.innerHTML = controls + `<div class="tr-note" style="margin-top:6px;color:var(--red)">Statement: ${E(s.err)}</div>`; return; }
     if (!d) { panel.innerHTML = controls + `<div class="tr-empty" style="margin-top:6px">Loading statement…</div>`; return; }
@@ -2027,7 +2233,7 @@
       }
       if (!(k && k.authenticated)) { T.upxFunds = null; T.upxPos = null; T.upxHold = null; }
       if (!(k2 && k2.authenticated)) { T.upx2Funds = null; T.upx2Pos = null; T.upx2Hold = null; }
-      if (force || !T.cryptoAt || now - T.cryptoAt > 20000) {
+      if (force || !T.cryptoAt || now - T.cryptoAt > 10000) {
         T.cryptoAt = now;
         apiGet('/api/crypto/board').then(d => { T.crypto = d; }).catch(() => {});
         apiGet('/api/crypto/auto').then(d => { T.cryptoAuto = d; }).catch(() => {});

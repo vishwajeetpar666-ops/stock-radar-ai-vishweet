@@ -45,7 +45,7 @@ function parseCsv(text) {
 }
 
 async function fetchCsv(file) {
-  const url = 'https://archives.nseindia.com/content/indices/' + file;
+  const url = 'https://nsearchives.nseindia.com/content/indices/' + file;
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), 15000) : null;
   try {
@@ -62,7 +62,7 @@ async function load() {
   if (map) return map;
   if (loading) return loading;
   loading = (async () => {
-    // disk cache 7 din
+    // disk cache 7 days
     try {
       const j = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
       if (j && j.time && Date.now() - j.time < 7 * 86400000 && j.map && Object.keys(j.map).length > 100) {
@@ -98,7 +98,7 @@ async function load() {
 }
 
 /* ---------------- granular rules ---------------- */
-/* Order matters: specific sectors pehle, broad baad mein. */
+/* Order matters: specific sectors first, broad ones later. */
 const RULES = [
   ['REIT & InvIT', /REIT|INVIT|INV IT|EMBASSY OFFICE|MINDSPACE|BROOKFIELD/],
   ['Housing Finance', /HOUSING FINANCE|HOME FINANCE|AAVAS|APTUS|CAN FIN|GRUH|HUDCO|PNB HOUSING|LIC HOUSING/],
@@ -241,7 +241,7 @@ function classify(symbol, name) {
   return { sector: refine(ind, nm), industry: ind || '—', name: nm };
 }
 
-/* Mutual-fund units, ETFs, gilts, NCDs aur bina naam wale junk scrips ko chhod do. */
+/* Skip mutual-fund units, ETFs, gilts, NCDs and unnamed junk scrips. */
 function isEquityStock(symbol, name) {
   const sym = String(symbol || '').toUpperCase().trim();
   const n = String(name || '').toUpperCase().trim();
@@ -249,7 +249,7 @@ function isEquityStock(symbol, name) {
   if (/MUTUAL FUND|EXCHANGE TRADED|\bETF\b|GILT|TREASURY|GOVERNMENT|GOVT\b|GOI\b|DEBENTURE|PREFERENCE|MONEY MARKET|LIQUID FUND|INDEX FUND|STOCK EXCHANGE/.test(n)) return false;
   if (/^\d/.test(sym) && sym !== '20MICRONS') return false;   // 657GS2033A, 826GS2027, numbered series
   if (/(GS|SDL)\d{4}$/.test(sym)) return false;
-  if (!n || n === sym) return false;                          // bhavcopy mein naam hi nahi
+  if (!n || n === sym) return false;                          // not even a name in the bhavcopy
   return true;
 }
 

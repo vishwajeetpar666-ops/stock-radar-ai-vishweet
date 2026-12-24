@@ -1,17 +1,17 @@
 /* ====================================================================
-   NSE LIVE DATA (exchange ke apne public endpoints se).
+   NSE LIVE DATA (from the exchange's own public endpoints).
 
-   Kya milta hai:
-   - /api/allIndices            -> saare NSE indices ke live last/change/OHL
-   - /api/option-chain-v3       -> poora option chain: LTP, change, OI,
+   What you get:
+   - /api/allIndices            -> live last/change/OHL of all NSE indices
+   - /api/option-chain-v3       -> full option chain: LTP, change, OI,
                                    change in OI, volume, IV, bid/ask
    - /api/option-chain-contract-info -> expiry + strike list
    - /api/marketStatus          -> market open/closed + trade date
 
-   Ye NSE ki apni website ke endpoints hain (koi broker login nahi).
-   Data jaise hi NSE deta hai waise hi milta hai - isme hum delay nahi
-   jodte. Chhota memory cache (0.6-1 s) sirf isliye hai ki 1s polling par
-   NSE ko baar-baar same request na jaaye.
+   These are NSE's own website endpoints (no broker login).
+   Data is served exactly as NSE gives it - we add no delay
+   to it. The small memory cache (0.6-1 s) exists only so 1s polling
+   so the same request is not sent to NSE again and again.
    ==================================================================== */
 'use strict';
 
@@ -33,15 +33,15 @@ function headers(referer) {
 
 const memo = new Map();
 const inflight = new Map();
-/* Circuit breaker: NSE cloud (Render) IP block kar de to har request par
-   7 second waste na ho. 3 fail ke baad 5 minute ke liye skip. */
+/* Circuit breaker: if the NSE cloud (Render) IP gets blocked, do not waste
+   7 seconds on every request. After 3 failures, skip for 5 minutes. */
 let fails = 0, cooldownUntil = 0;
 
-/* Ek network call (cache-buster ke saath) + memo update. */
+/* One network call (with a cache-buster) + memo update. */
 function refreshKey(key, path, referer) {
   if (inflight.has(key)) return inflight.get(key);
-  // Cache-buster zaroori hai: bina iske NSE ka CDN purana (1 min tak) jawab
-  // deta hai aur data "freeze" lagta hai.
+  // Cache-buster is essential: without it NSE's CDN answers with old data
+  // (up to 1 min) and the data looks "frozen".
   const bust = (path.includes('?') ? '&' : '?') + '_=' + Date.now() + Math.random().toString(36).slice(2, 6);
   const p = (async () => {
     let r;
@@ -72,8 +72,8 @@ function refreshKey(key, path, referer) {
   return p;
 }
 
-/* Stale-while-revalidate: purana snapshot turant do, naya background mein
-   aata rahe. Isse UI mein 700ms ka wait nahi dikhta. */
+/* Stale-while-revalidate: serve the old snapshot instantly, the new one
+   keeps coming in the background. So the UI never shows a 700ms wait. */
 async function getJSON(path, referer, ttlMs) {
   if (Date.now() < cooldownUntil) {
     const e = new Error('NSE temporarily blocked this server');
@@ -117,9 +117,9 @@ async function marketStatus() {
 }
 
 /* ---------- live stock prices (bulk) ----------
-   NSE ke index-wise stock endpoints se ek saath saikdon stocks ke live
-   last price mil jaate hain: NIFTY 500 + SMALLCAP 250 + NIFTY IPO
-   (~885 stocks, market ke sabse traded naam). */
+   Live prices for hundreds of stocks at once from NSE's index-wise stock endpoints
+   last prices are available: NIFTY 500 + SMALLCAP 250 + NIFTY IPO
+   (~885 stocks, the market's most traded names). */
 const STOCK_SETS = [
   { idx: 'NIFTY 500', ttl: 8000 },
   { idx: 'NIFTY SMALLCAP 250', ttl: 45000 },
@@ -128,8 +128,8 @@ const STOCK_SETS = [
 let stockMap = new Map();
 let stockAt = 0, stockBusy = false, stockLastUse = 0;
 
-/* Market hours (IST): Mon-Fri 09:10 - 15:35. Band market mein NSE ko
-   baar-baar nahi chedte. */
+/* Market hours (IST): Mon-Fri 09:10 - 15:35. When the market is closed
+   we do not keep hitting NSE. */
 function marketOpen() {
   const d = new Date(Date.now() + 19800000);
   const wd = d.getUTCDay();
@@ -157,7 +157,7 @@ async function refreshStocks() {
             t: r.lastUpdateTime || ''
           });
         }
-      } catch (e) { /* ek index fail ho to baaki chalte rahein */ }
+      } catch (e) { /* if one index fails, the rest keep running */ }
     }
     if (out.size) { stockMap = out; stockAt = Date.now(); }
   } finally { stockBusy = false; }
@@ -195,7 +195,7 @@ function isoExpiry(s) {
   return `${m[3]}-${String(mon + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
 }
 
-/* NSE "2026-12-22" -> "22-Dec-2026" (jo format NSE API maangta hai) */
+/* NSE "2026-12-22" -> "22-Dec-2026" (the format the NSE API wants) */
 function nseExpiry(iso) {
   const s = String(iso || '').trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
@@ -235,7 +235,7 @@ async function optionChain(symbol, type, expiry) {
   let exp = String(expiry || '').trim();
   let allExp = [];
   if (!exp) {
-    // NSE ko expiry dena zaroori hai, warna khaali chain aati hai.
+    // NSE requires the expiry, otherwise the chain comes back empty.
     const info = await optionExpiries(sym).catch(() => ({ expiries: [] }));
     allExp = info.expiries || [];
     exp = allExp[0] || '';
@@ -271,7 +271,7 @@ async function optionChain(symbol, type, expiry) {
   };
 }
 
-/* Expiry + strike list (jab chain khaali ho tab bhi expiry pata chale). */
+/* Expiry + strike list (so the expiry is known even when the chain is empty). */
 async function optionExpiries(symbol) {
   const d = await getJSON('/api/option-chain-contract-info?symbol=' + encodeURIComponent(String(symbol || '').toUpperCase()),
     BASE + '/option-chain', 30000);
@@ -281,7 +281,7 @@ async function optionExpiries(symbol) {
   };
 }
 
-/* NSE tak pahunch rahe hain ya nahi - cloud par ye 403 ho sakta hai. */
+/* Whether we can reach NSE - this may return 403 on the cloud. */
 async function probe() {
   const out = { base: BASE, at: new Date().toISOString() };
   cooldownUntil = 0; fails = 0;
@@ -296,7 +296,7 @@ async function probe() {
     const d = await getJSON('/api/option-chain-contract-info?symbol=NIFTY&probe=' + Date.now(), BASE + '/option-chain', 0);
     out.options = { ok: true, ms: Date.now() - t1, expiries: (d.expiryDates || []).length };
   } catch (e) { out.options = { ok: false, ms: Date.now() - t1, err: e.message }; }
-  // bulk stock list (cloud par block ho sakta hai)
+  // bulk stock list (may be blocked on the cloud)
   for (const [tag, path, ref] of [
     ['stocksA', '/api/equity-stock-indices?index=NIFTY%20500', BASE + '/market-data/live-equity-market'],
     ['stocksB', '/api/equity-stock-indices?index=NIFTY%20500', BASE + '/'],

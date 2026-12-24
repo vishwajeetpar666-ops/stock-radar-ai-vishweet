@@ -14,45 +14,45 @@
   .wrap{width:100%;max-width:390px}
   .brand{display:flex;align-items:center;gap:9px;font-weight:800;letter-spacing:1.2px;font-size:15px;margin-bottom:16px;justify-content:center}
   .brand i{font-style:normal;color:var(--acc);font-size:19px}
-  .card{background:var(--pnl);border:1px solid var(--line);border-radius:12px;padding:18px 16px}
-  h1{font-size:14px;letter-spacing:.8px;margin:0 0 4px;color:var(--acc)}
-  .sub{color:var(--mut);font-size:10.5px;margin:0 0 14px;line-height:1.5}
-  label{display:flex;flex-direction:column;gap:4px;font-size:9px;font-weight:700;letter-spacing:.5px;color:var(--mut);text-transform:uppercase;margin-bottom:9px}
-  input,select{background:var(--pnl2);border:1px solid var(--line2);color:var(--tx);border-radius:7px;padding:9px 11px;font-size:12.5px;outline:none;width:100%;min-width:0}
+  .card{background:var(--pnl);border:1px solid var(--line);border-radius:14px;padding:20px 18px}
+  h1{font-size:16px;letter-spacing:.6px;margin:0 0 4px;color:var(--tx);font-weight:800}
+  h1 b{color:var(--acc)}
+  .sub{color:var(--mut);font-size:11px;margin:0 0 16px;line-height:1.5}
+  label{display:flex;flex-direction:column;gap:5px;font-size:9px;font-weight:700;letter-spacing:.5px;color:var(--mut);text-transform:uppercase;margin-bottom:10px}
+  input,select{background:var(--pnl2);border:1px solid var(--line2);color:var(--tx);border-radius:8px;padding:11px 12px;font-size:14px;outline:none;width:100%;min-width:0}
   input:focus,select:focus{border-color:var(--acc)}
   .row{display:flex;gap:7px}
   .row select{flex:0 0 108px}
   .row input{flex:1}
-  .btn{width:100%;background:var(--acc);border:0;color:#181A20;border-radius:7px;padding:10px;font-size:12px;font-weight:800;letter-spacing:.4px;cursor:pointer;margin-top:3px}
+  .btn{width:100%;background:var(--acc);border:0;color:#181A20;border-radius:8px;padding:13px;font-size:13.5px;font-weight:800;letter-spacing:.4px;cursor:pointer;margin-top:4px}
   .btn:hover{filter:brightness(1.06)}
   .btn[disabled]{opacity:.5;cursor:wait}
   .btn.ghost{background:var(--pnl2);color:var(--tx);border:1px solid var(--line2)}
-  .link{background:none;border:0;color:var(--mut);font-size:10px;text-decoration:underline;cursor:pointer;padding:0;margin-top:10px}
-  .link:hover{color:var(--acc)}
-  .msg{font-size:10.5px;line-height:1.5;margin-top:9px;padding:8px 10px;border-radius:6px;display:none}
+  .opts{display:flex;flex-direction:column;gap:6px;margin-top:14px}
+  .opts button{background:none;border:0;color:var(--mut);font-size:11px;text-decoration:underline;cursor:pointer;padding:2px 0;font-family:inherit}
+  .opts button:hover{color:var(--acc)}
+  .msg{font-size:11px;line-height:1.55;margin-top:10px;padding:9px 11px;border-radius:7px;display:none}
   .msg.err{display:block;background:rgba(246,70,93,.12);border:1px solid rgba(246,70,93,.45);color:var(--red)}
   .msg.ok{display:block;background:rgba(14,203,129,.10);border:1px solid rgba(14,203,129,.35);color:var(--grn)}
   .msg.note{display:block;background:rgba(252,213,53,.08);border:1px solid rgba(252,213,53,.3);color:var(--tx)}
-  .otp{font-size:22px;letter-spacing:10px;text-align:center;font-weight:800;padding:12px}
+  .otp{font-size:24px;letter-spacing:12px;text-align:center;font-weight:800;padding:13px}
   .who{font-size:10px;color:var(--mut);margin-top:10px;line-height:1.5}
   .who b{color:var(--tx)}
-  .steps{display:flex;gap:5px;margin-bottom:12px}
-  .steps i{font-style:normal;flex:1;height:3px;border-radius:2px;background:var(--pnl2)}
-  .steps i.on{background:var(--acc)}
   .hidden{display:none!important}
   .foot{text-align:center;color:var(--mut);font-size:9.5px;margin-top:14px;line-height:1.6}
+  .badge{display:inline-block;background:rgba(252,213,53,.12);border:1px solid rgba(252,213,53,.35);color:var(--acc);font-size:9px;font-weight:800;letter-spacing:.5px;border-radius:20px;padding:3px 10px;margin-bottom:10px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="brand"><i>◈</i> STOCK RADAR</div>
   <div class="card">
-    <div class="steps"><i id="s1" class="on"></i><i id="s2"></i><i id="s3"></i></div>
 
     <!-- FIRST-TIME SETUP -->
     <div id="setupBox" class="hidden">
-      <h1>FIRST-TIME SETUP</h1>
-      <p class="sub">Only the owner account can be created. Any other email or mobile number is refused.</p>
+      <div class="badge">FIRST-TIME SETUP</div>
+      <h1>Create your account</h1>
+      <p class="sub">Only the owner account can exist. Any other email/number is refused.</p>
       <label>Email<input id="suEmail" type="email" autocomplete="username" placeholder="you@example.com"></label>
       <label>Mobile number
         <div class="row"><select id="suCc"><option value="+91">+91 India</option><option value="+1">+1 USA</option><option value="+44">+44 UK</option><option value="+971">+971 UAE</option><option value="+61">+61 Australia</option><option value="+65">+65 Singapore</option><option value="+977">+977 Nepal</option><option value="+92">+92 Pakistan</option><option value="+880">+880 Bangladesh</option><option value="+94">+94 Sri Lanka</option></select><input id="suMobile" inputmode="numeric" placeholder="10-digit mobile"></div>
@@ -62,51 +62,100 @@
       <button class="btn" id="suBtn">CREATE ACCOUNT</button>
     </div>
 
-    <!-- LOGIN -->
-    <div id="loginBox">
-      <h1>SIGN IN</h1>
-      <p class="sub">Owner login only. You will get an OTP after the password is correct.</p>
+    <!-- ============ MAIN: MOBILE OTP LOGIN (CoinDCX style) ============ -->
+    <div id="mobileBox" class="hidden">
+      <div class="badge">OTP LOGIN</div>
+      <h1>Welcome back 👋</h1>
+      <p class="sub">Enter your <b>registered mobile number</b> - we will send a one-time password (OTP).</p>
+      <label>Mobile number
+        <div class="row"><select id="mbCc"><option value="+91">+91 India</option><option value="+1">+1 USA</option><option value="+44">+44 UK</option><option value="+971">+971 UAE</option><option value="+61">+61 Australia</option><option value="+65">+65 Singapore</option><option value="+977">+977 Nepal</option><option value="+92">+92 Pakistan</option><option value="+880">+880 Bangladesh</option><option value="+94">+94 Sri Lanka</option></select><input id="mbMobile" inputmode="numeric" maxlength="12" placeholder="10-digit mobile" autocomplete="tel"></div>
+      </label>
+      <button class="btn" id="mbBtn">GET OTP</button>
+      <div class="opts">
+        <button id="pwLink" type="button">Log in with password</button>
+        <button id="forgotBtn" type="button">Forgot password? (Reset it)</button>
+        <button id="changeEmailBtn" type="button">Change email ID</button>
+      </div>
+    </div>
+
+    <!-- OTP VERIFY -->
+    <div id="otpBox" class="hidden">
+      <div class="badge">VERIFY OTP</div>
+      <h1>Enter OTP</h1>
+      <p class="sub" id="otpSub">The OTP has been sent. Valid for 10 minutes.</p>
+      <label id="otpEmailWrap">Email OTP<input id="otpInput" class="otp" inputmode="numeric" maxlength="7" placeholder="_______" autocomplete="one-time-code"></label>
+      <label id="otpMobileWrap" class="hidden">Mobile OTP<input id="otpMobile" class="otp" inputmode="numeric" maxlength="7" placeholder="_______" autocomplete="one-time-code"></label>
+      <button class="btn" id="otpBtn">VERIFY & OPEN</button>
+      <button class="opts" style="border:0;background:none;color:var(--mut);font-size:11px;text-decoration:underline;cursor:pointer;margin-top:12px;width:100%" id="otpBack" type="button">Back to login</button>
+    </div>
+
+    <!-- PASSWORD LOGIN (alternative) -->
+    <div id="passBox" class="hidden">
+      <div class="badge">PASSWORD LOGIN</div>
+      <h1>Log in with password</h1>
+      <p class="sub">Enter your password - the OTP comes after that.</p>
       <label>Email<input id="lgEmail" type="email" autocomplete="username" placeholder="you@example.com"></label>
       <label>Mobile number
         <div class="row"><select id="lgCc"><option value="+91">+91 India</option><option value="+1">+1 USA</option><option value="+44">+44 UK</option><option value="+971">+971 UAE</option><option value="+61">+61 Australia</option><option value="+65">+65 Singapore</option><option value="+977">+977 Nepal</option><option value="+92">+92 Pakistan</option><option value="+880">+880 Bangladesh</option><option value="+94">+94 Sri Lanka</option></select><input id="lgMobile" inputmode="numeric" placeholder="10-digit mobile"></div>
       </label>
       <label>Password<input id="lgPass" type="password" autocomplete="current-password" placeholder="password"></label>
       <button class="btn" id="lgBtn">LOGIN</button>
-      <button class="link" id="forgotBtn" type="button">Forgot password?</button>
+      <button class="opts" style="border:0;background:none;color:var(--mut);font-size:11px;text-decoration:underline;cursor:pointer;margin-top:12px;width:100%" id="pwBack" type="button">Back to OTP login</button>
     </div>
 
-    <!-- OTP -->
-    <div id="otpBox" class="hidden">
-      <h1>ONE-TIME PASSWORD</h1>
-      <p class="sub" id="otpSub">Enter the code from your email or authenticator app.</p>
-      <label>OTP (email or authenticator)<input id="otpInput" class="otp" inputmode="numeric" maxlength="7" placeholder="______" autocomplete="one-time-code"></label>
-      <label id="otpMobileWrap" class="hidden">Mobile OTP<input id="otpMobile" class="otp" inputmode="numeric" maxlength="7" placeholder="_______" autocomplete="one-time-code"></label>
-      <button class="btn" id="otpBtn">VERIFY &amp; OPEN</button>
-      <button class="link" id="otpBack" type="button">Back to login</button>
-    </div>
-
-    <!-- RESET -->
+    <!-- FORGOT PASSWORD (reset with mobile OTP) -->
     <div id="resetBox" class="hidden">
-      <h1>RESET PASSWORD</h1>
-      <p class="sub">Owner email + mobile only. An OTP will be sent.</p>
-      <label>Email<input id="rsEmail" type="email" autocomplete="username"></label>
+      <div class="badge">FORGOT PASSWORD</div>
+      <h1>Password reset</h1>
+      <p class="sub">Enter your registered mobile - the OTP sets a new password.</p>
       <label>Mobile number
         <div class="row"><select id="rsCc"><option value="+91">+91 India</option><option value="+1">+1 USA</option><option value="+44">+44 UK</option><option value="+971">+971 UAE</option><option value="+61">+61 Australia</option><option value="+65">+65 Singapore</option><option value="+977">+977 Nepal</option><option value="+92">+92 Pakistan</option><option value="+880">+880 Bangladesh</option><option value="+94">+94 Sri Lanka</option></select><input id="rsMobile" inputmode="numeric" placeholder="10-digit mobile"></div>
       </label>
       <div id="rsStep2" class="hidden">
-        <label>OTP (email or authenticator)<input id="rsOtp" class="otp" inputmode="numeric" maxlength="7" placeholder="______"></label>
+        <label id="rsEmailOtpWrap">Email OTP<input id="rsOtp" class="otp" inputmode="numeric" maxlength="7" placeholder="_______"></label>
         <label id="rsMobileOtpWrap" class="hidden">Mobile OTP<input id="rsMobileOtp" class="otp" inputmode="numeric" maxlength="7" placeholder="_______"></label>
         <label>New password<input id="rsPass" type="password" autocomplete="new-password" placeholder="min 8 characters"></label>
       </div>
       <button class="btn" id="rsBtn">SEND OTP</button>
-      <button class="link" id="rsBack" type="button">Back to login</button>
+      <button class="opts" style="border:0;background:none;color:var(--mut);font-size:11px;text-decoration:underline;cursor:pointer;margin-top:12px;width:100%" id="rsBack" type="button">Back to login</button>
+    </div>
+
+    <!-- CHANGE EMAIL ID (mobile verified first) -->
+    <div id="emailBox" class="hidden">
+      <div class="badge">CHANGE EMAIL</div>
+      <h1>Change email ID</h1>
+      <p class="sub">First verify your registered mobile (OTP), then set the new email.</p>
+      <label>Mobile number
+        <div class="row"><select id="emCc"><option value="+91">+91 India</option><option value="+1">+1 USA</option><option value="+44">+44 UK</option><option value="+971">+971 UAE</option><option value="+61">+61 Australia</option><option value="+65">+65 Singapore</option><option value="+977">+977 Nepal</option><option value="+92">+92 Pakistan</option><option value="+880">+880 Bangladesh</option><option value="+94">+94 Sri Lanka</option></select><input id="emMobile" inputmode="numeric" placeholder="10-digit mobile"></div>
+      </label>
+      <div id="emStep2" class="hidden">
+        <label id="emEmailOtpWrap">Email OTP<input id="emOtp" class="otp" inputmode="numeric" maxlength="7" placeholder="_______"></label>
+        <label id="emMobileOtpWrap" class="hidden">Mobile OTP<input id="emMobileOtp" class="otp" inputmode="numeric" maxlength="7" placeholder="_______"></label>
+        <label>New email ID<input id="emNewEmail" type="email" placeholder="new@email.com"></label>
+      </div>
+      <button class="btn" id="emBtn">SEND OTP</button>
+      <button class="opts" style="border:0;background:none;color:var(--mut);font-size:11px;text-decoration:underline;cursor:pointer;margin-top:12px;width:100%" id="emBack" type="button">Back to login</button>
     </div>
 
     <div class="msg" id="msg"></div>
     <div class="who" id="who"></div>
   </div>
-  <div class="foot">Single-owner account · OTP login · no public registration</div>
+  <div class="foot">Single-owner account · Mobile OTP login · Password + email can be changed anytime</div>
 </div>
-<script src="login.js"></script>
+<script src="/login.js?v=214"></script>
+<script>
+/* Fallback: if the screen is still empty (stale cached script / JS error),
+   show the mobile OTP box so the page is never a blank card. */
+setTimeout(function () {
+  try {
+    var boxes = ['setupBox', 'mobileBox', 'otpBox', 'passBox', 'resetBox', 'emailBox'];
+    var any = boxes.some(function (id) { var el = document.getElementById(id); return el && !el.classList.contains('hidden'); });
+    if (!any) {
+      var mb = document.getElementById('mobileBox');
+      if (mb) mb.classList.remove('hidden');
+    }
+  } catch (e) { /* ignore */ }
+}, 2500);
+</script>
 </body>
 </html>

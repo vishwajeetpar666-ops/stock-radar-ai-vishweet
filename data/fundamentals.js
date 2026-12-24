@@ -162,7 +162,7 @@ async function yahooData(symbol, ex) {
       const meta = res.meta || {};
       const closes = ((res.indicators && res.indicators.quote && res.indicators.quote[0] && res.indicators.quote[0].close) || []).filter(x => x != null);
       out.price = meta.regularMarketPrice != null ? meta.regularMarketPrice : (closes.length ? closes[closes.length - 1] : null);
-      // 6y range par chartPreviousClose bahut purana hota hai (split-adjusted) — last 2 closes use karo.
+      // On the 6y range chartPreviousClose is very old (split-adjusted) - use the last 2 closes.
       out.prevClose = closes.length >= 2 ? closes[closes.length - 2] : (meta.chartPreviousClose != null ? meta.chartPreviousClose : null);
       out.high52 = meta.fiftyTwoWeekHigh != null ? meta.fiftyTwoWeekHigh : (closes.length ? Math.max(...closes) : null);
       out.low52 = meta.fiftyTwoWeekLow != null ? meta.fiftyTwoWeekLow : (closes.length ? Math.min(...closes) : null);
@@ -219,9 +219,9 @@ function quarterTrend(qRows) {
   };
 }
 
-/* Yahoo Finance financial statements — fallback jab Screener.in page na mile
-   ya usme quarterly / balance sheet section khaali ho. Values rupees me aati
-   hain, UI ke liye ₹ Crore me round karke string banate hain. */
+/* Yahoo Finance financial statements - fallback when the Screener.in page is not available
+   or its quarterly / balance sheet section is empty. Values come in rupees
+   are, for the UI we round to ₹ Crore and build the string. */
 function toCr(v) {
   if (v == null || !isFinite(v)) return null;
   return Math.round(v / 1e7).toLocaleString('en-IN');
@@ -409,7 +409,7 @@ async function compute(symbol, name, ex, sector) {
     if (ab) out.about = strip(ab[1]).slice(0, 1200);
   }
 
-  // Screener page na mile ya usme statements khaali ho -> Yahoo Finance se bharo
+  // Screener page unavailable or its statements empty -> fill from Yahoo Finance
   const qEmpty = !out.quarters || !out.quarters.headers || !out.quarters.headers.length;
   const aEmpty = !out.annual || !out.annual.headers || !out.annual.headers.length;
   const bEmpty = !out.balance || !out.balance.headers || !out.balance.headers.length;
@@ -458,7 +458,7 @@ async function get(symbol, name, ex, sector) {
   try { return await p; } finally { inflight.delete(key); }
 }
 
-/* Purani disk cache files (45 din se zyada) hata do — disk kabhi na bhare. */
+/* Remove old disk cache files (older than 45 days) - so the disk never fills. */
 try {
   ensureDir();
   const now = Date.now();

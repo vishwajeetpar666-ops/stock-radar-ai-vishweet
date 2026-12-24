@@ -78,14 +78,14 @@
     <div class="tape" id="tapeWrap"><div class="tape-track" id="tape"></div></div>
     <div class="tape tape2" id="stockTape"></div>
 
-    <!-- UPAR NEWS HEADLINES -->
+    <!-- NEWS HEADLINES ABOVE -->
     <section class="hlbar" id="news">
       <div class="hl-label"><i></i> NEWS</div>
       <div class="hl-view"><div class="hl-track" id="hlTrack"></div></div>
     </section>
   </div>
 
-  <!-- MARKET PULSE HERO — top summary, big numbers (tapes ke turant neeche) -->
+  <!-- MARKET PULSE HERO — top summary, big numbers (right below the tapes) -->
   <section id="pulse" class="pulse-hero">
     <div class="pulse-grid" id="pulseGrid">
       <div class="pulse-card" data-pulse="nifty50"><div class="pc-lbl">NIFTY 50</div><div class="pc-val">—</div><div class="pc-chg">—</div><div class="pc-bar"><i></i></div></div>
@@ -153,7 +153,7 @@
       <div class="board" id="marketBoard"></div>
     </section>
 
-    <!-- NEWS SE KAUN SA STOCK CHALEGA -->
+    <!-- WHICH STOCK WILL MOVE FROM THE NEWS -->
     <section id="newsPicks">
       <div class="sec-title">STOCKS TO WATCH FROM NEWS <span id="npMeta"></span></div>
       <div id="npList" class="np-grid"></div>
@@ -328,7 +328,7 @@
       <div id="secList"></div>
     </section>
 
-    <!-- SETUP · scanners (Inside Candle abhi, aage aur aayenge) -->
+    <!-- SETUP · scanners (Inside Candle now, more coming) -->
     <section id="setup" class="view-off">
       <div class="sec-title">SETUP <span id="setupMeta"></span></div>
 
@@ -619,7 +619,7 @@
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     var hadController = !!navigator.serviceWorker.controller;
-    // Naya version aaya to ek baar khud reload ho jao (purana cached code na chalta rahe).
+    // When a new version arrives, reload once by yourself (do not keep running old cached code).
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       if (!hadController) return;
       var last = 0;
@@ -630,9 +630,9 @@
     });
     window.addEventListener('load', function () {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(function (reg) {
-        // thodi der baad ek update check: naya deploy isi session mein pakda jaye
+        // one more update check shortly after: catch a new deploy in this same session
         setTimeout(function () { reg.update().catch(function () {}); }, 8000);
-        // Har 1 minute mein naya version check — kisi manual refresh ki zarurat nahi.
+        // Check for a new version every 1 minute - no manual refresh needed.
         setInterval(function () {
           if (document.visibilityState === 'visible') reg.update().catch(function () {});
         }, 60 * 1000);

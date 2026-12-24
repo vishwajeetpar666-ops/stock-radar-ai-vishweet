@@ -1,12 +1,12 @@
 /* ====================================================================
-   BSE LIVE INDEX QUOTES (bseindia.com ke apne public JSON endpoint se).
+   BSE LIVE INDEX QUOTES (from bseindia.com's own public JSON endpoint).
 
-   BSE ki site par jo SENSEX / BANKEX turant badalte dikhte hain, wahi
-   yahan se aate hain. Har index ka apna "scrip code" hota hai:
+   The SENSEX / BANKEX values that change instantly on BSE's site are exactly
+   the ones that come from here. Each index has its own "scrip code":
    1 = BSE SENSEX, 12 = BSE BANKEX.
 
-   BSE ka server kabhi kabhi requests drop karta hai, isliye har call par
-   chhota retry + cache hai.
+   BSE's server sometimes drops requests, so every call has a
+   small retry + cache.
    ==================================================================== */
 'use strict';
 
@@ -66,7 +66,7 @@ async function quote(code) {
 async function sensex() { return quote(CODES.SENSEX); }
 async function bankex() { return quote(CODES.BANKEX); }
 
-/* NSE ya BSE pehle - dono try karke jo mile. */
+/* NSE first or BSE first - try both and take whichever returns. */
 async function indices() {
   const out = {};
   for (const [name, code] of Object.entries(CODES)) {

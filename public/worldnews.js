@@ -96,9 +96,9 @@
       const f = $('wnFeed'); if (f) f.dataset.count = '';
       load();
     });
-    /* News 15-20 second mein ek baar check - server khud background mein
-       taaza rakhta hai. Har 1 second 41KB fetch karna server ko flood karta
-       tha aur page slow ho jata tha. */
+    /* News checked once every 15-20 seconds - the server keeps it fresh
+       in the background itself. Fetching 41KB every second would flood the server
+       was and the page got slow. */
     setInterval(load, 20000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
     document.addEventListener('click', e => {

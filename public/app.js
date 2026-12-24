@@ -159,7 +159,7 @@ async function loadConfig() {
     API_BASE = (await res.json()).apiBase || '';
   } catch (e) { /* local: same-origin */ }
 }
-/* client analysis cache bhi limited rakho — warna tab kai ghante khula rehne par memory bhare */
+/* Keep the client analysis cache limited too, otherwise a tab left open for hours fills memory */
 function cacheSet(key, v) {
   S.cache.set(key, v);
   while (S.cache.size > 40) {
@@ -184,7 +184,7 @@ async function loadReleases() {
       el.classList.remove('disabled');
       el.removeAttribute('title');
     } else {
-      // build abhi publish nahi hua — toota hua download link mat do
+      // build not published yet — do not give a broken download link
       el.removeAttribute('href');
       el.setAttribute('aria-disabled', 'true');
       el.classList.add('disabled');
@@ -194,7 +194,7 @@ async function loadReleases() {
   });
 }
 
-/* install app (PWA) — phone, tablet ya PC par home screen / app jaise khulti hai */
+/* install app (PWA) - opens like an app on phone, tablet or PC from the home screen */
 let deferredInstall = null;
 window.addEventListener('beforeinstallprompt', e => {
   e.preventDefault();
@@ -265,8 +265,8 @@ function restartTimer() {
   if (S.timer) clearInterval(S.timer);
   if (S.fastTimer) clearInterval(S.fastTimer);
   S.timer = setInterval(refreshAll, S.minutes * 60 * 1000);
-  // Indices/tape ko har 1 second par taaza karo (NSE + Yahoo tick).
-  // NOTE: "Headlines Paused" sirf news ticker rokta hai — live market nahi.
+  // Refresh indices/tape every 1 second (NSE + Yahoo tick).
+  // NOTE: "Headlines Paused" only stops the news ticker - not the live market.
   S.fastTimer = setInterval(() => {
     if (document.hidden) return;
     if (Date.now() - (S.marketAt || 0) < 800) return;
@@ -275,8 +275,8 @@ function restartTimer() {
 }
 function refreshAll() {
   loadNews(); loadMarket(); loadIpo();
-  // Sector tree (450 KB, 4,300+ stocks) har minute dobara bhejne ki zarurat nahi —
-  // sectors view khula ho tab har minute, warna 5 minute mein ek baar.
+  // Sector tree (450 KB, 4,300+ stocks) does not need to be sent every minute -
+  // every minute while the sectors view is open, otherwise once every 5 minutes.
   if (document.body.dataset.view === 'sectors' || Date.now() - (S.sectorsAt || 0) > 5 * 60 * 1000) loadSectors();
   if (S.sym && document.body.dataset.view === 'chart') loadAnalysis(S.sym, S.tf, { force: true });
   refreshNews();
@@ -328,7 +328,7 @@ function renderTfMenu() {
 function applyChartFull(want) {
   const t = $('terminal'); if (!t) return;
   const pane = document.querySelector('.chart-pane');
-  // fullscreen se pehle ka layout yaad rakho, exit par wahi wapas
+  // remember the layout from before fullscreen, restore it on exit
   if (want && !S.fullPrev) {
     S.fullPrev = {
       indHidden: pane ? pane.classList.contains('ind-hidden') : false,
@@ -345,7 +345,7 @@ function applyChartFull(want) {
   }
   let indHidden = true;
   if (want) {
-    // fullscreen mein chart ko max jagah: pills + chat ki jagah chart ko do
+    // in fullscreen give the chart maximum space: chart gets the pills' + chat's space
     t.classList.remove('dock-chat');
   } else {
     const prev = S.fullPrev || {};
@@ -357,12 +357,12 @@ function applyChartFull(want) {
   const ib = $('chIndBtn'); if (ib) ib.classList.toggle('on', !indHidden);
   const di = $('dockIndBtn'); if (di) di.classList.toggle('on', !indHidden);
   const dc = $('dockChatBtn'); if (dc) dc.classList.toggle('on', t.classList.contains('dock-chat'));
-  // IMPORTANT: chart ko dobara create mat karo (wahi error/blank ki jad tha).
-  // Sirf naye size par fit karo — LightweightCharts autoSize khud resize karta hai.
+  // IMPORTANT: do not create the chart again (that was the root of the error/blank).
+  // Just fit it to the new size - LightweightCharts autoSize resizes by itself.
   refitCharts(80);
   refitCharts(want ? 320 : 220);
-  // Agar chart pehle fail hua tha (koi series nahi bachi), fullscreen mein ek baar
-  // dobara draw karo — ab container ka size pakka hai, isliye blank nahi rehta.
+  // If the chart failed before (no series left), draw it once again in fullscreen
+  // - the container size is final now, so it will not stay blank.
   if (want) setTimeout(() => {
     try { if (S.analysis && !S.candleSeries) renderChart(); } catch (e) { /* ignore */ }
   }, 140);
@@ -380,13 +380,13 @@ function refitCharts(delay) {
 function toggleChartFull(on) {
   const t = $('terminal'); if (!t) return;
   const want = on == null ? !t.classList.contains('chart-full') : !!on;
-  // fullscreen sirf tab jab chart view khula ho — warna page scroll lock ho jata tha
+  // fullscreen only when the chart view is open - otherwise the page scroll got locked
   if (want && t.classList.contains('view-off')) setView('chart');
   applyChartFull(want);
 }
-/* Browser ke native fullscreen API ko jaan-boojh kar use nahi karte:
-   wahi "error / fullscreen nahi hua" ki wajah tha (iframe, iOS, permission).
-   CSS fullscreen har jagah chalta hai — isliye koi error nahi. */
+/* We deliberately do not use the browser's native fullscreen API:
+   that was the cause of "error / fullscreen did not happen" (iframe, iOS, permission).
+   CSS fullscreen works everywhere - so there is no error. */
 window.addEventListener('resize', () => {
   if (document.body.classList.contains('chart-full')) refitCharts(120);
   resizeSubCharts();
@@ -486,7 +486,7 @@ function renderLiveStats(d) {
   updateChartOhlc();
 }
 
-/* chart ke top par O/H/L/C (TradingView jaisa) */
+/* O/H/L/C at the top of the chart (TradingView style) */
 function updateChartOhlc() {
   const el = $('chOhlc'); if (!el) return;
   const c = S.lastCandle;
@@ -495,25 +495,25 @@ function updateChartOhlc() {
   el.innerHTML = `O <b>${fmt(c.open)}</b> H <b class="up">${fmt(c.high)}</b> L <b class="down">${fmt(c.low)}</b> C <b class="${cc}">${fmt(c.close)}</b>`;
 }
 
-/* tick ko current candle mein merge karo — chart usi waqt move karta hai */
+/* merge the tick into the current candle - the chart moves at that moment */
 function applyTickCandle(d) {
   const cs = S.candleSeries, last = S.lastCandle;
   if (!cs) return;
-  if (S.chartTf !== S.tf) return;                 // naya timeframe load ho raha hai
+  if (S.chartTf !== S.tf) return;                 // a new timeframe is loading
   if (S.analysis && S.analysis.symbol !== S.sym) return;
   const meta = TF_META[S.tf] || TF_META['1d'];
   const price = d.price;
   const ts = d.ts || Math.floor(Date.now() / 1000);
   const push = c => {
     if (!c || !isFinite(Number(c.time))) return;
-    // purani candle par tick aa jaye to usi bar ko update karo — out-of-order error na aaye
+    // if a tick arrives for an old candle, update that same bar - avoids the out-of-order error
     if (S.lastCandle && c.time < S.lastCandle.time) c = { ...c, time: S.lastCandle.time };
     S.lastCandle = c;
     try { cs.update(c); } catch (e) { /* chart gone / not ready */ }
   };
 
   if (!last) {
-    // tick timeframe: pehli live candle abhi ban rahi hai
+    // tick timeframe: the first live candle is still forming
     push({ time: ts, open: price, high: price, low: price, close: price });
     S.liveKey = bucketKeyOf(ts, meta);
     updatePriceLine(price);
@@ -554,7 +554,7 @@ function updatePriceLine(price) {
   if (S.analysis) S.analysis.price = price;
 }
 
-/* fallback: SSE se tick na aaye to har 1 second fast snapshot poll */
+/* fallback: if no tick arrives over SSE, poll a fast snapshot every 1 second */
 function startLiveTick() {
   if (S.liveTimer) return;
   S.liveTimer = setInterval(liveTick, 1000);
@@ -569,7 +569,7 @@ function startLiveTick() {
     }
   });
 }
-/* agar live data 15s se nahi aaya to stream dobara shuru karo (tunnel buffering / sleep) */
+/* if live data has not arrived for 15s, restart the stream (tunnel buffering / sleep) */
 function liveWatch() {
   if (document.hidden || !S.sym) return;
   if (document.body.dataset.view !== 'chart') return;
@@ -584,7 +584,7 @@ function liveWatch() {
 async function liveTick() {
   if (!S.sym || document.hidden || S.polling) return;
   if (document.body.dataset.view !== 'chart') return;
-  // SSE live hai to polling ki zarurat nahi (tunnel buffer kare to 1s poll chalta rahega)
+  // if SSE is live, polling is not needed (if the tunnel buffers, keep the 1s poll)
   if (S.streamOk && S.lastTickAt && Date.now() - S.lastTickAt < 1200) return;
   S.polling = true;
   try {
@@ -622,7 +622,7 @@ function loadMarketReport() {
       const el = document.getElementById(id); if (!el) return;
       el.innerHTML = `<div class="lbl">${t} ${x && x.date ? esc(x.date) : ''}</div>
         <div class="val">${x ? Number(x.count).toLocaleString('en-IN') : '—'}</div>
-        <div class="mini"><span class="up">▲ ${x ? x.up : '—'}</span><span class="down">▼ ${x ? x.down : '—'}</span><span class="flat">— ${x ? x.flat : '—'}</span></div>`;
+        <div class="mini"><span class="up">▲ ${x ? x.up : '—'}</span><span class="down">▼ ${x ? x.down : '—'}</span><span class="flat">● ${x ? x.flat : '—'} flat</span></div>`;
     };
     set('mktRepNse', 'NSE', d.nse);
     set('mktRepBse', 'BSE', d.bse);
@@ -675,7 +675,7 @@ function paintBreadth(d) {
   const set = (id, t) => { const el = $(id); if (el) el.textContent = t; };
   set('pbUp', '▲ ' + up.toLocaleString('en-IN'));
   set('pbDown', '▼ ' + down.toLocaleString('en-IN'));
-  set('pbFlat', '— ' + flat.toLocaleString('en-IN'));
+  set('pbFlat', '● ' + flat.toLocaleString('en-IN') + ' flat');
   const bu = $('pbBarUp'), bd = $('pbBarDown');
   if (bu) bu.style.width = (up / tot * 100).toFixed(1) + '%';
   if (bd) bd.style.width = (down / tot * 100).toFixed(1) + '%';
@@ -701,7 +701,7 @@ async function loadMarket(fast) {
     const mbSig = idx.map(x => x.label).join('|');
     if (mb) {
       if (mb.dataset.sig === mbSig && mb.querySelector('[data-lb]')) {
-        // fast tick: sirf numbers badlo, card dobara na banao (flicker/clicks nahi tootte)
+        // fast tick: change only the numbers, do not rebuild the card (no flicker / broken clicks)
         idx.forEach(x => {
           const card = mb.querySelector('[data-lb="' + x.label.replace(/"/g, '') + '"]');
           if (!card) return;
@@ -719,12 +719,12 @@ async function loadMarket(fast) {
         S.repAt = 0;
       }
     }
-    // Market report background mein (60s cache) — board ko block nahi karta.
+    // Market report in the background (60s cache) - does not block the board.
     loadMarketReport();
 
     const tapeName = x => x.label === 'SENSEX' ? 'BSE SENSEX' : x.label;
     const items = idx.map(x => ({ k: tapeName(x), v: x.error ? '—' : fmt(x.price) + ' (' + sg(x.changePercent) + '%)', c: cl(x.changePercent) }));
-    // Top 8 stocks: live price engine (Groww NSE ~1s, Yahoo BSE) se.
+    // Top 8 stocks: from the live price engine (Groww NSE ~1s, Yahoo BSE).
     TAPE_STOCKS.forEach(sym => {
       const q = liveQuote(sym);
       if (q && q.p != null) items.push({ k: sym, v: fmt(q.p) + ' (' + sg(q.pct) + '%)', c: cl(q.pct) });
@@ -732,7 +732,7 @@ async function loadMarket(fast) {
     });
     const wrap = $('tapeWrap');
     if (wrap) {
-      // Top tape mein stock ka naam dabane par usi stock ka detail panel khule.
+      // Tapping a stock name in the top tape opens that stock's detail panel.
       wrap.onclick = e => {
         const tk = e.target.closest && e.target.closest('.tk[data-k]');
         if (!tk) return;
@@ -742,7 +742,7 @@ async function loadMarket(fast) {
       const sig = items.map(i => i.k).join('|');
       const itemHtml = it => `<span class="tk" data-k="${esc(it.k)}">${esc(it.k)} <b class="${it.c}">${it.v}</b></span>`;
       if (wrap.dataset.sig !== sig) {
-        // Pehle 3 indices chipke rehte hain (NIFTY 50, BANK NIFTY, BSE SENSEX), baaki chalti hai.
+        // The first 3 indices stay pinned (NIFTY 50, BANK NIFTY, BSE SENSEX), the rest scroll.
         const PINNED = 3;
         const pinned = items.slice(0, PINNED);
         const moving = items.slice(PINNED);
@@ -752,7 +752,7 @@ async function loadMarket(fast) {
           <div class="tape-track" id="tape" style="animation-duration:${secs}s">${line}${line}</div>`;
         wrap.dataset.sig = sig;
       } else {
-        // Sirf numbers badlo — animation dobara shuru nahi hoti (isliye hang/gap nahi).
+        // Change only the numbers - the animation does not restart (so no hang/gap).
         const map = new Map(items.map(i => [i.k, i]));
         wrap.querySelectorAll('.tk[data-k]').forEach(el => {
           const it = map.get(el.dataset.k);
@@ -821,7 +821,7 @@ function renderExchange() {
   $('nseNews').innerHTML = rows(ex.nse);
   $('bseNews').innerHTML = rows(ex.bse);
 }
-/* ---------- FIR alerts: max 10 lines, English pehle phir Hindi, auto delete ---------- */
+/* ---------- FIR alerts: max 10 lines, English first then Hindi, auto delete ---------- */
 async function loadFIR() {
   try {
     const d = await api('/api/fir-news');
@@ -837,20 +837,20 @@ async function loadFIR() {
       S.firSeen.add(key);
       S.fir.push({ title: n.title, link: n.link, source: n.source, pubDate: n.pubDate, lang: n.lang, addedAt: now });
     });
-    // 10 minute purani lines hata do
+    // drop lines older than 10 minutes
     S.fir = S.fir.filter(x => now - x.addedAt < 10 * 60 * 1000);
-    // dedupe set ko unlimited mat badhne do
+    // do not let the dedupe set grow unlimited
     while (S.firSeen.size > 800) {
       const first = S.firSeen.values().next();
       if (first.done) break;
       S.firSeen.delete(first.value);
     }
-    // har language max 10 (total 20 rakho, screen par 6 EN + 4 HI dikhenge)
+    // max 10 per language (20 total, 6 EN + 4 HI on screen)
     const enAll = S.fir.filter(x => x.lang === 'EN');
     const hiAll = S.fir.filter(x => x.lang === 'HI');
     S.fir = [...enAll.slice(-10), ...hiAll.slice(-10)];
     renderFIR();
-  } catch (e) { /* server band ho to purani lines rahengi */ }
+  } catch (e) { /* if the server is down, the old lines stay */ }
 }
 function renderFIR() {
   const bar = $('firbar'), list = $('firList');
@@ -865,7 +865,7 @@ function renderFIR() {
     <span class="tm">${esc(x.source || '')}</span></div>`).join('');
 }
 
-/* ---------- News se kaun sa stock chalega ---------- */
+/* ---------- Which stock will move from the news ---------- */
 function buildNewsPicks() {
   const map = new Map();
   (S.news || []).forEach(n => {
@@ -919,7 +919,7 @@ async function fillNpTargets() {
   const todo = S.np.filter(e => S.npTargets[e.sym] === undefined && !(S.analysis && S.analysis.symbol === e.sym)).slice(0, 6);
   for (const e of todo) {
     try {
-      // news target hamesha daily analysis se — 1s chart par 6 live feeds na bane
+      // news target always from daily analysis - do not create 6 live feeds on the 1s chart
       const a = await api('/api/analysis/' + encodeURIComponent(e.sym) + '?tf=1d&slim=1');
       S.npTargets[e.sym] = a.targetPct;
     } catch (err) { S.npTargets[e.sym] = null; }
@@ -970,7 +970,7 @@ function openSymbol(sym, ex) {
   S.tvFund = null; S.tvFundSym = '';
   renderDetail();
   if (document.body.dataset.view === 'chart') startStream();
-  // turant response: cached ho to chart same frame, warna loading text
+  // instant response: same frame if cached, otherwise loading text
   const sb = $('symbar');
   if (sb && !S.cache.has(sym + '|' + S.tf + '|' + S.ex)) {
     sb.innerHTML = `<span class="sym">${esc(sym)}</span><span class="co">${esc(S.ex)} · loading chart…</span>`;
@@ -994,7 +994,7 @@ function renderDetail() {
   $('dtNews').innerHTML = list.map(x => `<a class="nrow ${esc(x.tag)}" href="${esc(x.link)}" target="_blank" rel="noopener">
     <div class="nt"><span class="tag ${esc(x.tag)}">${esc(x.tag)}</span>${x.exchange ? ` <span class="tag">${esc(x.exchange)}</span>` : ''} ${esc(x.title)}</div>
     <div class="nm">${esc((x.matched || []).map(m => m.sym + ' · ' + m.name).join(' | ') || (x.symbols || []).join(', ') || '')} ${x.source ? '· ' + esc(x.source) : ''} · ${esc(tm(x.pubDate))}</div></a>`).join('') || '<div class="mut">—</div>';
-  // Detail mein NSE + BSE dono news hamesha dikhein
+  // In detail, always show both NSE + BSE news
   const ex = S.exchange || {};
   const exRows = arr => (arr || []).slice(0, 6).map(x => `<a class="nrow ${esc(x.tag || 'NEUTRAL')}" href="${esc(x.link)}" target="_blank" rel="noopener">
     <div class="nt"><span class="tag ${esc(x.tag || 'NEUTRAL')}">${esc(x.tag || 'NEUTRAL')}</span> ${esc(x.title)}</div>
@@ -1034,10 +1034,10 @@ function renderStatsInto(box, a) {
 function applyAnalysis(sym, tf, a, ex) {
   if (S.sym !== sym || S.tf !== tf || S.ex !== ex) return;
   S.analysis = a;
-  // koi ek panel fail ho jaye to baaki page/chart zinda rahe
+  // if one panel fails, the rest of the page/chart stays alive
   const safe = fn => { try { fn(); } catch (e) { console.error('render step failed', e); } };
   safe(() => renderSymbar(a));
-  // World stock: India-only panels (fundamentals, people, NSE news) skip karo.
+  // World stock: skip India-only panels (fundamentals, people, NSE news).
   if (ex === 'WORLD') {
     safe(() => renderWorldInfo(a));
     safe(() => renderChart());
@@ -1064,7 +1064,7 @@ function applyAnalysis(sym, tf, a, ex) {
 }
 function prefetchAnalysis(sym, ex) {
   if (!sym) return;
-  // tick timeframes par hover-prefetch mat karo — har hover ek live feed bana deta hai
+  // do not hover-prefetch on tick timeframes - every hover creates a live feed
   if (TF_META[S.tf] && (TF_META[S.tf].kind === 'tick' || TF_META[S.tf].kind === 'tickn')) return;
   const e = ex === 'BSE' ? 'BSE' : 'NSE';
   const key = sym + '|' + S.tf + '|' + e;
@@ -1164,7 +1164,7 @@ function renderStats(a) {
     <div class="pills">${a.patterns.map(p => `<span class="pill ${p.bias === 'bullish' ? 'b' : p.bias === 'bearish' ? 's' : ''}">${esc(p.name)}</span>`).join('')}</div>`;
 }
 function renderWhy(a) {
-  $('whyPane').innerHTML = `<div class="pane-head"><span>Kyun ye signal</span><span>real data</span></div>
+  $('whyPane').innerHTML = `<div class="pane-head"><span>Why this signal</span><span>real data</span></div>
     <div class="reasons">${a.reasons.map(r => `<div class="rsn">${esc(r)}</div>`).join('')}</div>`;
 }
 async function refreshNews() {
@@ -1221,7 +1221,7 @@ function renderNewsFeed() {
 
 /* charts */
 function clearCharts() {
-  // detail-sheet charts alag track hote hain — unhe main chart ke re-render par na todo
+  // detail-sheet charts are tracked separately - do not destroy them when the main chart re-renders
   const keep = new Set(S.dtCharts || []);
   S.charts.forEach(c => { if (!keep.has(c)) { try { c.remove(); } catch (e) { /* gone */ } } });
   S.charts = (S.charts || []).filter(c => keep.has(c));
@@ -1229,8 +1229,8 @@ function clearCharts() {
   S.vwSeries = null; S.candleSeries = null; S.lastCandle = null; S.priceLine = null; S.liveKey = null; S.tickCount = 0;
 }
 
-/* LightweightCharts ko sirf saaf, time-ascending data do.
-   Yahoo kabhi duplicate/unsorted candle deta hai — usse chart draw fail hota tha. */
+/* Give LightweightCharts only clean, time-ascending data.
+   Yahoo sometimes gives duplicate/unsorted candles - that made chart drawing fail. */
 function cleanCandles(arr) {
   if (!Array.isArray(arr)) return [];
   const out = []; let last = -Infinity;
@@ -1317,7 +1317,7 @@ function applyIndVisibility() {
     const el = $(id); if (!el) return;
     el.classList.toggle('on', S.indOn.has(subs[id]));
   });
-  // hidden container par chart 0-width banta hai; dikhne ke baad layout ke hisaab se size do
+  // on a hidden container the chart is built at 0 width; after it becomes visible, size it to the layout
   requestAnimationFrame(resizeSubCharts);
   setTimeout(resizeSubCharts, 250);
   // Vishwajeet buy/sell arrows on/off
@@ -1327,7 +1327,7 @@ function renderChart() {
   const a = S.analysis; if (!a) return;
   const ce = $('candles'); if (!ce) return;
   if (!window.LightweightCharts) { chartError('Chart library did not load. Please refresh the page.'); return; }
-  // Same stock + timeframe refresh: user ka zoom/pan wapas rakho (har minute reset na ho).
+  // Same stock + timeframe refresh: keep the user's zoom/pan (do not reset every minute).
   const renderKey = a.symbol + '|' + S.tf + '|' + S.ex;
   const keepRange = S.lastRenderKey === renderKey ? S.userRange : null;
   try {
@@ -1351,7 +1351,7 @@ function renderChart() {
     try {
       if (isFinite(Number(a.price))) S.priceLine = cs.createPriceLine({ price: Number(a.price), color: '#FCD535', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'LIVE' });
     } catch (e) { /* older lib */ }
-    // chart ke upar signal badge
+    // signal badge above the chart
     const host = $('candles');
     if (host) {
       host.querySelectorAll('.ch-badge').forEach(x => x.remove());
@@ -1423,8 +1423,8 @@ function renderChart() {
     S.lastRenderKey = renderKey;
     S.mainChart = c1;
     if (keepRange) {
-      // chart ko pehle size milne do, phir range lagao (warna autoSize use reset kar deta hai)
-      S.rangeLockedUntil = Date.now() + 1500;   // is dauran auto-fit ko user range na samjho
+      // let the chart get its size first, then set the range (otherwise autoSize resets it)
+      S.rangeLockedUntil = Date.now() + 1500;   // during this, do not treat auto-fit as a user range
       const token = (S.rangeToken = (S.rangeToken || 0) + 1);
       const restore = () => {
         if (S.rangeToken !== token || S.mainChart !== c1) return;
@@ -1438,7 +1438,7 @@ function renderChart() {
   } catch (e) {
     console.error('chart render failed', e);
     chartError('The chart could not be drawn. Tap Retry.');
-    // ek baar khud retry — zyada tar masla layout/0-size ka hota hai
+    // retry by itself once - mostly it is a layout / 0-size issue
     if (!S.chartRetryAt || Date.now() - S.chartRetryAt > 3000) {
       S.chartRetryAt = Date.now();
       setTimeout(() => { if (S.analysis) renderChart(); }, 500);
@@ -1615,7 +1615,7 @@ function renderPatternPane(a) {
 function destroyDetailCharts() {
   const dead = new Set(S.dtCharts || []);
   (S.dtCharts || []).forEach(c => { try { c.remove(); } catch (e) { /* gone */ } });
-  // dead chart objects ko S.charts se bhi hatao, warna list dheere-dheere badhti rehti hai
+  // also remove dead chart objects from S.charts, otherwise the list keeps growing slowly
   if (dead.size) S.charts = (S.charts || []).filter(c => !dead.has(c));
   S.dtCharts = [];
 }
@@ -1655,7 +1655,7 @@ async function loadPeople(sym) {
 }
 function renderChatProfile() {
   const el = $('chatProfile');
-  if (!el) return; // profile header hata diya gaya hai
+  if (!el) return; // the profile header was removed
   const a = S.analysis, p = S.people;
   const name = a ? a.name : S.sym;
   el.innerHTML = `<div class="avatar">${esc(S.sym.slice(0, 1) || '•')}</div>
@@ -1666,7 +1666,7 @@ function addMsg(html, c) {
   const box = $('chatMessages'); if (!box) return null;
   const d = document.createElement('div'); d.className = 'msg' + (c ? ' ' + c : ''); d.innerHTML = html;
   box.appendChild(d);
-  // chat ko 80 messages tak rakho — ghanton baad DOM bhar na jaye
+  // keep chat to 80 messages - so the DOM does not fill up after hours
   while (box.children.length > 80) box.removeChild(box.firstElementChild);
   box.scrollTop = box.scrollHeight;
   return d;
@@ -2088,12 +2088,12 @@ async function loadSectorPerf() {
     S.secPerf = d.sectors || {};
     S.secPerfTime = d.time;
     renderSectors();
-  } catch (e) { /* daily data se ranking chalegi */ }
+  } catch (e) { /* daily data will still drive the ranking */ }
 }
 function secGain(sec) {
   const p = S.secPerf && S.secPerf[sec.sector];
   if (p && p[S.secTf] != null) return p[S.secTf];
-  // fallback: member stocks ka average daily move
+  // fallback: average daily move of the member stocks
   if (S.secTf === 'd1') {
     const vals = sec.stocks.map(s => s.pct).filter(v => v != null && !isNaN(v));
     if (vals.length) return vals.reduce((a, b) => a + b, 0) / vals.length;
@@ -2144,14 +2144,14 @@ function renderSectors() {
 }
 /* Live prices: fast lane (per-stock, ~1-2s) + NSE bulk snapshot (60s) fallback. */
 let tapeOffsets = null;
-/* Neeche ki stock-tape mein abhi kaun kaun screen par hai — usi hisaab se
-   server ko batate hain kaunse price pehle refresh karne hain. */
+/* Who is on screen right now in the stock tape below - and with that
+   we tell the server which prices to refresh first. */
 function tapeVisibleSymbols(pad) {
   const box = $('stockTape');
   const tr = $('stockTapeTrack');
   if (!box || !tr) return [];
   if (!tapeOffsets || tapeOffsets.track !== tr || !tapeOffsets.items.length) {
-    // ek hi baar naapo: track ke left edge se har item ki doori
+    // measure once: the distance of each item from the track's left edge
     const base = tr.getBoundingClientRect().left;
     const items = [...tr.querySelectorAll('.tk-s[data-s]')].map(el => {
       const r = el.getBoundingClientRect();
@@ -2171,7 +2171,7 @@ function tapeVisibleSymbols(pad) {
 function collectWatch() {
   const set = new Set();
   try { tapeVisibleSymbols().forEach(s => set.add(s)); } catch (e) { /* ignore */ }
-  // jo chip is waqt screen par dikh raha hai (phone par list badi ho to cap)
+  // the chip visible on screen right now (cap on phones when the list is long)
   let k = 0;
   for (const el of document.querySelectorAll('.stk[data-sym]')) {
     if (++k > 600) break;
@@ -2192,7 +2192,7 @@ async function loadLivePrices() {
     const m = new Map();
     for (const r of rows) m.set(String(r[0]).toUpperCase(), { p: r[1], pct: r[2], age: r[3], c: r[4] });
     if (rows.length) { S.liveFast = m; S.liveFastAt = d.at; S.liveStats = d.stats; }
-  } catch (e) { /* fast lane na mile to bulk hi chalega */ }
+  } catch (e) { /* if the fast lane is unavailable, bulk still runs */ }
 }
 async function loadNseStocks() {
   const tasks = [loadLivePrices()];
@@ -2228,7 +2228,7 @@ function applyLivePrices() {
     }
   }
   stockTapeUpdate();
-  // sector chips ka % turant update (aur upar/neeche ka flash)
+  // sector chips' % updates instantly (plus the up/down flash)
   document.querySelectorAll('.stk[data-sym]').forEach(el => {
     const q = liveQuote(el.dataset.sym);
     if (!q) return;
@@ -2243,7 +2243,7 @@ function applyLivePrices() {
       if (q.pct != null) el.dataset.pct = q.pct;
     }
   });
-  // stock detail panel ka price bhi live (jo stock khula hai wahi)
+  // the stock detail panel price is live too (whichever stock is open)
   const sp = S.spSym ? liveQuote(S.spSym) : null;
   const spEl = $('spPrice');
   if (sp && spEl && sp.p != null) {
@@ -2263,14 +2263,14 @@ function applyLivePrices() {
 }
 function liveStocksTick() {
   clearTimeout(S.liveStockTimer);
-  const wait = window.innerWidth <= 760 ? 3000 : 1200;   // phone par halka, PC par ~1s
+  const wait = window.innerWidth <= 760 ? 3000 : 1200;   // lighter on phone, ~1s on PC
   S.liveStockTimer = setTimeout(async () => {
     if (!document.hidden) await loadNseStocks();
     liveStocksTick();
   }, wait);
 }
-/* Neeche wali tape: NSE+BSE ke saare stocks, aaj ke % ke saath.
-   Pehli baar DOM banta hai, phir sirf numbers update hote hain (fast). */
+/* Tape below: all NSE+BSE stocks with today's %. 
+   The DOM is built once, then only numbers update (fast). */
 let tapeCells = null;
 function stockTapeUpdate() {
   const box = $('stockTape');
@@ -2279,31 +2279,31 @@ function stockTapeUpdate() {
   for (const sec of S.sectors || []) for (const s of (sec.stocks || [])) stocks.push(s);
   if (!stocks.length) return;
   stocks.sort((a, b) => (b.pct == null ? -999 : b.pct) - (a.pct == null ? -999 : a.pct));
-  // Phone par sirf top 320 (DOM chhota = app turant khulti hai, RAM bachti hai).
+  // On phones only the top 320 (smaller DOM = app opens instantly, saves RAM).
   const shown = window.innerWidth <= 760 && stocks.length > 320 ? stocks.slice(0, 320) : stocks;
   if (box.dataset.count !== String(shown.length) || !tapeCells || tapeCells.box !== box || !tapeCells.cells.length) {
     const item = s => `<span class="tk tk-s" data-s="${esc(s.symbol)}" data-ex="${s.nse ? 'NSE' : 'BSE'}">${esc(s.symbol)} <i class="px">${s.price == null ? '' : '₹' + fmt(s.price)}</i> <b class="${cl(s.pct)}">${s.pct == null ? '—' : sg(s.pct) + '%'}</b></span>`;
     const line = shown.map(item).join('');
     box.innerHTML = `<div class="tape-track" id="stockTapeTrack">${line}${line}</div>`;
     box.dataset.count = String(shown.length);
-    // har cell ka reference ek baar hi dhoondho (querySelector har tick par mehnga hai)
+    // find each cell's reference only once (querySelector on every tick is expensive)
     tapeCells = {
       box,
       cells: [...box.querySelectorAll('.tk[data-s]')].map(el => ({ s: el.dataset.s, b: el.querySelector('b'), px: el.querySelector('.px') }))
     };
-    // Har jagah same padhne ki speed: ~40 px per second.
+    // Same reading speed everywhere: ~40 px per second.
     setTimeout(() => {
       const tr = $('stockTapeTrack');
       if (!tr) return;
       const half = tr.scrollWidth / 2;
-      // ~85 px per second: padhne layak par pehle se tez.
+      // ~85 px per second: readable but faster than before.
       tr.style.animationDuration = Math.max(240, Math.round(half / 85)) + 's';
     }, 300);
     return;
   }
   const map = new Map(shown.map(s => [s.symbol, s]));
-  // Sirf wahi cells likho jo screen par hain ya agle 3-4 second mein aa rahe hain
-  // (8664 spans har 2 second par likhne se 370ms jank hota tha).
+  // Write only the cells that are on screen or arriving in the next 3-4 seconds
+  // (writing 8664 spans every 2 seconds caused 370ms of jank).
   let vis = null;
   try { vis = new Set(tapeVisibleSymbols(420)); } catch (e) { vis = null; }
   for (const c of tapeCells.cells) {
@@ -2394,7 +2394,7 @@ async function wlTick() {
       if (p) p.textContent = unit + fmt(q.p);
       if (pc) { pc.textContent = q.pct == null ? '' : sg(q.pct) + '%'; pc.className = 'pc ' + cl(q.pct); }
     });
-  } catch (e) { /* purana data hi rahega */ }
+  } catch (e) { /* keep the old data */ }
 }
 function wlStart() {
   clearInterval(S.wlTimer);
@@ -2402,7 +2402,7 @@ function wlStart() {
   wlTick();
 }
 
-/* info tab: jo bhi analysis mein hai + fundamentals */
+/* info tab: whatever the analysis has + fundamentals */
 function renderTvInfo() {
   const box = $('tvInfo'); if (!box) return;
   const a = S.analysis;
@@ -2517,7 +2517,7 @@ function renderTvFund() {
     keys.map(([k, v]) => '<div><i>' + esc(k) + '</i><b>' + esc(v) + '</b></div>').join('') + '</div>');
   part.push('<div class="tvf-src">Source: ' + esc(f.source || 'Screener.in + Yahoo Finance') + (f.fallback ? ' · statements filled from Yahoo Finance filings' : '') + ' · cached up to 12 hours</div>');
 
-  // company ka haal: profit aur sales ka trend dekh kar seedha verdict
+  // company health: judge the profit and sales trend and give a straight verdict
   let verdict = { t: 'AVERAGE', c: '', why: [] };
   try {
     if (an && an.rows && Array.isArray(an.rows.netProfit) && an.rows.netProfit.length >= 2) {
@@ -2605,7 +2605,7 @@ function drawInit() {
     const b = e.target.closest('button[data-tool]');
     if (b) drawToolAction(b.dataset.tool);
   });
-  // Subcharts ka size har layout change par khud adjust (flex row badle, fullscreen, dock chat)
+  // Subchart sizes adjust themselves on every layout change (flex row change, fullscreen, dock chat)
   if (typeof ResizeObserver !== 'undefined' && !window.__srSubRO) {
     window.__srSubRO = new ResizeObserver(() => resizeSubCharts());
     document.querySelectorAll('.tv-subs .sub').forEach(el => window.__srSubRO.observe(el));
@@ -2674,7 +2674,7 @@ function drawToolAction(id) {
   if (id === 'del') { drawDeleteSel(); return; }
   if (id === 'clear') { drawClearAll(); return; }
   if (id === 'ai') { drawAi(); return; }
-  if (DRAW_TOOLS[id] && !DRAW.visible) DRAW.visible = true;   // drawing shuru karo to hidden layer wapas dikhe
+  if (DRAW_TOOLS[id] && !DRAW.visible) DRAW.visible = true;   // starting a drawing brings the hidden layer back
   DRAW.tool = id; DRAW.pts = []; DRAW.hover = null; DRAW.brushPts = null;
   drawSyncToolbar(); drawRender();
 }
@@ -3107,7 +3107,7 @@ function tvAttachChartTools(chart, series) {
   }
   try {
     chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
-      // sirf user ke pan/zoom ko yaad rakho, programmatic fit/restore ko nahi
+      // remember only the user's pan/zoom, not programmatic fits/restores
       if (Date.now() - (S.userAt || 0) < 2500 && Date.now() > (S.rangeLockedUntil || 0)) {
         try { S.userRange = chart.timeScale().getVisibleLogicalRange(); } catch (e) { /* ignore */ }
       }
@@ -3136,7 +3136,7 @@ document.addEventListener('keydown', e => {
     const had = DRAW.pts.length || DRAW.brushPts || DRAW.sel || DRAW.tool !== 'cursor';
     DRAW.pts = []; DRAW.brushPts = null; DRAW.hover = null; DRAW.sel = null;
     if (DRAW.tool !== 'cursor') { DRAW.tool = 'cursor'; drawSyncToolbar(); }
-    if (had) { drawRender(); e.stopImmediatePropagation(); }   // pehle drawing cancel, fullscreen na band ho
+    if (had) { drawRender(); e.stopImmediatePropagation(); }   // cancel drawing first so fullscreen does not close
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && DRAW.sel) {
     e.preventDefault(); drawDeleteSel();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -3236,7 +3236,7 @@ function wireTvWorkspace() {
     } else openSymbol(row.dataset.sym, row.dataset.ex || 'NSE');
   });
   wlStart();
-  // news date filter (aaj / kal / parson)
+  // news date filter (today / yesterday / day before)
   const days = $('newsDays');
   if (days) days.addEventListener('click', e => {
     const b = e.target.closest('button[data-d]'); if (!b) return;
@@ -3338,7 +3338,7 @@ function renderSetup() {
     if (txt) txt.textContent = p.running ? ('scanning ' + p.done + ' / ' + p.total + ' stocks (' + pct + '%) · errors ' + p.errors)
       : ('scan complete · ' + p.total + ' stocks · ' + p.secs + 's · errors ' + p.errors);
   }
-  // Multi-TF confluence leaderboard: sabse zyada timeframes par inside candle.
+  // Multi-TF confluence leaderboard: most timeframes with an inside candle.
   const leaders = $('setupLeaders');
   if (leaders) {
     const bySym = new Map();
@@ -3423,14 +3423,14 @@ function wireSetup() {
 async function loadOptChain() {
   const sel = $('optUnd');
   if (!sel) return;
-  // Har naye load par purane replies ko invalid karo (NSE<->BSE switch race).
+  // Invalidate old replies on every new load (NSE<->BSE switch race).
   S.optGen = (S.optGen || 0) + 1;
   const ex = S.optEx || 'NSE';
   try {
     const d = await api('/api/options/underlyings?ex=' + ex);
     const list = d.underlyings || [];
     const keep = sel.value;
-    // Pehle saare NIFTY/BSE indices, uske baad stocks.
+    // First all NIFTY/BSE indices, then stocks.
     const isIdx = u => /NIFTY|SENSEX|BANKEX|FOCIT/.test(u);
     const idx = list.filter(isIdx);
     const stk = list.filter(u => !isIdx(u));
@@ -3440,7 +3440,7 @@ async function loadOptChain() {
       '<option value="">no contracts</option>';
     if (list.includes(keep)) sel.value = keep;
     else {
-      // NSE par NIFTY, BSE par SENSEX default.
+      // NIFTY for NSE, SENSEX for BSE by default.
       const pref = ex === 'BSE' ? 'SENSEX' : 'NIFTY';
       if (list.includes(pref)) sel.value = pref;
     }
@@ -3473,7 +3473,7 @@ async function loadOptExpiry() {
       expSel.value = exps.includes(keep) ? keep : (exps.includes(live.expiry) ? live.expiry : exps[0]);
     }
     renderOptTable();
-    // lot size + contract symbol ladder background mein (blocking nahi)
+    // lot size + contract symbol ladder in the background (non-blocking)
     api('/api/options/chain?underlying=' + encodeURIComponent(u) + '&ex=NSE').then(d => {
       S.optLadder = d; S.optSig = ''; renderOptTable();
     }).catch(() => {});
@@ -3513,9 +3513,9 @@ async function loadOptSpot() {
     const q = await api('/api/quotes?symbols=' + encodeURIComponent(ys));
     const row = (q.quotes || [])[0];
     if (row && !row.error && row.price != null) S.optSpot = row.price;
-  } catch (e) { /* purana spot hi rahega */ }
+  } catch (e) { /* keep the old spot */ }
 }
-/* BSE chain mein premiums sirf Kite se aate hain; spot free feed se live rehta hai. */
+/* In the BSE chain, premiums only come from Kite; spot stays live from the free feed. */
 function paintOptBseSpot() {
   const d = S.optChain; if (!d) return;
   const exp = ($('optExp') || {}).value || '';
@@ -3536,7 +3536,7 @@ function paintOptBseSpot() {
 async function loadOptLive() {
   const gen = S.optGen || 0;
   const ex = S.optEx || 'NSE';
-  if (ex !== 'NSE') S.optNse = null;   // BSE/other par purana NSE live chain na dikhe
+  if (ex !== 'NSE') S.optNse = null;   // do not show an old NSE live chain on BSE/other
   if (S.optNse) {
     const d = S.optNse;
     const exp = ($('optExp') || {}).value || d.expiry;
@@ -3562,7 +3562,7 @@ function optLiveTick() {
   S.optLiveTimer = setTimeout(async () => {
     if (document.body.dataset.view !== 'optchain') return;
     if (S.optEx !== 'NSE' && S.optChain) {
-      // BSE chain: spot ko har 2 second live rakho (premiums Kite par).
+      // BSE chain: keep spot live every 2 seconds (premiums come from Kite).
       await loadOptSpot();
       paintOptBseSpot();
       optLiveTick();
@@ -3573,7 +3573,12 @@ function optLiveTick() {
     optLiveTick();
   }, S.optNse ? 1500 : 2000);
 }
-const optOi = n => n == null ? '—' : (n >= 1e7 ? (n / 1e7).toFixed(2) + 'Cr' : n >= 1e5 ? (n / 1e5).toFixed(2) + 'L' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n));
+const optOi = n => {
+  if (n == null || !isFinite(n)) return '—';
+  const v = Math.round(Number(n));
+  const a = Math.abs(v);
+  return a >= 1e7 ? (v / 1e7).toFixed(2) + 'Cr' : a >= 1e5 ? (v / 1e5).toFixed(2) + 'L' : a >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : String(v);
+};
 const optPx = v => v == null ? '—' : Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const optIv = v => (v == null || !v) ? '—' : Number(v).toFixed(1);
 const optPct = v => v == null ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';
@@ -3586,8 +3591,8 @@ function optSig() {
   return 'nse|' + d.underlying + '|' + exp + '|' + d.rows.length + '|' + (d.rows[0] || {}).strike + '|' + (d.rows[d.rows.length - 1] || {}).strike;
 }
 
-/* NSE ka poora live chain - cells ek baar bante hain, phir sirf numbers badalte
-   hain (koi flicker / scroll jump nahi). */
+/* NSE's full live chain - cells are built once, then only numbers change
+   (no flicker / scroll jump). */
 function buildOptNse() {
   const d = S.optNse, tbl = $('optTable'), meta = $('optMeta');
   if (!tbl || !d) return;
@@ -3711,7 +3716,7 @@ function optExcel() {
   a.href = url; a.download = 'Stock-Radar-Option-Chain-' + und + (exp ? '-' + exp : '') + '.xls';
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  spToast('Option chain Excel download shuru ✓');
+  spToast('Option chain Excel download started ✓');
 }
 function optPrintHtml() {
   const { rows } = optChainRows();
@@ -3902,7 +3907,7 @@ function renderStockDetail(f, a) {
   $('spChg').className = 'sp-chg ' + (chg == null ? '' : cl(chg));
   $('spSrc').textContent = f.screener ? 'Screener.in · Yahoo Finance · Google News' : 'Yahoo Finance · Google News (Screener page not found)';
 
-  // WHY up/down — English pehle, phir Hindi
+  // WHY up/down - English first, then Hindi
   const w = f.why || {};
   $('spWhy').innerHTML = `<div class="sp-h">TODAY'S MOVE · WHY UP / DOWN</div>
     <div class="sp-why-en"><span class="sp-lang">EN</span><p>${esc(w.en || '—')}</p></div>
@@ -3977,13 +3982,13 @@ function renderStockDetail(f, a) {
     ${pros.map(x => `<div class="sp-pro">✔ ${esc(x)}</div>`).join('')}
     ${cons.map(x => `<div class="sp-con">✖ ${esc(x)}</div>`).join('')}` : '';
 
-  // News — English pehle, phir Hindi
+  // News - English first, then Hindi
   const en = (f.news && f.news.en) || [], hi = (f.news && f.news.hi) || [];
   $('spNewsEnMeta').textContent = en.length + ' headlines';
   $('spNewsHiMeta').textContent = hi.length + ' headlines';
   $('spNewsEn').innerHTML = spNewsList(en, 'en');
   $('spNewsHi').innerHTML = spNewsList(hi, 'hi');
-  // Company feed mein news kam ho to stock ke apne news endpoint se aur bharo.
+  // If the company feed has little news, fill from the stock's own news endpoint.
   if (en.length < 5) {
     const want = S.spSym;
     if (!en.length) $('spNewsEnMeta').textContent = 'loading company news…';
@@ -4234,7 +4239,7 @@ function spReportReady() {
   return true;
 }
 function spOpenReport() {
-  // Data abhi load ho raha ho to khali report na khule.
+  // If data is still loading, do not open an empty report.
   if (!spReportReady()) return;
   const { r, doc, rows } = spReportParts();
   $('spReportBody').innerHTML = doc;
@@ -4246,16 +4251,16 @@ function spOpenReport() {
   a.download = r.sym + '-stock-radar.xls';
   $('spReport').hidden = false;
 }
-/* Excel: report HTML server ko bhejo, file HTTP se download hoti hai
-   (blob/anchor tricks ki zaroorat nahi). Blob link fallback rehta hai. */
+/* Excel: send the report HTML to the server, the file is downloaded over HTTP
+   (no blob/anchor tricks needed). The blob link stays as fallback. */
 async function spDownloadExcel() {
   if (!spReportReady()) return;
   spOpenReport();
-  // Report tab pe pehle se ready client-side Excel link hai — login ki zaroorat nahi.
+  // The Report tab already has the client-side Excel link ready - no login needed.
   const blobLink = $('spReportXls');
   if (blobLink && /^blob:/.test(blobLink.href || '')) {
     blobLink.click();
-    spToast('Excel download shuru ✓');
+    spToast('Excel download started ✓');
     return;
   }
   const { r, rows } = spReportParts();
@@ -4275,7 +4280,7 @@ async function spDownloadExcel() {
     ifr.src = url;
     document.body.appendChild(ifr);
     setTimeout(() => { try { ifr.remove(); } catch (e) { /* gone */ } }, 60000);
-    spToast('Excel download shuru ✓');
+    spToast('Excel download started ✓');
   } catch (e) {
     spToast('Excel: ' + e.message + ' — try the link from the report tab');
   }
@@ -4286,7 +4291,7 @@ function spCloseReport() {
   spReportUrl = '';
   if (u) setTimeout(() => URL.revokeObjectURL(u), 60 * 1000);
 }
-/* Synchronous copy (click ke andar chalta hai, naye tab se focus nahi jaata). */
+/* Synchronous copy (runs inside the click, focus does not move to a new tab). */
 function copySync(text) {
   try {
     const ta = document.createElement('textarea');
@@ -4304,7 +4309,7 @@ function shareTarget(app) {
   const t = encodeURIComponent(text);
   const u = encodeURIComponent(location.origin + '/');
   switch (app) {
-    // href = app ka apna link (installed app seedha khulta hai), web = fallback
+    // href = the app's own link (installed app opens directly), web = fallback
     case 'whatsapp': return { href: 'whatsapp://send?text=' + t, web: 'https://wa.me/?text=' + t, app: 'WhatsApp', copy: true };
     case 'sms': return { href: 'sms:?&body=' + t, app: 'SMS', copy: true };
     case 'x': return { href: 'twitter://post?message=' + t, web: 'https://twitter.com/intent/tweet?text=' + t, app: 'X', copy: true };
@@ -4330,7 +4335,7 @@ function watchAppOpen(app, web) {
   appWatchTimer = setTimeout(() => {
     document.removeEventListener('visibilitychange', onVis);
     window.removeEventListener('blur', mark);
-    if (left || document.hidden) return; // app khul gayi
+    if (left || document.hidden) return; // the app has opened
     const msg = app + ' app is not installed on this device.';
     if (note) note.innerHTML = msg +
       (web ? ` <a href="${web}" target="_blank" rel="noopener">Open web version</a>` : '') +
@@ -4403,7 +4408,7 @@ function setView(view) {
   const show = VIEW_SECTIONS[view];
   ALL_SECTIONS.forEach(id => {
     const el = $(id);
-    // News headline tape har page par dikhti rahe.
+    // Keep the news headline tape visible on every page.
     if (el) el.classList.toggle('view-off', id !== 'news' && !show.includes(id));
   });
   document.querySelectorAll('[data-view]').forEach(b => {
@@ -4417,7 +4422,7 @@ function setView(view) {
       startStream();
     }, 80);
   } else {
-    // chart chhodte hi live feed band — server par ghanton tak polling na chale
+    // leaving the chart stops the live feed - so the server does not poll for hours
     stopStream();
   }
   if (view === 'home' || view === 'fir') { loadFIR(); renderFIR(); }
@@ -4427,7 +4432,7 @@ function setView(view) {
     else if (setupState.progress && setupState.progress.running) { clearTimeout(setupState.poll); loadSetup(); }
   }
   if (view === 'optchain') loadOptChain();
-  // Wapas aane par wahi scroll jagah (naya view apne top se shuru hota hai).
+  // Back to the same scroll position (a new view starts at its own top).
   if (prev !== view) {
     const y = VIEW_SCROLL[view] || 0;
     requestAnimationFrame(() => window.scrollTo({ top: y, behavior: 'auto' }));
@@ -4443,7 +4448,7 @@ function chartSymOpen(on) {
   if (want) {
     const inp = $('chSymInput');
     if (inp) { inp.value = ''; setTimeout(() => inp.focus(), 30); }
-    // Khaali box par bhi kuch dikhe: popular crypto.
+    // Even an empty box shows something: popular crypto.
     setTimeout(() => { if (inp && !inp.value.trim()) chartSymSearch(''); }, 120);
   }
 }
@@ -4451,7 +4456,7 @@ async function chartSymSearch(q) {
   const list = $('chSymList'); if (!list) return;
   q = String(q || '').trim();
   try {
-    // India (NSE/BSE) + poori duniya ke markets + crypto ek saath.
+    // India (NSE/BSE) + markets of the whole world + crypto together.
     // Khaali query = popular crypto list (top coins).
     const [local, world] = await Promise.all([
       q ? api('/api/search?q=' + encodeURIComponent(q)).catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
@@ -4464,7 +4469,7 @@ async function chartSymSearch(q) {
     const worldItems = (world.results || [])
       .filter(x => x.india ? !seen.has(String(x.symbol).toUpperCase()) : true)
       .slice(0, 16).map(x => ({ ...x, w: 1 }));
-    // Country query (e.g. "India", "Japan") -> us desh ke bade stocks pehle.
+    // Country query (e.g. "India", "Japan") -> big stocks of that country first.
     coItems = world.country ? worldItems.concat(localItems) : localItems.concat(worldItems);
     if (!coItems.length) { list.hidden = true; list.innerHTML = ''; return; }
     list.innerHTML = coItems.slice(0, 20).map((x, i) => {
@@ -4485,7 +4490,7 @@ async function chartSymSearch(q) {
     }));
   } catch (e) { list.hidden = true; }
 }
-/* World stock / crypto chart kholein (India ke liye normal chart). */
+/* Open a world stock / crypto chart (uses the normal chart for India). */
 function openWorldSymbol(w) {
   if (!w) return;
   if (w.india) return openSymbol(w.symbol, w.exchange || 'NSE');
@@ -4528,7 +4533,7 @@ async function openChartFromSearch() {
 function wire() {
   // left rail + top nav + mobile tabbar -> one clean view at a time
   document.querySelectorAll('[data-view]').forEach(el => {
-    if (el === document.body) return;   // body par listener = har click par view dobara render
+    if (el === document.body) return;   // a listener on body = re-render the view on every click
     el.addEventListener('click', e => {
       e.preventDefault();
       setView(el.dataset.view);
@@ -4546,7 +4551,7 @@ function wire() {
   $('themeSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.theme = b.dataset.theme; applySettings(); if (S.analysis) { renderChart(); if (S.selectedNews) renderStatsInto($('dtStats'), S.analysis); } });
   $('timeSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.minutes = Number(b.dataset.min); applySettings(); restartTimer(); });
   $('hlSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.running = b.dataset.run === '1'; applySettings(); });
-  // TradingView-style chart top bar: timeframe dropdown (upar click -> niche khulta hai)
+  // TradingView-style chart top bar: timeframe dropdown (opens downward on click)
   renderTfMenu();
   renderSpTfBar();
   const chTfBtn = $('chTfBtn'), chTfMenu = $('chTfMenu');
@@ -4619,7 +4624,7 @@ function wire() {
     const w = $('chSymWrap');
     if (w && !w.contains(e.target)) chartSymOpen(false);
   });
-  /* href="#" wale links (downloads, news bina link) page ko upar mat koodne do */
+  /* do not let href="#" links (downloads, news without a link) jump the page to the top */
   document.addEventListener('click', e => {
     const a = e.target.closest('a[href="#"]');
     if (a) e.preventDefault();
@@ -4664,14 +4669,14 @@ function wire() {
     const nt = a.querySelector('.nt');
     openNewsReader(href, (nt ? nt.textContent : a.textContent).trim().slice(0, 120), (a.querySelector('.nm') || {}).textContent || '');
   }, true);
-  /* Auto-update: news ki jaanch har 20 second (server khud background mein
-     taaza karta hai). Index/stock prices ka 1-second tick upar fastTimer
-     aur live price engine karte hain — yahan dobara market fetch nahi. */
+  /* Auto-update: news check every 20 seconds (the server checks in the background
+     refreshes it). Index/stock prices' 1-second tick is handled by fastTimer
+     and the live price engine above - no market fetch repeated here. */
   let lastNewsSig = '';
   setInterval(async () => {
     if (document.hidden) return;
     try {
-      // Sirf ~100 B signature — poora 30 KB news har 20s nahi.
+      // Only the ~100 B signature - not the full 30 KB news every 20s.
       const s = await api('/api/news-sig');
       if (lastNewsSig && s.sig !== lastNewsSig) loadNews();
       lastNewsSig = s.sig;
@@ -4736,7 +4741,7 @@ function wire() {
   if (spShareSheetEl) {
     spShareSheetEl.addEventListener('click', e => {
       if (e.target === spShareSheetEl || e.target.closest('#spShareClose')) { spShareSheetEl.hidden = true; return; }
-      // Asli link (<a href>) hai, isliye browser khud kholta hai — popup blocker nahi lagta.
+      // It is a real link (<a href>), so the browser opens it itself - no popup blocker.
       const noteCopy = e.target.closest('[data-note-copy]');
       if (noteCopy) {
         e.preventDefault();
@@ -4746,7 +4751,7 @@ function wire() {
       }
       const a = e.target.closest('a[data-share]');
       if (a) {
-        if (a.dataset.copy) copySync(spShareText()); // app mein paste ke liye
+        if (a.dataset.copy) copySync(spShareText()); // for pasting inside the app
         if (a.dataset.label && a.dataset.label !== 'Email') watchAppOpen(a.dataset.label, a.dataset.web);
         else spShareSheetEl.hidden = true;
         return;
@@ -4816,7 +4821,7 @@ function wire() {
     document.querySelectorAll('#secTf button').forEach(x => x.classList.toggle('on', x === b));
     renderSectors();
   });
-  // hover pe analysis prefetch -> click karte hi chart instant
+  // prefetch analysis on hover -> the chart is instant when clicked
   document.addEventListener('mouseover', e => {
     const el = e.target.closest('.stk[data-sym], .np-card[data-sym]');
     if (el) prefetchAnalysis(el.dataset.sym, el.dataset.ex || 'NSE');
@@ -4916,7 +4921,7 @@ async function openNewsReader(link, title, source) {
 }
 
 function pickDefaultSymbol() {
-  // Bade, poori tarah covered stocks pehle — chart, fundamentals, news sab turant bhare hue mile.
+  // Big, fully covered stocks first - chart, fundamentals, news all filled instantly.
   const top = ['RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'SBIN', 'ICICIBANK'];
   const have = new Set();
   (S.sectors || []).forEach(g => (g.stocks || []).forEach(s => { if (s && s.symbol) have.add(s.symbol); }));
@@ -4980,9 +4985,9 @@ function startHealthWatch() {
     } catch (e) {
       fails++;
       if (fails >= 2) netBanner(true, 'Live server is restarting — this page will reconnect by itself…');
-      // NOTE: yahan page reload nahi karte. Server down hone par tunnel 502
-      // error page dikha sakta hai; is page ko zinda rakhna hi recovery hai.
-      // Server wapas aate hi bootAt change par (neeche) ek baar reload hota hai.
+      // NOTE: we do not reload the page here. When the server is down the tunnel may
+      // show a 502 error page; keeping this page alive is the recovery.
+      // As soon as the server is back, bootAt changes and (below) it reloads once.
     }
   }, 30000);
 }
@@ -4998,13 +5003,13 @@ async function init() {
     setView(startView);
     await Promise.race([step('config', loadConfig), new Promise(r => setTimeout(r, 700))]);
     loadReleases(); initChat();
-    // Sab feeds ek saath shuru — ek slow ho to baaki ka intezaar na ho.
+    // Start all feeds together - if one is slow, others do not wait for it.
     const boot = [step('suggest', loadSuggest), step('news', loadNews), step('market', loadMarket), step('ipo', loadIpo)];
-    // bhaari sector list (4,300+ stocks) baad mein — pehla paint turant
+    // the heavy sector list (4,300+ stocks) later - first paint instantly
     setTimeout(() => step('sectors', loadSectors), 400);
     step('nse-stocks', loadNseStocks);
     liveStocksTick();
-    // Default stock turant kholo (RELIANCE: sabse poora data — chart, news, fundamentals)
+    // Open the default stock right away (RELIANCE: the most complete data — chart, news, fundamentals)
     if (!S.sym) {
       const pick = pickDefaultSymbol() || 'RELIANCE';
       if (pick) {
@@ -5024,7 +5029,7 @@ async function init() {
   } catch (e) {
     console.error('init failed', e);
     netBanner(true, 'Could not load data — retrying automatically…');
-    // page reload loop mat banao: sirf data dobara maango
+    // do not create a page reload loop: just request the data again
     setTimeout(() => { try { refreshAll(); } catch (err) { /* ignore */ } }, 15000);
   }
 }

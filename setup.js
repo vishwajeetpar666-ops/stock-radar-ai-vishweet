@@ -1,26 +1,26 @@
 /* ====================================================================
    SETUP ENGINE · INSIDE CANDLE SETUP
 
-   Inside candle = aaj ki candle poore pichhli ("mother") candle ke high-low
-   ke andar band ho jaye. Market ka classic "squeeze" — energy jama hoti hai
-   aur breakout par move nikalta hai.
+   Inside candle = today's candle sits fully inside the previous ("mother") candle's high-low
+   and closes inside it. The classic market "squeeze" - energy builds up
+   and the move comes out on the breakout.
 
-   Isme sirf detection nahi, uske aage ka research bhi hai:
-   - 8 timeframes (5m, 15m, 30m, 1h, 4h, 1D, 1W, 1M) ek hi base data se.
-   - forming / just-closed dono states.
-   - nesting (inside ke inside ke inside), NR7, squeeze percentile,
+   It is not just detection, there is research behind it too:
+   - 8 timeframes (5m, 15m, 30m, 1h, 4h, 1D, 1W, 1M) from the same base data.
+   - forming / just-closed states.
+   - nesting (inside inside inside), NR7, squeeze percentile,
      ATR compression, volume dry-up.
-   - har stock+TF ka apna historical edge (pichhle ~1-2 saal mein aise
-     inside candle ke breakout kitne baar kaam aaye) — guess nahi, ginti.
-   - bullish/bearish bias close ki position + mother candle + trend se.
-   - breakout levels (up/down), stop, arming (price level ke paas).
+   - each stock+TF has its own historical edge (how often such an
+     inside-candle breakout worked in the last ~1-2 years) - counting, not guessing.
+   - bullish/bearish bias from close position + mother candle + trend.
+   - breakout levels (up/down), stop, arming (near the price level).
    ==================================================================== */
 'use strict';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const YC = 'https://query1.finance.yahoo.com/v8/finance/chart/';
 
-/* base feed jo Yahoo deta hai (ek fetch se kai timeframes ban jaate hain) */
+/* base feed that Yahoo provides (one fetch builds many timeframes) */
 const KINDS = {
   i5: { range: '1mo', interval: '5m' },   // 5m 15m 30m 1h
   h1: { range: '6mo', interval: '60m' },  // 4h
@@ -71,7 +71,7 @@ async function fetchKind(sym, kind) {
       }
       if (candles.length < 20) throw new Error('too few candles');
       series.set(key, { at: Date.now(), candles });
-      // memory cap: purani series hatao (Render free 512MB)
+      // memory cap: drop old series (Render free 512MB)
       while (series.size > 1200) {
         const first = series.keys().next();
         if (first.done) break;
@@ -83,7 +83,7 @@ async function fetchKind(sym, kind) {
   throw lastErr || new Error('unavailable');
 }
 
-/* base candles ko kisi bhi timeframe mein bucket karo */
+/* bucket the base candles into any timeframe */
 function aggregate(base, tf) {
   const { secs } = TFS[tf];
   if (tf === '1w' || tf === '1mo') {
@@ -93,7 +93,7 @@ function aggregate(base, tf) {
       const d = new Date((c.t + 19800) * 1000);
       let k;
       if (tf === '1w') {
-        // Monday se shuru hone wala week
+        // week starting on Monday
         const dow = (d.getUTCDay() + 6) % 7;
         const monday = new Date(d.getTime() - dow * 86400000);
         k = monday.toISOString().slice(0, 10);
@@ -137,8 +137,8 @@ function ema(vals, n) {
   return e;
 }
 
-/* mother candle ki range pichhli 60 ranges mein kitne percentile par hai
-   (100 = sabse chhoti = sabse zyada squeeze) */
+/* where the mother candle's range sits among the last 60 ranges
+   (100 = the smallest = the strongest squeeze) */
 function squeezePct(candles, mi) {
   const r = candles[mi].h - candles[mi].l;
   const from = Math.max(1, mi - 60);
@@ -152,9 +152,9 @@ function squeezePct(candles, mi) {
   return total ? Math.round((below / total) * 100) : null;
 }
 
-/* Is stock+TF par pichhli inside candles ke breakout ka asli hisaab.
-   Breakout = agle 5 candles mein mother ka high ya low tootna.
-   Win = usi taraf close bhi nikal jaye. */
+/* Real historical stats: how past inside-candle breakouts on this stock+TF actually worked.
+   Breakout = breaking the mother's high or low within the next 5 candles.
+   Win = the close also lands on that side. */
 function edgeStats(candles) {
   const n = candles.length;
   let bull = 0, bullWin = 0, bear = 0, bearWin = 0, favSum = 0, favN = 0;
@@ -187,7 +187,7 @@ function edgeStats(candles) {
   };
 }
 
-/* Ek stock ka ek TF ka setup detect karo. Kuch na mile to null. */
+/* Detect one setup for one stock on one TF. Returns null if none. */
 function detect(sym, name, tf, candles) {
   const n = candles.length;
   if (n < 30) return null;
@@ -202,7 +202,7 @@ function detect(sym, name, tf, candles) {
   const m = candles[mi], inner = candles[i];
   if (!(m.h > m.l)) return null;
 
-  // nesting: kitni candles ek ke andar ek
+  // nesting: how many candles sit inside one another
   let nest = 1;
   for (let j = i; j > 1 && inside(candles[j], candles[j - 1]); j--) nest++;
 
@@ -227,7 +227,7 @@ function detect(sym, name, tf, candles) {
   const rangePct = (m.h - m.l) / m.c * 100;
   const sq = squeezePct(candles, mi);
 
-  // NR7: pichhli 7 candles mein sabse chhoti range
+  // NR7: the smallest range among the last 7 candles
   let nr7 = true;
   for (let j = mi - 6; j < mi; j++) if (j > 0 && (candles[j].h - candles[j].l) < (m.h - m.l)) { nr7 = false; break; }
 
@@ -237,7 +237,7 @@ function detect(sym, name, tf, candles) {
   atr = atr / 14;
   const atrRatio = atr > 0 ? +(rangePct / (atr / m.c * 100)).toFixed(2) : null;
 
-  // volume dry-up (inner candle vs 20 ka average)
+  // volume dry-up (inner candle vs 20-candle average)
   let av = 0;
   for (let j = Math.max(0, i - 20); j < i; j++) av += candles[j].v;
   av = av / Math.max(1, Math.min(20, i));
@@ -286,7 +286,7 @@ function detect(sym, name, tf, candles) {
   };
 }
 
-/* ---------------- scan queue (dheere-dheere, progress ke saath) -------- */
+/* ---------------- scan queue (gradually, with progress) -------- */
 const scan = {
   rows: new Map(), queue: [], done: 0, total: 0, running: false,
   tfs: [], startedAt: 0, endedAt: 0, errors: 0, names: new Map(), sig: ''
@@ -319,7 +319,10 @@ async function worker() {
         if (row) scan.rows.set(sym + '|' + tf, row);
       }
     } catch (e) {
-      scan.errors++;
+      // Newly listed / suspended scrips often have too few candles: skip them
+      // quietly instead of showing them as scanner errors in the UI.
+      const msg = String((e && e.message) || e || '');
+      if (!/too few candles|HTTP 404/i.test(msg)) scan.errors++;
     }
     scan.done++;
   }
@@ -329,7 +332,7 @@ function start(universe, tfs, force) {
   tfs = (tfs || []).filter(t => TFS[t]);
   if (!tfs.length) tfs = ['15m', '1h', '1d'];
   const sig = tfs.slice().sort().join(',') + '|' + universe.map(u => u.symbol).join(',');
-  // same scan chal raha hai / abhi-abhi poora hua → dobara shuru mat karo
+  // the same scan is running / just finished → do not start it again
   if (!force && scan.sig === sig && (scan.running || scan.done < scan.total || Date.now() - scan.startedAt < 5 * 60 * 1000)) {
     return snapshot();
   }

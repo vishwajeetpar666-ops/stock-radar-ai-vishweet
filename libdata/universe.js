@@ -72,7 +72,7 @@ function recentDates(count) {
 /* ---------------- NSE full equity list ---------------- */
 async function nseSymbols() {
   const urls = [
-    ['https://archives.nseindia.com/content/Equities/EQUITY_L.csv', { 'Referer': 'https://www.nseindia.com/' }],
+    ['https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv', { 'Referer': 'https://www.nseindia.com/' }],
     ['https://nseindia.com/docs/assets/EquityList.csv', {}]
   ];
   for (const [url, headers] of urls) {
@@ -93,7 +93,7 @@ async function nseSymbols() {
 async function nseBhavcopy() {
   for (const d of recentDates(10)) {
     try {
-      const url = 'https://archives.nseindia.com/products/content/sec_bhavdata_full_' + d.nse + '.csv';
+      const url = 'https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_' + d.nse + '.csv';
       const rows = csvRows(await getText(url, 20000, { 'Referer': 'https://www.nseindia.com/' }));
       if (rows.length < 100) continue;
       const hdr = rows[0].map(x => x.replace(/\s+/g, '').toUpperCase());
@@ -150,13 +150,13 @@ async function bseBhavcopy() {
   const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   const headers = { 'User-Agent': ua, 'Referer': 'https://www.bseindia.com/', 'Accept': '*/*' };
   for (const d of recentDates(10)) {
-    // 1) Naya BSE format (CSV, all series)
+    // 1) New BSE format (CSV, all series)
     try {
       const url = 'https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_' + d.bseFull + '_F_0000.CSV';
       const stocks = bseParseNewCsv(await getText(url, 25000, headers));
       if (stocks) return { date: d.iso, stocks, exchange: 'BSE' };
     } catch (e) { /* next */ }
-    // 2) Purana ZIP format
+    // 2) Old ZIP format
     try {
       const url = 'https://www.bseindia.com/download/BhavCopy/Equity/EQ' + d.bse + '_CSV.ZIP';
       const buf = await getBuffer(url, 20000, headers);
@@ -294,7 +294,7 @@ async function universe() {
     if (bse) bse.stocks.forEach(s => {
       const hit = map.get(s.symbol);
       if (hit) { hit.bse = true; if (!hit.name || hit.name === hit.symbol) hit.name = s.name; return; }
-      // BSE ticker alag ho sakta hai (INFOSYS vs NSE INFY) — naam se match karo
+      // The BSE ticker may differ (INFOSYS vs NSE INFY) - match by name
       const byName = nameToSym.get(norm(s.name));
       if (byName && map.get(byName)) {
         map.get(byName).bse = true;
@@ -437,18 +437,18 @@ async function newsLive() {
     const batches = await Promise.all(queries.map(q => newsQuery(q, 15).catch(() => [])));
     const all = [].concat(...batches);
 
-    // Pehle headlines turant dikhao — poor universe ka wait mat karo.
+    // Show headlines instantly first - do not wait for the full universe.
     let symbols = [];
     const uHit = cache.get('universe');
     if (uHit && Date.now() - uHit.t < 24 * 3600 * 1000) symbols = uHit.v.stocks;
     if (!symbols.length) symbols = require('./stocks').map(s => ({ symbol: s.symbol, name: s.name }));
-    // Legal suffix aur trailing generic words hata kar company ka "bol-chaal
-    // wala" naam banao ("Reliance Industries Ltd" -> "reliance").
+    // Remove the legal suffix and trailing generic words to keep the company's "spoken
+    // a spoken short name ("Reliance Industries Ltd" -> "reliance").
     const nrm = s => String(s || '').toLowerCase().replace(/[^a-z0-9&]+/g, ' ').replace(/\s+/g, ' ').trim();
     const stripLegal = s => nrm(s).replace(/\b(ltd|limited|private|pvt|inc|incorporated|corp|corporation|company|co|plc)\b/g, ' ').replace(/\s+/g, ' ').trim();
     const TRAIL = /\s+(industries|industry|enterprises|enterprise|solutions|solution|services|service|systems|system|technologies|technology|holdings|holding|group|international)$/;
-    // Kuch common English words / group names akele company pe match nahi
-    // karne chahiye ("Supreme Court" -> Supreme Industries nahi).
+    // Some common English words / group names should not match a company
+    // on their own ("Supreme Court" -> not Supreme Industries).
     const COMMON = new Set(('key oil supreme energy power global investment investments finance capital india indian national general united ' +
       'first new star sun tata reliance bajaj adani shree shri sri jain jay om dynamic modern prime super mega mini micro ' +
       'alpha beta delta sigma universal future').split(/\s+/));
@@ -458,9 +458,9 @@ async function newsLive() {
       for (let i = 0; i < 3 && TRAIL.test(alias); i++) alias = alias.replace(TRAIL, '').trim();
       return { sym: s.symbol, name: s.name, up: String(s.symbol || '').toUpperCase(), full, alias };
     });
-    // Headlines mein aane wale common English/finance words ticker jaise lagte
-    // hain (PREMIUM, TRUST, OIL...). Unhe stock match na samjho — warna news
-    // picks mein galat "stocks" aa jaate hain aur unki analysis fail hoti hai.
+    // Common English/finance words in headlines look like tickers
+    // (PREMIUM, TRUST, OIL...). Do not treat them as a stock match - otherwise news
+    // picks get wrong "stocks" and their analysis fails.
     const STOP = new Set(('PREMIUM TRUST SMALLCAP SMALL MIDCAP LARGECAP ASIAN ASIA EUROPE WORLD GLOBAL SUPREME ENERGY OIL GAS POWER ' +
       'INDIA INDIAN STOCK STOCKS SHARE SHARES MARKET MARKETS NSE BSE SENSEX NIFTY IPO SME LISTING GREY BONUS SPLIT ' +
       'DIVIDEND RESULT RESULTS PROFIT PROFITS LOSS LOSSES REVENUE REVENUES ORDER ORDERS DEAL DEALS BUY SELL HOLD TARGET ' +
@@ -473,29 +473,29 @@ async function newsLive() {
 
     const enriched = all.map(n => {
       const raw = String(n.title || '');
-      // Google News title ke aakhir mein " - Publisher" jaisa source suffix
-      // hota hai ("... - Jagran Josh"). Usko matching se hatao, warna publisher
-      // ke naam se koi aur company match ho jaati hai.
+      // A source suffix like " - Publisher" at the end of a Google News title
+      // is normal ("... - Jagran Josh"). Remove it before matching, otherwise
+      // some other company matches on the publisher's name.
       const title = raw.replace(/\s[-–—|]\s[^-–—|]{1,48}$/, '').trim() || raw;
       const normTitle = ' ' + nrm(title) + ' ';
       // Uppercase ticker in headline (TCS, INFY, BEL) is a strong signal —
-      // sirf tab jab woh original headline mein sach mein CAPS mein ho.
+      // only when it is really in CAPS in the original headline.
       const capsTitle = ' ' + title.replace(/[^A-Za-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
       const matched = [];
       for (const x of index) {
         const up = x.up;
         if (!up || up.length < 3) continue;
         // Common word ticker ya company ka naam hi sirf ticker ho (PREMIUM,
-        // GLOBAL) — headline ke normal shabd se match mat karo.
+        // GLOBAL) - do not match on the headline's ordinary words.
         if (STOP.has(up)) continue;
         let hit = false;
-        // 1) Poora company naam headline mein phrase ki tarah ho.
+        // 1) The full company name appears in the headline as a phrase.
         if (x.full.length >= 4 && normTitle.includes(' ' + x.full + ' ')) hit = true;
-        // 2) Chhota bol-chaal ka naam ("Reliance", "Infosys") — sirf jab woh
-        //    distinctive ho, koi common English word na ho.
+        // 2) The short spoken name ("Reliance", "Infosys") - only when it
+        //    is distinctive, not a common English word.
         if (!hit && x.alias.length >= 4 && x.alias !== x.full && !COMMON.has(x.alias) && normTitle.includes(' ' + x.alias + ' ')) hit = true;
         if (!hit && x.alias.length >= 4 && x.alias === x.full && !COMMON.has(x.alias) && normTitle.includes(' ' + x.alias + ' ')) hit = true;
-        // 3) Headline mein seedha ALL-CAPS ticker (TCS, HAL, INFY).
+        // 3) An ALL-CAPS ticker directly in the headline (TCS, HAL, INFY).
         if (!hit && capsTitle.includes(' ' + up + ' ')) hit = true;
         if (hit) {
           matched.push({ sym: x.sym, name: x.name });
@@ -539,8 +539,8 @@ async function exchangeNews() {
   });
 }
 
-/* FIR / police / SEBI action news — English pehle, phir Hindi.
-   Sirf real Google News RSS se, koi banaya hua text nahi. */
+/* FIR / police / SEBI action news - English first, then Hindi.
+   Only from the real Google News RSS, no invented text. */
 async function firNews() {
   return cached('fir-news', 3 * 60 * 1000, async () => {
     const enQueries = [

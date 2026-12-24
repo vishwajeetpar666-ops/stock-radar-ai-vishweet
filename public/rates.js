@@ -228,7 +228,7 @@
     if (sel) {
       sel.style.display = india ? '' : 'none';
       if (india && places.length) {
-        // List badle to dobara banao (pehli adhoori list chipki na rahe).
+        // Rebuild when the list changes (so an old partial list does not stick).
         const sig = places.length + '|' + places[0].place + '|' + places[places.length - 1].place;
         if (sel.dataset.sig !== sig) {
           const keep = sel.value || R.fuelSel;

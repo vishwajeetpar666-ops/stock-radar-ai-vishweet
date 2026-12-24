@@ -18,13 +18,14 @@ const fs = require('fs');
 const path = require('path');
 const TIMEOUT_MS = 25000;
 const AI_PATH = path.join(__dirname, 'data', 'ai.json');
-const KNOWN = ['openai', 'anthropic', 'gemini', 'deepseek', 'sarvam', 'kisan', 'xai', 'openrouter', 'groq', 'together', 'perplexity', 'mistral', 'qwen', 'cerebras', 'sambanova', 'huggingface', 'github', 'cohere', 'fireworks'];
+const KNOWN = ['openai', 'anthropic', 'gemini', 'deepseek', 'sarvam', 'kisan', 'xai', 'openrouter', 'groq', 'together', 'perplexity', 'mistral', 'qwen', 'cerebras', 'sambanova', 'huggingface', 'github', 'cohere', 'fireworks', 'pollinations'];
 const NAMES = {
   openai: 'OpenAI GPT', anthropic: 'Anthropic Claude', gemini: 'Google Gemini', deepseek: 'DeepSeek',
   sarvam: 'Sarvam AI', kisan: 'Kisan AI', xai: 'xAI Grok', openrouter: 'OpenRouter (many models)',
   groq: 'Groq (Llama)', together: 'Together AI (Llama)', perplexity: 'Perplexity', mistral: 'Mistral AI', qwen: 'Alibaba Qwen',
   cerebras: 'Cerebras (Llama/Qwen)', sambanova: 'SambaNova (Llama/DeepSeek)', huggingface: 'Hugging Face (many models)',
-  github: 'GitHub Models (OpenAI/Llama)', cohere: 'Cohere (Command)', fireworks: 'Fireworks AI (Llama/DeepSeek)'
+  github: 'GitHub Models (OpenAI/Llama)', cohere: 'Cohere (Command)', fireworks: 'Fireworks AI (Llama/DeepSeek)',
+  pollinations: 'Pollinations (free, no key needed)'
 };
 
 /* Friendly family names shown in the AI SABHA roster and debate (brand + model). */
@@ -32,7 +33,7 @@ const BRAND = {
   openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google', deepseek: 'DeepSeek',
   sarvam: 'Sarvam AI', kisan: 'Kisan AI', xai: 'xAI', openrouter: 'OpenRouter',
   groq: 'Groq', together: 'Together AI', perplexity: 'Perplexity', mistral: 'Mistral AI', qwen: 'Qwen',
-  cerebras: 'Cerebras', sambanova: 'SambaNova', huggingface: 'Hugging Face', github: 'GitHub Models', cohere: 'Cohere', fireworks: 'Fireworks AI'
+  cerebras: 'Cerebras', sambanova: 'SambaNova', huggingface: 'Hugging Face', github: 'GitHub Models', cohere: 'Cohere', fireworks: 'Fireworks AI', pollinations: 'Pollinations'
 };
 const MODEL_LABEL = {
   'gpt-6.3-astra': 'GPT-6.3 Astra', 'gpt-4o': 'GPT-4o', 'o1': 'o1',
@@ -106,7 +107,8 @@ const PRESETS = {
   huggingface: ['meta-llama/Llama-3.1-8B-Instruct', 'Qwen/Qwen2.5-72B-Instruct', 'deepseek-ai/DeepSeek-V3'],
   github: ['openai/gpt-4o-mini', 'openai/gpt-4o', 'meta/Llama-3.3-70B-Instruct', 'openai/gpt-4o-mini, meta/Llama-3.3-70B-Instruct'],
   cohere: ['command-r-plus', 'command-r', 'command-a-03-2025', 'command-r-plus, command-r'],
-  fireworks: ['accounts/fireworks/models/llama-v3p3-70b-instruct', 'accounts/fireworks/models/deepseek-v3']
+  fireworks: ['accounts/fireworks/models/llama-v3p3-70b-instruct', 'accounts/fireworks/models/deepseek-v3'],
+  pollinations: ['openai-fast']
 };
 
 /* Keys can come from the environment or from data/ai.json (owner settings in
@@ -147,7 +149,8 @@ function providerList() {
     huggingface: pick('huggingface', 'HUGGINGFACE_API_KEY', 'HUGGINGFACE_BASE_URL', 'HUGGINGFACE_MODEL', 'https://router.huggingface.co/v1', 'meta-llama/Llama-3.1-8B-Instruct'),
     github: pick('github', 'GITHUB_MODELS_TOKEN', 'GITHUB_MODELS_BASE_URL', 'GITHUB_MODELS_MODEL', 'https://models.github.ai/inference', 'openai/gpt-4o-mini'),
     cohere: pick('cohere', 'COHERE_API_KEY', 'COHERE_BASE_URL', 'COHERE_MODEL', 'https://api.cohere.ai/compatibility/v1', 'command-r-plus'),
-    fireworks: pick('fireworks', 'FIREWORKS_API_KEY', 'FIREWORKS_BASE_URL', 'FIREWORKS_MODEL', 'https://api.fireworks.ai/inference/v1', 'accounts/fireworks/models/llama-v3p3-70b-instruct')
+    fireworks: pick('fireworks', 'FIREWORKS_API_KEY', 'FIREWORKS_BASE_URL', 'FIREWORKS_MODEL', 'https://api.fireworks.ai/inference/v1', 'accounts/fireworks/models/llama-v3p3-70b-instruct'),
+    pollinations: pick('pollinations', 'POLLINATIONS_API_KEY', 'POLLINATIONS_BASE_URL', 'POLLINATIONS_MODEL', 'https://text.pollinations.ai/openai', 'openai-fast')
   };
   const list = [
     { id: 'openai', name: 'OpenAI GPT', kind: 'openai', ...cfg.openai },
@@ -168,12 +171,14 @@ function providerList() {
     { id: 'huggingface', name: 'Hugging Face (many models)', kind: 'openai', ...cfg.huggingface },
     { id: 'github', name: 'GitHub Models (OpenAI/Llama)', kind: 'openai', ...cfg.github },
     { id: 'cohere', name: 'Cohere (Command)', kind: 'openai', ...cfg.cohere },
-    { id: 'fireworks', name: 'Fireworks AI (Llama/DeepSeek)', kind: 'openai', ...cfg.fireworks }
+    { id: 'fireworks', name: 'Fireworks AI (Llama/DeepSeek)', kind: 'openai', ...cfg.fireworks },
+    { id: 'pollinations', name: 'Pollinations (free)', kind: 'openai', ...cfg.pollinations }
   ];
   // One key can ask several models: "modelA, modelB" becomes two voters.
   const out = [];
   list.forEach(p => {
-    if (!p.key) return;
+    // Pollinations works without any key (free tier), every other provider needs one.
+    if (!p.key && p.id !== 'pollinations') return;
     const baseName = friendlyName(p.id, p.model);
     const models = String(p.model || '').split(',').map(s => s.trim()).filter(Boolean);
     if (models.length <= 1) { out.push(Object.assign({}, p, { name: baseName })); return; }
@@ -506,7 +511,7 @@ async function tradeGate(pick) {
   if (c.view === 'WAIT' && c.confidence >= 55) return { ok: false, note: 'AIs are not convinced (WAIT ' + c.confidence + '%) — skipping this trade', detail, votes, debate };
   if (c.view !== want && c.confidence >= 60) return { ok: false, note: 'AI consensus ' + c.view + ' ' + c.confidence + '% does not confirm ' + pick.decision, detail, votes, debate };
   // STRICT CONFIRMATION: at least one AI must actually confirm the direction.
-  if (!votes.some(v => v.view === want)) return { ok: false, note: 'Koi AI is trade ko confirm nahi kar raha (sab WAIT ya opposite) — skipping ' + pick.decision, detail, votes, debate };
+  if (!votes.some(v => v.view === want)) return { ok: false, note: 'No AI is confirming this trade (all WAIT or opposite) - skipping ' + pick.decision, detail, votes, debate };
   return { ok: true, note: 'AI consensus ' + c.view + ' ' + c.confidence + '%' + (debate.rounds > 1 ? ' after ' + debate.rounds + ' rounds of AI debate' : ''), detail, votes, debate };
 }
 
@@ -704,6 +709,84 @@ async function askRaw(p, prompt, maxTokens) {
     });
   }
   return (((j.choices || [])[0] || {}).message || {}).content || '';
+}
+
+/* --------------------------------------------------------------------
+   AI EXIT MANAGER: while a position is open, every configured AI is asked
+   whether to HOLD or EXIT now. The mandate is dynamic: book an early 1-2%
+   profit when momentum is weakening, or cut a loss early before the hard
+   stop is hit. The hard stop-loss, daily loss cap and same-day close rules
+   ALWAYS win — an AI can only ask for an EARLIER exit, never more risk.
+   -------------------------------------------------------------------- */
+function exitPrompt(pos) {
+  const c = pos || {};
+  const pct = Number(c.pct) || 0, peakPct = Number(c.peakPct) || 0;
+  const kindLabel = c.kind === 'CRYPTO' ? 'a crypto spot' : c.kind === 'OPTION' ? 'a stock options (CE/PE long) trade' : 'an Indian stock trade';
+  return [
+    'You are the exit (trade manager) brain for ' + kindLabel + '. Decide: HOLD or EXIT now.',
+    'Position: ' + c.symbol + (c.side ? ' · ' + c.side : '') + ' · entry ' + c.entry + ' · now ' + c.price,
+    'Live P&L: ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '% · best seen: ' + (peakPct >= 0 ? '+' : '') + peakPct.toFixed(2) + '% · give-back from peak: ' + (Number(c.giveBack) || 0).toFixed(2) + '%',
+    'Stop-loss: ' + c.stop + ' · target: ' + c.target + ' · held: ' + (Number(c.heldMin) || 0) + ' min',
+    'Momentum / signals now: ' + (c.momentum || 'not available'),
+    c.note ? 'Context: ' + c.note : '',
+    lessonsLine(),
+    'Your mandate: PROTECT CAPITAL. If the trade is up +1% or more and momentum is weakening / fading / candles turning against it, EXIT now to book the 1-2% profit before it disappears. If the trade is losing and momentum is clearly against you, EXIT early to cut the loss before the hard stop. If the move still looks strong, HOLD and let it run toward the target.',
+    'EXIT = close the position now. HOLD = keep it open (hard stop, target and trailing rules still apply automatically).',
+    'Answer with ONE JSON object only, no markdown: {"action":"EXIT|HOLD","confidence":0-100,"reason":"max 140 chars"}',
+    'Never claim guaranteed profit.'
+  ].filter(Boolean).join('\n');
+}
+function parseExitVerdict(text) {
+  const m = String(text || '').match(/\{[\s\S]*\}/);
+  if (!m) return { action: 'HOLD', confidence: 0, reason: 'No clear JSON answer' };
+  let j = null;
+  try { j = JSON.parse(m[0]); } catch (e) { return { action: 'HOLD', confidence: 0, reason: 'Unreadable answer' }; }
+  const a = String(j.action || j.view || j.decision || '').toUpperCase();
+  const action = /EXIT|CLOSE|SELL|BOOK|OUT|CUT/.test(a) ? 'EXIT' : 'HOLD';
+  const conf = Math.max(0, Math.min(100, Math.round(Number(j.confidence) || 0)));
+  return { action, confidence: conf, reason: String(j.reason || '').slice(0, 200) };
+}
+async function exitAdvice(pos) {
+  const list = providerList();
+  if (!list.length) return { ok: true, available: false, action: 'HOLD', confidence: 0, votes: [], note: 'no AI keys configured' };
+  const prompt = exitPrompt(pos);
+  const W = aiWeights();
+  const settled = await Promise.allSettled(list.map(async p => {
+    const text = await askRaw(p, prompt, 160);
+    const v = parseExitVerdict(text);
+    return {
+      id: p.id, baseId: p.baseId || p.id, name: p.name, model: p.model, ok: true,
+      action: v.action, confidence: v.confidence, reason: v.reason,
+      weight: W[String(p.id).split(':')[0]] || 1
+    };
+  }));
+  const votes = settled.map((r, i) => {
+    const p = list[i];
+    const w = W[String(p.id).split(':')[0]] || 1;
+    return r.status === 'fulfilled'
+      ? r.value
+      : { id: p.id, baseId: p.baseId || p.id, name: p.name, model: p.model, weight: w, ok: false, action: 'HOLD', confidence: 0, reason: '', error: String((r.reason && r.reason.message) || r.reason).slice(0, 160) };
+  });
+  const good = votes.filter(v => v.ok);
+  if (!good.length) {
+    return { ok: false, available: true, action: 'HOLD', confidence: 0, votes, note: 'all AI exit calls failed' };
+  }
+  let exitW = 0, holdW = 0, exitConf = 0, holdConf = 0;
+  good.forEach(v => {
+    const w = Number(v.weight) || 1;
+    if (v.action === 'EXIT') { exitW += w; exitConf += (Number(v.confidence) || 0) * w; }
+    else { holdW += w; holdConf += (Number(v.confidence) || 0) * w; }
+  });
+  const action = exitW > holdW ? 'EXIT' : 'HOLD';
+  const confidence = Math.round(action === 'EXIT' ? (exitConf / (exitW || 1)) : (holdConf / (holdW || 1)));
+  const backers = good.filter(v => v.action === action).sort((a, b) => (Number(b.confidence) || 0) - (Number(a.confidence) || 0));
+  const reason = backers.map(v => v.name + ': ' + (v.reason || action)).slice(0, 2).join(' · ').slice(0, 320);
+  return {
+    ok: true, available: true, action, confidence, votes,
+    exitWeight: Math.round(exitW * 100) / 100, holdWeight: Math.round(holdW * 100) / 100,
+    note: backers.length + ' of ' + good.length + ' AIs say ' + action + ' (' + confidence + '% avg confidence)',
+    reason
+  };
 }
 
 /* Ask EVERY configured AI for plain text and return all answers.
@@ -1020,4 +1103,4 @@ async function autoUpgradeModels() {
   return { ok: true, checked: ids.length, changed, changes };
 }
 
-module.exports = { available, consensus, tradeGate, saveConfig, testProvider, search, PRESETS, selfReview, autoUpgradeModels, evolve };
+module.exports = { available, consensus, tradeGate, exitAdvice, saveConfig, testProvider, search, PRESETS, selfReview, autoUpgradeModels, evolve };

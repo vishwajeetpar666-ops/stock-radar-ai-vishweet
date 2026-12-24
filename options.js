@@ -69,7 +69,7 @@ function pick(name, side, spot) {
   };
 }
 
-/* Option chain ke liye: ek underlying (ya NSE/BSE) ke saare contracts. */
+/* Option chain: all contracts of one underlying (or NSE/BSE). */
 function underlyings(ex) {
   const want = String(ex || '').toUpperCase();
   const set = new Set();

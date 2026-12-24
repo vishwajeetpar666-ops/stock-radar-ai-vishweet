@@ -1,9 +1,19 @@
-/* Login page logic: owner-only account, password then OTP. */
+/* v206: CoinDCX-style mobile OTP login.
+   Flow: mobile number -> OTP (email + SMS) -> session.
+   Alternatives: password login, forgot password (mobile OTP),
+   change email ID (mobile OTP). */
 'use strict';
 
 (function () {
   const $ = id => document.getElementById(id);
-  const S = { status: null, challenge: '', resetChallenge: '', resetStage: 1 };
+  const S = {
+    status: null,
+    challenge: '',          // login OTP challenge
+    resetChallenge: '',
+    resetStage: 1,
+    emailChallenge: '',
+    emailStage: 1
+  };
 
   const show = (id, on) => { const el = $(id); if (el) el.classList.toggle('hidden', !on); };
   function msg(text, kind) {
@@ -12,8 +22,17 @@
     el.className = 'msg' + (kind ? ' ' + kind : '');
     el.textContent = text || '';
   }
-  function step(n) {
-    [1, 2, 3].forEach(i => { const el = $('s' + i); if (el) el.classList.toggle('on', i <= n); });
+  /* Each box is a screen - only one is visible at a time. */
+  const SCREENS = ['setupBox', 'mobileBox', 'otpBox', 'passBox', 'resetBox', 'emailBox'];
+  function screen(id) {
+    SCREENS.forEach(s => show(s, s === id));
+    if (id === 'mobileBox') {
+      $('who').textContent = S.status && S.status.configured
+        ? ('Registered mobile: ' + (S.status.mobile || '******') + ' · Email: ' + (S.status.email || '—'))
+        : '';
+    } else {
+      $('who').textContent = '';
+    }
   }
   async function get(url) {
     const r = await fetch(url, { cache: 'no-store' });
@@ -39,116 +58,180 @@
       msg('Cannot reach the server: ' + e.message, 'err');
       return;
     }
-    if (S.status.authenticated) { location.replace('/#trade'); return; }
-    if (!S.status.configured) {
-      show('setupBox', true); show('loginBox', false);
-      step(1);
-      return;
-    }
-    show('setupBox', false); show('loginBox', true);
-    step(1);
+    if (S.status.authenticated) { location.replace('/index.html#trade'); return; }
+    if (!S.status.configured) { screen('setupBox'); return; }
+    screen('mobileBox');
     if (S.status.otpEmailConfigured) {
-      const cloudSmtp = S.status.otpEmailProvider === 'smtp' && !/localhost|127\\.0\\.0\\.1/i.test(location.hostname);
-      msg('Email OTP will be sent to ' + (S.status.email || 'your email') + '.' +
-        (cloudSmtp ? ' If it does not arrive, this hosting may block SMTP — the OTP will then be shown on the next screen. Add a RESEND_API_KEY on the server for email delivery.' : '') +
-        (S.status.otpSmsConfigured ? ' Mobile OTP will be sent by SMS.' : ''), 'note');
+      msg('The OTP will go to your email' +
+        (S.status.otpSmsConfigured ? ' and to your mobile by SMS as well.' : '.'), 'note');
     } else if (S.status.otpSmsConfigured) {
-      msg('Mobile OTP will be sent by SMS.', 'note');
+      msg('The OTP will be sent to your mobile by SMS.', 'note');
     } else {
-      msg('No OTP delivery is configured yet. On the server PC open http://127.0.0.1:4173/mailsetup to set email.', 'note');
+      msg('Email/SMS delivery is not configured yet - the OTP will be shown on screen.', 'note');
     }
   }
 
-  function bind() {
-    $('suBtn').addEventListener('click', async () => {
-      const email = $('suEmail').value.trim();
-      const mobile = digits($('suMobile').value);
-      const p1 = $('suPass').value, p2 = $('suPass2').value;
-      if (p1 !== p2) return msg('Passwords do not match', 'err');
-      $('suBtn').disabled = true;
-      try {
-        await post('/api/auth/setup', { email, mobile, password: p1 });
-        msg('Account created. Now sign in.', 'ok');
-        S.status = await get('/api/auth/status');
-        $('suPass').value = ''; $('suPass2').value = '';
-        show('setupBox', false); show('loginBox', true);
-        $('lgEmail').value = email; $('lgMobile').value = mobile;
-      } catch (e) { msg(e.message, 'err'); }
-      finally { $('suBtn').disabled = false; }
-    });
+  /* ---------- FIRST-TIME SETUP ---------- */
+  $('suBtn').addEventListener('click', async () => {
+    const email = $('suEmail').value.trim();
+    const mobile = digits($('suMobile').value);
+    const p1 = $('suPass').value, p2 = $('suPass2').value;
+    if (p1 !== p2) return msg('Passwords do not match', 'err');
+    $('suBtn').disabled = true;
+    try {
+      await post('/api/auth/setup', { email, mobile, password: p1 });
+      msg('Account created! Now log in with your mobile.', 'ok');
+      S.status = await get('/api/auth/status');
+      $('mbMobile').value = mobile;
+      screen('mobileBox');
+    } catch (e) { msg(e.message, 'err'); }
+    finally { $('suBtn').disabled = false; }
+  });
 
-    $('lgBtn').addEventListener('click', async () => {
-      const email = $('lgEmail').value.trim();
-      const mobile = digits($('lgMobile').value);
-      const password = $('lgPass').value;
-      $('lgBtn').disabled = true;
-      try {
-        const r = await post('/api/auth/login', { email, mobile, password });
-        S.challenge = r.challenge;
-        show('loginBox', false); show('otpBox', true);
-        step(2);
-        const fb = r.fallbackOtp ? ' OTP (email/SMS delivery not available, shown here): ' + r.fallbackOtp + (r.fallbackMobileOtp ? ' · Mobile OTP: ' + r.fallbackMobileOtp : '') : '';
-        $('otpSub').textContent = (r.note || 'Enter the OTP.') + fb;
-        show('otpMobileWrap', !!(r.channels && r.channels.sms));
-        msg((r.note || '') + fb, (r.channels && (r.channels.email || r.channels.sms)) ? 'ok' : 'note');
-        setTimeout(() => $('otpInput').focus(), 50);
-      } catch (e) { msg(e.message, 'err'); }
-      finally { $('lgBtn').disabled = false; }
-    });
+  /* ---------- MOBILE OTP LOGIN (main) ---------- */
+  $('mbBtn').addEventListener('click', async () => {
+    const mobile = digits($('mbMobile').value);
+    if (mobile.length !== 10) return msg('Enter the full 10-digit mobile number', 'err');
+    $('mbBtn').disabled = true;
+    try {
+      const r = await post('/api/auth/otp/start', { mobile });
+      S.challenge = r.challenge;
+      openOtp(r);
+    } catch (e) { msg(e.message, 'err'); }
+    finally { $('mbBtn').disabled = false; }
+  });
 
-    $('otpBtn').addEventListener('click', async () => {
-      const otp = $('otpInput').value.trim();
-      const mobileOtp = $('otpMobile') ? $('otpMobile').value.trim() : '';
-      if (!/^\d{6,7}$/.test(otp)) return msg('Enter the 6-digit authenticator code or 7-digit email OTP', 'err');
-      $('otpBtn').disabled = true;
-      try {
-        await post('/api/auth/verify', { challenge: S.challenge, otp, mobileOtp });
-        step(3);
-        location.replace('/#trade');
-      } catch (e) { msg(e.message, 'err'); }
-      finally { $('otpBtn').disabled = false; }
-    });
-
-    $('otpBack').addEventListener('click', () => {
-      show('otpBox', false); show('loginBox', true); step(1); msg('');
-      $('lgPass').value = '';
-    });
-
-    $('forgotBtn').addEventListener('click', () => {
-      show('loginBox', false); show('resetBox', true); step(1);
-      S.resetStage = 1; show('rsStep2', false); $('rsBtn').textContent = 'SEND OTP'; msg('');
-    });
-    $('rsBack').addEventListener('click', () => { show('resetBox', false); show('loginBox', true); step(1); msg(''); });
-
-    $('rsBtn').addEventListener('click', async () => {
-      const email = $('rsEmail').value.trim(), mobile = digits($('rsMobile').value);
-      $('rsBtn').disabled = true;
-      try {
-        if (S.resetStage === 1) {
-          const r = await post('/api/auth/reset/start', { email, mobile });
-          S.resetChallenge = r.challenge;
-          S.resetStage = 2;
-          show('rsStep2', true);
-          show('rsMobileOtpWrap', !!(r.channels && r.channels.sms));
-          $('rsBtn').textContent = 'SET NEW PASSWORD';
-          const fb = r.fallbackOtp ? ' OTP (email/SMS delivery not available, shown here): ' + r.fallbackOtp + (r.fallbackMobileOtp ? ' · Mobile OTP: ' + r.fallbackMobileOtp : '') : '';
-          msg((r.note || '') + fb, 'ok');
-          setTimeout(() => $('rsOtp').focus(), 50);
-        } else {
-          const otp = $('rsOtp').value.trim();
-          const mobileOtp = $('rsMobileOtp') ? $('rsMobileOtp').value.trim() : '';
-          const password = $('rsPass').value;
-          if (!/^\d{6,7}$/.test(otp)) throw new Error('Enter the 6-digit authenticator code or 7-digit email OTP');
-          await post('/api/auth/reset/finish', { challenge: S.resetChallenge, otp, mobileOtp, password });
-          msg('Password changed. Sign in with the new password.', 'ok');
-          show('resetBox', false); show('loginBox', true); step(1);
-          $('rsOtp').value = ''; $('rsPass').value = '';
-        }
-      } catch (e) { msg(e.message, 'err'); }
-      finally { $('rsBtn').disabled = false; }
-    });
+  function openOtp(r) {
+    screen('otpBox');
+    const totp = !!r.totp;
+    show('otpEmailWrap', !totp);
+    if (totp) $('otpInput').parentElement && ($('otpInput').placeholder = '______');
+    $('otpInput').value = ''; $('otpMobile').value = '';
+    const fb = (r.fallbackOtp ? ' OTP (delivery unavailable, shown on screen): ' + r.fallbackOtp : '') +
+      (r.fallbackMobileOtp ? ' · Mobile OTP: ' + r.fallbackMobileOtp : '');
+    show('otpMobileWrap', !!(r.channels && r.channels.sms) || !!(r.fallbackMobileOtp));
+    $('otpSub').textContent = totp
+      ? 'Enter the 6-digit code from your authenticator app.'
+      : (r.fallbackMobileOtp && !r.fallbackOtp ? 'Enter the email OTP and the mobile OTP shown on this screen.'
+        : (r.fallbackOtp && r.fallbackMobileOtp ? 'Enter the OTPs shown on this screen (email + mobile).'
+          : r.fallbackOtp ? 'Enter the OTP shown on this screen.'
+          : (r.channels && r.channels.sms ? 'Enter the OTP sent to your email + the SMS mobile OTP too.' : 'Enter the OTP sent to your email.')));
+    msg((r.note || '') + fb, (r.channels && (r.channels.email || r.channels.sms)) ? 'ok' : 'note');
+    setTimeout(() => $('otpInput').focus(), 60);
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { bind(); init(); });
-  else { bind(); init(); }
+  $('otpBtn').addEventListener('click', async () => {
+    const otp = $('otpInput').value.trim();
+    const mobileOtp = $('otpMobile') ? $('otpMobile').value.trim() : '';
+    if (!/^\d{6,7}$/.test(otp)) return msg('Enter the full OTP (6-7 digits)', 'err');
+    $('otpBtn').disabled = true;
+    try {
+      await post('/api/auth/verify', { challenge: S.challenge, otp, mobileOtp });
+      msg('Verified! Opening…', 'ok');
+      location.replace('/index.html#trade');
+    } catch (e) { msg(e.message, 'err'); }
+    finally { $('otpBtn').disabled = false; }
+  });
+
+  $('otpBack').addEventListener('click', () => { screen('mobileBox'); msg(''); });
+
+  /* ---------- PASSWORD LOGIN (alternative) ---------- */
+  $('pwLink').addEventListener('click', () => { screen('passBox'); msg(''); });
+  $('pwBack').addEventListener('click', () => { screen('mobileBox'); msg(''); });
+
+  $('lgBtn').addEventListener('click', async () => {
+    const email = $('lgEmail').value.trim();
+    const mobile = digits($('lgMobile').value);
+    const password = $('lgPass').value;
+    $('lgBtn').disabled = true;
+    try {
+      const r = await post('/api/auth/login', { email, mobile, password });
+      S.challenge = r.challenge;
+      openOtp(r);
+    } catch (e) { msg(e.message, 'err'); }
+    finally { $('lgBtn').disabled = false; }
+  });
+
+  /* ---------- FORGOT PASSWORD (reset with mobile OTP) ---------- */
+  $('forgotBtn').addEventListener('click', () => {
+    screen('resetBox');
+    S.resetStage = 1; show('rsStep2', false);
+    $('rsBtn').textContent = 'SEND OTP'; msg('');
+  });
+  $('rsBack').addEventListener('click', () => { screen('mobileBox'); msg(''); });
+
+  $('rsBtn').addEventListener('click', async () => {
+    const mobile = digits($('rsMobile').value);
+    $('rsBtn').disabled = true;
+    try {
+      if (S.resetStage === 1) {
+        if (mobile.length !== 10) throw new Error('Enter the full 10-digit mobile number');
+        const r = await post('/api/auth/reset/start', { mobile });
+        S.resetChallenge = r.challenge;
+        S.resetStage = 2;
+        show('rsStep2', true);
+        show('rsEmailOtpWrap', !r.totp);
+        show('rsMobileOtpWrap', !!(r.channels && r.channels.sms) || !!(r.fallbackMobileOtp));
+        $('rsBtn').textContent = 'SET NEW PASSWORD';
+        const fb = (r.fallbackOtp ? ' OTP (shown on screen): ' + r.fallbackOtp : '') + (r.fallbackMobileOtp ? ' · Mobile OTP: ' + r.fallbackMobileOtp : '');
+        msg((r.note || '') + fb, 'ok');
+        setTimeout(() => $(r.totp ? 'rsOtp' : 'rsOtp').focus(), 60);
+      } else {
+        const otp = $('rsOtp').value.trim();
+        const mobileOtp = $('rsMobileOtp') ? $('rsMobileOtp').value.trim() : '';
+        const password = $('rsPass').value;
+        if (!/^\d{6,7}$/.test(otp)) throw new Error('Enter the full OTP');
+        if (String(password || '').length < 8) throw new Error('The new password must be at least 8 characters');
+        await post('/api/auth/reset/finish', { challenge: S.resetChallenge, otp, mobileOtp, password });
+        msg('Password changed! Now log in with your mobile.', 'ok');
+        screen('mobileBox');
+        $('rsOtp').value = ''; $('rsPass').value = '';
+        S.resetStage = 1; show('rsStep2', false); $('rsBtn').textContent = 'SEND OTP';
+      }
+    } catch (e) { msg(e.message, 'err'); }
+    finally { $('rsBtn').disabled = false; }
+  });
+
+  /* ---------- CHANGE EMAIL ID (mobile verified first) ---------- */
+  $('changeEmailBtn').addEventListener('click', () => {
+    screen('emailBox');
+    S.emailStage = 1; show('emStep2', false);
+    $('emBtn').textContent = 'SEND OTP'; msg('');
+  });
+  $('emBack').addEventListener('click', () => { screen('mobileBox'); msg(''); });
+
+  $('emBtn').addEventListener('click', async () => {
+    const mobile = digits($('emMobile').value);
+    $('emBtn').disabled = true;
+    try {
+      if (S.emailStage === 1) {
+        if (mobile.length !== 10) throw new Error('Enter the full 10-digit mobile number');
+        const r = await post('/api/auth/email/start', { mobile });
+        S.emailChallenge = r.challenge;
+        S.emailStage = 2;
+        show('emStep2', true);
+        show('emEmailOtpWrap', !r.totp);
+        show('emMobileOtpWrap', !!(r.channels && r.channels.sms) || !!(r.fallbackMobileOtp));
+        $('emBtn').textContent = 'CHANGE EMAIL NOW';
+        const fb = (r.fallbackOtp ? ' OTP (shown on screen): ' + r.fallbackOtp : '') + (r.fallbackMobileOtp ? ' · Mobile OTP: ' + r.fallbackMobileOtp : '');
+        msg((r.note || '') + fb, 'ok');
+        setTimeout(() => $('emOtp').focus(), 60);
+      } else {
+        const otp = $('emOtp').value.trim();
+        const mobileOtp = $('emMobileOtp') ? $('emMobileOtp').value.trim() : '';
+        const newEmail = $('emNewEmail').value.trim();
+        if (!/^\d{6,7}$/.test(otp)) throw new Error('Enter the full OTP');
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(newEmail)) throw new Error('Enter a valid new email (example@email.com)');
+        await post('/api/auth/email/finish', { challenge: S.emailChallenge, otp, mobileOtp, newEmail });
+        S.status = await get('/api/auth/status');
+        msg('✓ Email changed! New email: ' + (S.status.email || ''), 'ok');
+        screen('mobileBox');
+        $('emOtp').value = ''; $('emNewEmail').value = '';
+        S.emailStage = 1; show('emStep2', false); $('emBtn').textContent = 'SEND OTP';
+      }
+    } catch (e) { msg(e.message, 'err'); }
+    finally { $('emBtn').disabled = false; }
+  });
+
+  init();
 })();

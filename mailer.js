@@ -3,18 +3,18 @@
    --------------------------------------------------------------------
    Used for login OTP emails and login notices.
 
-   Duniya ka koi bhi server bina kisi email account ke Gmail tak mail
-   nahi bhej sakta. Isliye yahan 4 free raste ek saath rakhe gaye hain:
+   No server in the world can deliver mail to Gmail without any email
+   account. So 4 free routes are kept here side by side:
 
-     1) Gmail app password  (free, 2 minute, sabse aasan)
+     1) Gmail app password  (free, 2 minutes, easiest)
      2) Resend API key      (free 100 mail/day, signup free)
      3) Brevo API key       (free 300 mail/day, signup free)
      4) Mailjet key+secret  (free 200 mail/day, signup free)
 
-   Settings environment variables se YA data/mail.json se aati hain.
-   File har call par padhi jati hai, isliye restart ki zaroorat nahi.
+   Settings come from environment variables OR data/mail.json.
+   The file is read on every call, so no restart is needed.
 
-   data/mail.json ka format (jo bhi mile, sirf wahi bharo):
+   data/mail.json format (fill only what you have):
      { "host": "smtp.gmail.com", "port": 465, "secure": 1,
        "user": "vishwajeet8968@gmail.com", "pass": "16-char app password",
        "from": "vishwajeet8968@gmail.com" }
@@ -22,8 +22,8 @@
      { "brevoKey": "xkeysib-..." }
      { "mailjetKey": "...", "mailjetSecret": "..." }
 
-   Kuch bhi set na ho to configured() false deta hai aur OTP sirf
-   private phone inbox / server console me jata hai. Kuch fake nahi.
+   If nothing is set, configured() returns false and the OTP goes only to
+   the private phone inbox / server console. Nothing is faked.
    ==================================================================== */
 'use strict';
 
@@ -66,9 +66,50 @@ function cfg() {
     brevoKey: env.BREVO_API_KEY || f.brevoKey || '',
     mailjetKey: env.MAILJET_KEY || f.mailjetKey || '',
     mailjetSecret: env.MAILJET_SECRET || f.mailjetSecret || '',
+    relayUrl: env.MAIL_RELAY_URL || f.relayUrl || '',
+    relaySecret: env.MAIL_RELAY_SECRET || f.relaySecret || '',
     smsUrl: env.SMS_URL || f.smsUrl || '',
-    smsKey: env.SMS_KEY || f.smsKey || ''
+    smsKey: env.SMS_KEY || f.smsKey || '',
+    fast2smsKey: env.FAST2SMS_API_KEY || f.fast2smsKey || '',
+    twilioSid: env.TWILIO_ACCOUNT_SID || f.twilioSid || '',
+    twilioToken: env.TWILIO_AUTH_TOKEN || f.twilioToken || '',
+    twilioFrom: env.TWILIO_FROM || f.twilioFrom || ''
   };
+}
+
+function smsConfigured() {
+  const c = cfg();
+  return !!(c.smsUrl || c.fast2smsKey || (c.twilioSid && c.twilioToken && c.twilioFrom));
+}
+
+/* Detailed, never-empty error text (Node often throws an empty AggregateError
+   when several connection attempts fail, e.g. blocked cloud SMTP ports). */
+function errText(e) {
+  if (!e) return 'unknown error';
+  if (typeof e === 'string') return e;
+  const one = x => {
+    if (!x) return '';
+    const bits = [];
+    if (x.message) bits.push(String(x.message));
+    if (x.code) bits.push('[' + x.code + ']');
+    if (x.address || x.port) bits.push('@' + (x.address || '?') + (x.port ? ':' + x.port : ''));
+    const s = bits.join(' ').trim();
+    return s || (x.name && x.name !== 'Error' ? x.name : '');
+  };
+  const main = one(e);
+  const extra = [];
+  if (Array.isArray(e.errors)) {
+    for (const x of e.errors) {
+      const s = one(x);
+      if (s && s !== main && !extra.includes(s)) extra.push(s);
+    }
+  }
+  if (e.cause) {
+    const s = one(e.cause);
+    if (s && s !== main && !extra.includes(s)) extra.push(s);
+  }
+  const out = main || (e.name && e.name !== 'Error' ? e.name : '');
+  return (out || 'unknown error') + (extra.length ? ' (' + extra.join('; ') + ')' : '');
 }
 
 function provider() {
@@ -76,6 +117,7 @@ function provider() {
   if (c.resendKey) return 'resend';
   if (c.brevoKey) return 'brevo';
   if (c.mailjetKey && c.mailjetSecret) return 'mailjet';
+  if (c.relayUrl && c.relaySecret) return 'relay';
   if (c.host && c.user && c.pass) return 'smtp';
   return '';
 }
@@ -146,8 +188,8 @@ function sendSmtp(opts) {
   return new Promise((resolve, reject) => {
     const c = cfg();
     const host = c.host;
-    const port = c.port;
-    const secure = c.secure;
+    const port = opts.__port || c.port;
+    const secure = opts.__port ? opts.__port === 465 : c.secure;
     const user = c.user;
     const pass = c.pass;
     const from = c.from;
@@ -159,15 +201,22 @@ function sendSmtp(opts) {
       : net.connect({ host, port });
     let buf = '';
     let done = false;
-    const timer = setTimeout(() => fail(new Error('SMTP timeout')), 25000);
+    const timer = setTimeout(() => fail(Object.assign(new Error('SMTP timeout'), { connect: true })), 12000);
     let waiting = null;
+    let authed = false;
 
     function fail(err) {
       if (done) return;
       done = true;
       clearTimeout(timer);
       try { sock.destroy(); } catch (e) { /* gone */ }
-      reject(err);
+      const text = errText(err);
+      const out = new Error(text);
+      if (err && (err.code || err.connect || err.syscall)) out.code = err.code || (err.connect ? 'SMTP_CONNECT' : undefined);
+      if ((err && err.connect) || (!err || !err.code) || /ECONN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|ECONNRESET|EPIPE|socket|closed/i.test(String(err && (err.code || err.message)) || '')) {
+        if (!/^SMTP (error|login|rejected|greeting)|STARTTLS/i.test(text)) out.connect = true;
+      }
+      reject(out);
     }
     function finish() {
       if (done) return;
@@ -234,6 +283,7 @@ function sendSmtp(opts) {
         await cmd(Buffer.from(user).toString('base64'));
         const auth = await cmd(Buffer.from(pass).toString('base64'));
         if (Number((auth[auth.length - 1] || '').slice(0, 3)) !== 235) throw new Error('SMTP login failed (use an app password)');
+        authed = true;
         await cmd('MAIL FROM:<' + from + '>');
         await cmd('RCPT TO:<' + to + '>');
         await cmd('DATA');
@@ -262,13 +312,68 @@ function sendSmtp(opts) {
   });
 }
 
-function sendMail(opts) {
-  const p = provider();
-  if (p === 'resend') return sendResend(opts);
-  if (p === 'brevo') return sendBrevo(opts);
-  if (p === 'mailjet') return sendMailjet(opts);
-  if (p === 'smtp') return sendSmtp(opts);
+/* HTTPS email relay: for hosts whose outbound SMTP ports are blocked (for
+   example Railway), mail is handed to another Stock Radar server that has
+   working SMTP and is reachable over HTTPS with a shared secret. */
+async function sendRelay(opts) {
+  const c = cfg();
+  let r;
+  try {
+    r = await fetch(c.relayUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-relay-secret': c.relaySecret },
+      body: JSON.stringify({ to: opts.to || '', subject: opts.subject || 'Stock Radar OTP', text: opts.text || '' }),
+      signal: AbortSignal.timeout(25000)
+    });
+  } catch (e) {
+    throw new Error('Email relay unreachable: ' + errText(e));
+  }
+  const t = await r.text();
+  let j = {};
+  try { j = JSON.parse(t); } catch (e) { /* not json */ }
+  if (!r.ok || !j.ok) throw new Error('Email relay ' + r.status + ': ' + String(j.error || t.slice(0, 160) || 'no response'));
+  return { ok: true, provider: 'relay' };
+}
+
+async function sendViaSmtp(opts) {
+  const c = cfg();
+  try { return await sendSmtp(opts); }
+  catch (e) {
+    // Some cloud hosts block port 465 (or 587). Retry once on the other
+    // Gmail SMTP port before giving up - but never retry a wrong password.
+    if (!e || !e.connect) throw e;
+    const alt = c.port === 465 ? 587 : c.port === 587 ? 465 : 0;
+    if (!alt) throw e;
+    try {
+      const r = await sendSmtp(Object.assign({}, opts, { __port: alt }));
+      r.port = alt;
+      return r;
+    } catch (e2) {
+      const err = new Error('port ' + c.port + ': ' + errText(e) + ' | fallback port ' + alt + ': ' + errText(e2));
+      err.code = e2 && e2.code;
+      throw err;
+    }
+  }
+}
+
+async function sendMail(opts) {
+  const c = cfg();
+  const relayReady = !!(c.relayUrl && c.relaySecret);
+  const smtpReady = !!(c.host && c.user && c.pass);
+  if (relayReady) {
+    try { return await sendRelay(opts); }
+    catch (e1) {
+      if (!smtpReady) throw e1;
+      try { const r = await sendViaSmtp(opts); r.relayError = errText(e1); return r; }
+      catch (e2) {
+        const err = new Error('relay: ' + errText(e1) + ' | smtp: ' + errText(e2));
+        err.code = e2 && e2.code;
+        throw err;
+      }
+    }
+  }
+  if (smtpReady) return sendViaSmtp(opts);
   return Promise.reject(new Error('Email is not configured'));
 }
 
-module.exports = { configured, provider, sendMail, cfg };
+module.exports = { configured, provider, sendMail, cfg, errText, smsConfigured };

@@ -24,8 +24,8 @@ const MAILER = require('./mailer');
 const DATA_DIR = path.join(__dirname, 'data');
 const AUTH_PATH = path.join(DATA_DIR, 'auth.json');
 const SESS_PATH = path.join(DATA_DIR, 'sessions.json');
-/* Owner identity: env vars (cloud) ya data/owner.json (local, repo mein nahi).
-   Personal email/mobile code mein hardcoded nahi hai. */
+/* Owner identity: env vars (cloud) or data/owner.json (local, not in the repo).
+   Personal email/mobile is not hardcoded in the code. */
 const OWNER = (() => {
   let f = {};
   try { f = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'owner.json'), 'utf8')) || {}; } catch (e) { /* none */ }
@@ -102,7 +102,7 @@ function status(req) {
     mobile: configured() ? maskMobile(acct.mobile) : maskMobile(OWNER.mobile),
     otpEmailConfigured: MAILER.configured(),
     otpEmailProvider: MAILER.provider(),
-    otpSmsConfigured: !!(process.env.SMS_URL || MAILER.cfg().smsUrl),
+    otpSmsConfigured: !!(process.env.SMS_URL || MAILER.cfg().smsUrl || MAILER.smsConfigured()),
     totpEnabled: totpEnabled(),
     mailSetupUrl: '/mailsetup',
     registrationOpen: !configured(),
@@ -152,6 +152,20 @@ function changePassword(password) {
   return { ok: true };
 }
 
+/* v206: current account email (owner may have changed it after setup). */
+function accountEmail() { return configured() ? identEmail(acct.email) : identEmail(OWNER.email); }
+
+/* v206: change the owner's email. Only reachable after a verified mobile
+   OTP (purpose 'emailchange'), so the route above controls who can call it. */
+function changeEmail(newEmail) {
+  if (!configured()) throw new Error('No account yet');
+  const e = identEmail(newEmail);
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw new Error('Enter a valid email address');
+  acct.email = e;
+  saveJson(AUTH_PATH, acct);
+  return { ok: true, email: maskEmail(e) };
+}
+
 function newOtp() {
   return String(crypto.randomInt(0, 10000000)).padStart(7, '0');
 }
@@ -196,8 +210,8 @@ function checkChallenge(id, otp, mobileOtp) {
 }
 
 /* ---------------- authenticator app (TOTP, RFC 6238) ----------------
-   Ye bina email/SMS ke real OTP deta hai. Secret sirf auth.json me
-   (0600) rehta hai; code Google Authenticator / Authy me banta hai. */
+   This gives a real OTP without email/SMS. The secret stays only in auth.json
+   (0600); the code is generated in Google Authenticator / Authy. */
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 function b32enc(buf) {
   let bits = 0, val = 0, out = '';
@@ -311,6 +325,7 @@ function noteOk(ip) { fails.delete(ip); }
 
 module.exports = {
   OWNER, configured, status, createAccount, verifyPassword, changePassword,
+  accountEmail, changeEmail,
   startChallenge, checkChallenge, dropChallenge, issueSession, dropSession, checkReq,
   cookieToken, cookieHeader, clearCookieHeader, throttle, noteFail, noteOk,
   totpEnabled, newTotpSecret, enableTotp, disableTotp, verifyTotp,
