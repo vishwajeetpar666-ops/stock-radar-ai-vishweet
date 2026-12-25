@@ -8199,7 +8199,7 @@ app.post('/api/crypto/exchange/cancel', async (req, res) => {
    after a restart (always-on requirement).
    ------------------------------------------------------------------ */
 const AITRADER_PATH = path.join(__dirname, 'data', 'aitrader.json');
-const AIT = { master: false, stocks: true, crypto: true, updatedAt: 0 };
+const AIT = { master: true, stocks: true, crypto: true, updatedAt: 0 };
 function loadAit() {
   try {
     const j = JSON.parse(fs.readFileSync(AITRADER_PATH, 'utf8'));
@@ -8218,6 +8218,7 @@ function saveAit() {
   } catch (e) { /* ignore */ }
 }
 loadAit();
+if (!AIT.updatedAt) { AIT.updatedAt = Date.now(); saveAit(); }
 
 /* Turn the engines on/off while protecting open REAL positions: if real
    stock positions are open, the stock engine stays on in HALTED state so
