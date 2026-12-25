@@ -3674,7 +3674,7 @@ app.post('/api/ai/test', async (req, res) => {
       // Ask the provider for its live model list, switch to one it actually
       // offers (data/ai.json model name only), and retry the test once.
       let up = null;
-      try { up = await AI.autoUpgradeModels(); } catch (e2) { up = null; }
+      try { up = await AI.autoUpgradeModels({ force: true, only: id }); } catch (e2) { up = null; }
       const ch = up && Array.isArray(up.changed) ? up.changed.find(c => c.id === id) : null;
       if (!ch) throw e1;
       try {
@@ -3795,6 +3795,8 @@ async function runTradeGate(pick, kind) {
     } else if (d.errors && d.errors.length) {
       autoLog('AI SABHA DEBATE (' + LAST_AI_DEBATE.kind + ') ' + pick.symbol + ' — no AI answered: ' + d.errors.join(' · ').slice(0, 220));
     }
+  } else if (gate && gate.note && gate.note !== 'no AI keys') {
+    autoLog('AI SABHA (' + (kind || 'STOCK') + ') ' + pick.symbol + ' — ' + gate.note + (gate.detail ? ': ' + String(gate.detail).slice(0, 200) : ''));
   }
   return gate;
 }
@@ -3867,9 +3869,14 @@ async function runAiSearch() {
     LAST_AI_SEARCH = out;
     saveAiSearch(out);
     const top = out.best;
-    autoLog('AI SEARCH · ' + (out.available
+    const hh = (typeof AI.health === 'function') ? AI.health() : null;
+    const cfgN = (hh && hh.total) || 0;
+    const searchLine = out.available
       ? (out.providers.filter(p => p.ok).length + ' AI voter(s) answered')
-      : 'built-in quant engine only (no AI keys configured)') +
+      : (cfgN
+        ? ('AI callers unavailable right now (' + (hh.cooling || 0) + '/' + cfgN + ' cooling down after errors, auto-retry) — built-in quant engine ranked the list')
+        : 'built-in quant engine only (no AI keys configured)');
+    autoLog('AI SEARCH · ' + searchLine +
       (top ? ' → BEST: ' + top.symbol + ' ' + (top.decision === 'LONG' ? 'LONG' : 'SHORT') + ' · ' + top.conf + '% quant' + (top.consensus ? ' · AI ' + top.consensus.view + ' ' + top.consensus.confidence + '%' : '') : ' → no candidate'));
     if (top) out.candidates.slice(0, 5).forEach((c, i) => {
       const v = c.votes.length ? c.votes.map(x => x.name.split(' · ').pop() + ' ' + x.view + ' ' + x.confidence + '%').join(' · ') : 'no AI vote';
@@ -5306,6 +5313,36 @@ function autoPnlSummary() {
     wins, losses,
     lossCapRs: Math.round(base * (Number(AUTO.dailyLossPct) || 0) / 100 * 100) / 100,
     targetRs: Math.round(base * (Number(AUTO.dailyTargetPct) || 0) / 100 * 100) / 100
+  };
+}
+/* v217 EDGE: real performance analytics computed ONLY from closed trades
+   (AUTO.closedTrades, last 40). Nothing is simulated or promised — this is
+   what the AI has actually booked so far. */
+function autoEdge() {
+  const closed = (Array.isArray(AUTO.closedTrades) ? AUTO.closedTrades : []).filter(x => x && isFinite(Number(x.pnl)));
+  const n = closed.length;
+  if (!n) return { n: 0, wins: 0, losses: 0, winRate: 0, avgWinPct: 0, avgLossPct: 0, profitFactor: null, expectancyPct: 0, netPnl: 0, bestPct: 0, worstPct: 0, maxLossStreak: 0 };
+  let wins = 0, losses = 0, winSum = 0, lossSum = 0, pnlSum = 0, pctSum = 0, best = -Infinity, worst = Infinity, streak = 0, maxStreak = 0;
+  closed.forEach(x => {
+    const pnl = Number(x.pnl) || 0, pct = Number(x.pct) || 0;
+    pnlSum += pnl; pctSum += pct;
+    if (pct > best) best = pct;
+    if (pct < worst) worst = pct;
+    if (pnl > 0) { wins++; winSum += pct; streak = 0; }
+    else if (pnl < 0) { losses++; lossSum += pct; streak++; if (streak > maxStreak) maxStreak = streak; }
+  });
+  const decided = wins + losses;
+  return {
+    n: closed.length, wins, losses,
+    winRate: decided ? Math.round((wins / decided) * 100) : 0,
+    avgWinPct: wins ? +(winSum / wins).toFixed(2) : 0,
+    avgLossPct: losses ? +(lossSum / losses).toFixed(2) : 0,
+    profitFactor: losses && lossSum !== 0 ? +(winSum / Math.abs(lossSum)).toFixed(2) : null,
+    expectancyPct: +(pctSum / n).toFixed(2),
+    netPnl: Math.round(pnlSum * 100) / 100,
+    bestPct: isFinite(best) ? +best.toFixed(2) : 0,
+    worstPct: isFinite(worst) ? +worst.toFixed(2) : 0,
+    maxLossStreak: maxStreak
   };
 }
 function saveAuto() {
@@ -8317,9 +8354,11 @@ function aitraderStatus() {
     openCrypto: cy.open ? 1 : 0
   };
   const aiList = AI.available();
+  const aiHealth = (AI.health && AI.health()) || null;
   const council = {
     live: aiList.filter(x => x.configured).map(x => ({ id: x.id, label: x.label, voters: x.voters })),
     liveCount: aiList.filter(x => x.configured).length,
+    health: aiHealth,
     stats: LEARN.stats.aiStats || {},
     lastSearch: LAST_AI_SEARCH ? {
       at: LAST_AI_SEARCH.at,
@@ -8330,6 +8369,8 @@ function aitraderStatus() {
   return {
     ok: true,
     center: { master: AIT.master, stocks: AIT.stocks, crypto: AIT.crypto, updatedAt: AIT.updatedAt },
+    edge: autoEdge(),
+    market: null,
     stocks: {
       on: st.on, halted: st.halted, haltReason: st.haltReason,
       mode: st.mode, liveEnabled: st.liveEnabled, broker: st.brokerLabel,
@@ -8354,14 +8395,35 @@ function aitraderStatus() {
 
 app.get('/api/aitrader/status', async (req, res) => {
   const st = aitraderStatus();
-  const board = await aitraderBoard().catch(() => null);
+  const [board, pulse] = await Promise.all([
+    aitraderBoard().catch(() => null),
+    marketRegime().catch(() => null)
+  ]);
   const coins = board && Array.isArray(board.coins) ? board.coins.slice(0, 10) : [];
+  if (pulse) {
+    const bias = Number(pulse.bias) || 0;
+    st.market = {
+      bias,
+      label: bias > 0 ? 'RISK-ON' : bias < 0 ? 'RISK-OFF' : 'NEUTRAL',
+      note: pulse.note || '',
+      vix: pulse.vix != null ? pulse.vix : null,
+      vixChg: pulse.vixChg != null ? pulse.vixChg : null,
+      nifty5d: pulse.r5 != null ? pulse.r5 : null,
+      at: Date.now()
+    };
+  }
   st.picks = {
     stocks: (LAST_SCAN && Array.isArray(LAST_SCAN.picks) ? LAST_SCAN.picks : []).slice(0, 5).map(p => ({
       symbol: p.symbol, exchange: p.exchange, decision: p.decision, price: p.price,
       conf: p.conf != null ? p.conf : null, sector: p.sector && p.sector.name ? p.sector.name : '',
       entry: p.levels ? p.levels.entry : null, stop: p.levels ? p.levels.stop : null, t1: p.levels ? p.levels.t1 : null, t2: p.levels ? p.levels.t2 : null,
-      aiAgree: p.aiAgree == null ? null : p.aiAgree, aiScore: p.aiScore != null ? p.aiScore : null
+      aiAgree: p.aiAgree == null ? null : p.aiAgree, aiScore: p.aiScore != null ? p.aiScore : null,
+      regime: p.regime || '',
+      movePct: p.movePotentialPct != null ? p.movePotentialPct : null,
+      bt: p.backtest && p.backtest.trades ? {
+        n: p.backtest.trades, winRate: p.backtest.winRate, pf: p.backtest.profitFactor,
+        expR: p.backtest.expectancyR, ddR: p.backtest.maxDrawdownR
+      } : null
     })),
     scanAt: (LAST_SCAN && LAST_SCAN.at) || 0,
     crypto: coins.map(c => ({ sym: c.sym, short: c.short, price: c.price, change24h: c.changePct, signal: c.signal ? { side: c.signal.side, conf: c.signal.conf, entry: c.signal.entry, stop: c.signal.stop, target: c.signal.target } : null })),
@@ -9092,7 +9154,7 @@ async function selfMaintain(reason) {
           SELF.modelUpgrades = (SELF.modelUpgrades || []).concat(up.changed.map(c => ({ at: Date.now(), id: c.id, from: c.from, to: c.to, reason: c.reason }))).slice(-20);
           up.changed.forEach(c => selfLog('AI MODEL AUTO-UPGRADE: ' + c.id + ' ' + c.from + ' → ' + c.to + ' (' + c.reason + ')'));
         } else if (up && up.checked) {
-          selfLog('AI models checked (' + up.checked + ' provider' + (up.checked > 1 ? 's' : '') + ') — already on the newest available model');
+          selfLog('AI models checked (' + up.checked + ' provider' + (up.checked > 1 ? 's' : '') + ')' + (up.skipped ? ' — ' + up.skipped + ' pinned model(s) kept' : ' — already on the newest available model'));
         }
       }
     } catch (e) { selfLog('AI model check error: ' + e.message); }

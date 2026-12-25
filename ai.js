@@ -207,7 +207,8 @@ function saveConfig(id, body) {
     }
     if (b.model !== undefined) {
       const m = String(b.model || '').trim();
-      if (m) cur.model = m.slice(0, 120); else delete cur.model;
+      if (m) { cur.model = m.slice(0, 120); cur.pinned = true; }
+      else { delete cur.model; delete cur.pinned; }
     }
     f[id] = cur;
   }
@@ -232,6 +233,60 @@ function available() {
       presets: PRESETS[id] || []
     };
   });
+}
+
+/* --------------------------------------------------------------------
+   AI BRAIN HEALTH GUARD (v217)
+   Every provider call is watched. A provider that fails because of a dead
+   key, no credit, an unknown model, a rate limit or a timeout goes into a
+   cool-down and is skipped by the next AI round — so a debate is not slowed
+   down or spammed by brains that cannot answer right now. After the
+   cool-down it is asked again automatically (self-recovery). Nothing is
+   hidden: live / cooling state and the real error are exposed to the UI.
+   -------------------------------------------------------------------- */
+const HEALTH = new Map(); // provider voter id -> { okAt, failAt, fails, kind, label, lastError, until }
+function classifyAiError(err) {
+  const msg = String((err && err.message) || err || '').slice(0, 240);
+  if (/free limit reached|reply every|per network/i.test(msg)) return { kind: 'ratelimit', label: 'free limit', ms: 50000 };
+  if (/HTTP 401|invalid.*(api[ _-]?)?key|incorrect api key|unauthorized|authentication/i.test(msg)) return { kind: 'nokey', label: 'key rejected', ms: 60 * 60 * 1000 };
+  if (/HTTP 429|rate.?limit|too many requests/i.test(msg)) return { kind: 'ratelimit', label: 'rate limited', ms: 100000 };
+  if (/HTTP 402|insufficient balance|insufficient (credit|funds|quota)|credit balance|no credits|payment required|billing/i.test(msg)) return { kind: 'nocredit', label: 'no credit', ms: 60 * 60 * 1000 };
+  if (/HTTP 403|forbidden|permission|access denied/i.test(msg)) return { kind: 'nokey', label: 'access denied', ms: 45 * 60 * 1000 };
+  if (/HTTP 404|model.*(not found|does not exist|not available|unknown)|no such model|not found/i.test(msg)) return { kind: 'nomodel', label: 'model not found', ms: 30 * 60 * 1000 };
+  if (/abort|timed? ?out|timeout|ETIMEDOUT|ECONNRESET|fetch failed|socket/i.test(msg)) return { kind: 'timeout', label: 'timed out', ms: 45000 };
+  if (/HTTP 5\d\d|server error|bad gateway|unavailable/i.test(msg)) return { kind: 'server', label: 'server error', ms: 60000 };
+  if (/non-JSON|unreadable/i.test(msg)) return { kind: 'badreply', label: 'bad reply', ms: 10 * 60 * 1000 };
+  return { kind: 'error', label: 'error', ms: 3 * 60 * 1000 };
+}
+function healthKey(p) { return String((p && p.id) || ''); }
+function healthMark(p, ok, err) {
+  const k = healthKey(p); if (!k) return;
+  const now = Date.now();
+  const cur = HEALTH.get(k) || { okAt: 0, failAt: 0, fails: 0, kind: 'untried', label: 'not asked yet', lastError: '', until: 0 };
+  if (ok) { HEALTH.set(k, { okAt: now, failAt: cur.failAt || 0, fails: 0, kind: 'ok', label: 'live', lastError: '', until: 0 }); return; }
+  const c = classifyAiError(err);
+  HEALTH.set(k, { okAt: cur.okAt || 0, failAt: now, fails: (cur.fails || 0) + 1, kind: c.kind, label: c.label, lastError: String((err && err.message) || err || '').slice(0, 160), until: now + c.ms });
+}
+function healthState(p) {
+  const h = HEALTH.get(healthKey(p)) || { okAt: 0, failAt: 0, fails: 0, kind: 'untried', label: 'not asked yet', lastError: '', until: 0 };
+  const now = Date.now();
+  const cooling = h.until > now;
+  const state = h.kind === 'ok' ? 'live' : h.kind === 'untried' ? 'untried' : cooling ? 'cooling' : 'retry';
+  return Object.assign({ id: healthKey(p), name: p.name, model: p.model, state, cooling, retryInSec: cooling ? Math.ceil((h.until - now) / 1000) : 0 }, h);
+}
+/* Providers that are allowed to be asked right now (skips cooling ones). */
+function activeProviders() {
+  const now = Date.now();
+  return providerList().filter(p => { const h = HEALTH.get(healthKey(p)); return !(h && h.until > now); });
+}
+function healthSummary() {
+  const rows = providerList().map(p => {
+    const s = healthState(p);
+    return { id: s.id, name: s.name, model: s.model, state: s.state, label: s.label, lastError: s.lastError || '', fails: s.fails || 0, okAt: s.okAt || 0, retryInSec: s.retryInSec || 0 };
+  });
+  const live = rows.filter(r => r.state === 'live').length;
+  const cooling = rows.filter(r => r.state === 'cooling').length;
+  return { providers: rows, total: rows.length, live, cooling, untried: rows.length - live - cooling, active: activeProviders().length, at: Date.now() };
 }
 
 /* AI LESSONS: short lessons the app writes itself after reviewing closed
@@ -313,7 +368,7 @@ function parseVerdict(text) {
   };
 }
 
-async function askOne(p, prompt, maxTokens) {
+async function askOneCall(p, prompt, maxTokens) {
   const maxOut = Math.max(120, Math.min(1600, Number(maxTokens) || 300));
   if (p.kind === 'anthropic') {
     const j = await httpJson(p.base + '/v1/messages', {
@@ -377,7 +432,7 @@ function aiWeights() {
 /* One question to every configured AI at once (parallel). Each caller gets
    its own weighted voter list; a provider that fails is reported, not hidden. */
 async function askAll(prompt, maxTokens) {
-  const list = providerList();
+  const list = activeProviders();
   const W = aiWeights();
   const settled = await Promise.allSettled(list.map(async p => {
     const v = await askOne(p, prompt, maxTokens);
@@ -424,7 +479,9 @@ async function consensus(ctx) {
     ok: true, available: true,
     providers,
     consensus: tallyVotes(providers),
-    note: 'AI opinions only. No guarantee of profit. The stop-loss and daily loss limit always win.'
+    note: good.length
+      ? 'AI opinions only. No guarantee of profit. The stop-loss and daily loss limit always win.'
+      : 'All configured AI callers are cooling down after errors (key / credit / rate limit). They are retried automatically — no opinion right now.'
   };
 }
 
@@ -454,6 +511,14 @@ function lightVote(p) {
    The full transcript is returned in `debate` so the app can show it. */
 async function tradeGate(pick) {
   if (!providerList().length) return { ok: true, note: 'no AI keys', votes: [], debate: null };
+  if (!activeProviders().length) {
+    const h = healthSummary();
+    return {
+      ok: true, votes: [], debate: null,
+      note: 'AI brains cooling down after errors (' + h.cooling + '/' + h.total + ') — quant rule applies',
+      detail: h.providers.filter(p => p.state === 'cooling').map(p => p.name + ': ' + (p.lastError || p.label)).join(' · ').slice(0, 400)
+    };
+  }
   const ctx = {
     symbol: pick.symbol, exchange: pick.exchange, price: pick.price,
     decision: pick.decision, regime: pick.regime,
@@ -596,14 +661,16 @@ async function search(cands, market) {
       quantRank: i + 1, bestVotes: 0, votes: [], consensus: null, aiScore: c.conf, aiAgree: null
     }))
   });
-  const providersAvail = providerList();
+  const providersAvail = activeProviders();
   if (!providersAvail.length) {
     const out = baseOut();
     out.available = false;
     out.providers = [];
     out.best = out.candidates[0] || null;
     out.bestSource = 'quant';
-    out.note = 'No AI provider keys are configured, so only the built-in quant engine ranked this list. Add keys on the AI setup page (OpenRouter gives GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama with ONE key).';
+    out.note = providerList().length
+      ? 'All ' + providerList().length + ' configured AI caller(s) are cooling down after errors (key / credit / rate limit) — the built-in quant engine ranked this list. They are retried automatically.'
+      : 'No AI provider keys are configured, so only the built-in quant engine ranked this list. Add keys on the AI setup page (OpenRouter gives GPT-6.3 Astra, Claude Fable 5.2 / Opus 5.5, Gemini 4 Neon / Carbon, Grok and Llama with ONE key).';
     return out;
   }
   const prompt = promptForSearch(clean, market);
@@ -667,7 +734,7 @@ async function search(cands, market) {
 }
 
 /* Like askOne but returns the raw text (search needs the full JSON list). */
-async function askRaw(p, prompt, maxTokens) {
+async function askRawCall(p, prompt, maxTokens) {
   const maxOut = Math.max(200, Math.min(2400, Number(maxTokens) || 900));
   if (p.kind === 'anthropic') {
     const j = await httpJson(p.base + '/v1/messages', {
@@ -711,6 +778,22 @@ async function askRaw(p, prompt, maxTokens) {
   return (((j.choices || [])[0] || {}).message || {}).content || '';
 }
 
+/* Health-guarded wrappers: every real provider call passes through here. */
+async function askOne(p, prompt, maxTokens) {
+  try {
+    const v = await askOneCall(p, prompt, maxTokens);
+    healthMark(p, true);
+    return v;
+  } catch (e) { healthMark(p, false, e); throw e; }
+}
+async function askRaw(p, prompt, maxTokens) {
+  try {
+    const t = await askRawCall(p, prompt, maxTokens);
+    healthMark(p, true);
+    return t;
+  } catch (e) { healthMark(p, false, e); throw e; }
+}
+
 /* --------------------------------------------------------------------
    AI EXIT MANAGER: while a position is open, every configured AI is asked
    whether to HOLD or EXIT now. The mandate is dynamic: book an early 1-2%
@@ -747,8 +830,13 @@ function parseExitVerdict(text) {
   return { action, confidence: conf, reason: String(j.reason || '').slice(0, 200) };
 }
 async function exitAdvice(pos) {
-  const list = providerList();
-  if (!list.length) return { ok: true, available: false, action: 'HOLD', confidence: 0, votes: [], note: 'no AI keys configured' };
+  const list = activeProviders();
+  if (!list.length) {
+    return {
+      ok: true, available: false, action: 'HOLD', confidence: 0, votes: [],
+      note: providerList().length ? 'all AI providers are cooling down after errors (retried automatically)' : 'no AI keys configured'
+    };
+  }
   const prompt = exitPrompt(pos);
   const W = aiWeights();
   const settled = await Promise.allSettled(list.map(async p => {
@@ -793,8 +881,8 @@ async function exitAdvice(pos) {
    v200: self-review / lessons no longer stop at the first provider — every
    configured AI is asked, and any provider that fails is reported. */
 async function askTextAll(prompt, maxTokens) {
-  const list = providerList();
-  if (!list.length) return { ok: false, results: [], asked: 0, answered: 0, note: 'no AI keys configured' };
+  const list = activeProviders();
+  if (!list.length) return { ok: false, results: [], asked: 0, answered: 0, note: providerList().length ? 'all AI providers are cooling down after errors' : 'no AI keys configured' };
   const settled = await Promise.allSettled(list.map(async p => {
     const text = String(await askRaw(p, prompt, maxTokens) || '');
     return { p, text };
@@ -937,10 +1025,12 @@ function parseEvolveVote(text, pids) {
   };
 }
 async function evolve(ctx) {
-  const list = providerList();
+  const list = activeProviders();
   const at = Date.now();
   if (!list.length) {
-    return { ok: true, available: false, at, proposals: [], votes: [], round1: [], round2: [], tally: [], winner: null, note: 'No AI keys configured — add keys on /aisetup so every AI can propose, discuss and vote on improvements. Nothing was applied.' };
+    return { ok: true, available: false, at, proposals: [], votes: [], round1: [], round2: [], tally: [], winner: null, note: providerList().length
+      ? 'All ' + providerList().length + ' configured AI callers are cooling down after errors (key / credit / rate limit) — nothing was changed. They are retried automatically.'
+      : 'No AI keys configured — add keys on /aisetup so every AI can propose, discuss and vote on improvements. Nothing was applied.' };
   }
   const W = aiWeights();
   const weightOf = p => Number(W[String(p.baseId || p.id).split(':')[0]] || W[String(p.id).split(':')[0]] || 1) || 1;
@@ -1073,11 +1163,24 @@ function pickBestModel(id, current, list) {
   return { model: cur.join(', '), changed: false, reason: 'model list empty' };
 }
 
-async function autoUpgradeModels() {
+/* v217: a model chosen by the owner (or pinned by an env var) is NEVER silently
+   overwritten by the background "newest model" guess. Auto-upgrade still runs
+   when the owner presses Test (force) or explicitly asks for it. */
+const ENV_MODEL = {
+  openai: 'OPENAI_MODEL', anthropic: 'ANTHROPIC_MODEL', gemini: 'GEMINI_MODEL', deepseek: 'DEEPSEEK_MODEL',
+  sarvam: 'SARVAM_MODEL', xai: 'XAI_MODEL', openrouter: 'OPENROUTER_MODEL', groq: 'GROQ_MODEL',
+  together: 'TOGETHER_MODEL', perplexity: 'PERPLEXITY_MODEL', mistral: 'MISTRAL_MODEL', qwen: 'QWEN_MODEL',
+  cerebras: 'CEREBRAS_MODEL', sambanova: 'SAMBANOVA_MODEL', huggingface: 'HUGGINGFACE_MODEL',
+  github: 'GITHUB_MODELS_MODEL', cohere: 'COHERE_MODEL', fireworks: 'FIREWORKS_MODEL', pollinations: 'POLLINATIONS_MODEL'
+};
+async function autoUpgradeModels(opts) {
+  const o = opts || {};
   const f = fileCfg();
   const changes = [];
-  const ids = Object.keys(f).filter(id => KNOWN.includes(id) && f[id] && f[id].key);
+  let skipped = 0;
+  const ids = Object.keys(f).filter(id => KNOWN.includes(id) && f[id] && f[id].key && (!o.only || o.only === id));
   for (const id of ids) {
+    if (!o.force && (f[id].pinned || (ENV_MODEL[id] && process.env[ENV_MODEL[id]]))) { skipped++; changes.push({ id, ok: true, skipped: true, note: f[id].pinned ? 'model pinned by owner' : 'model pinned by env' }); continue; }
     const p = providerList().find(x => x.id === id || x.baseId === id);
     if (!p) continue;
     try {
@@ -1100,7 +1203,7 @@ async function autoUpgradeModels() {
     fs.mkdirSync(path.dirname(AI_PATH), { recursive: true });
     fs.writeFileSync(AI_PATH, JSON.stringify(f, null, 2), { mode: 0o600 });
   }
-  return { ok: true, checked: ids.length, changed, changes };
+  return { ok: true, checked: ids.length, skipped, changed, changes };
 }
 
-module.exports = { available, consensus, tradeGate, exitAdvice, saveConfig, testProvider, search, PRESETS, selfReview, autoUpgradeModels, evolve };
+module.exports = { available, consensus, tradeGate, exitAdvice, saveConfig, testProvider, search, PRESETS, selfReview, autoUpgradeModels, evolve, health: healthSummary };

@@ -929,6 +929,15 @@ body.sp-open{position:fixed;left:0;right:0;width:100%;overflow:hidden}
 .tr-pk-conf{font-size:8.5px;color:var(--acc);font-weight:700}
 .tr-pk-chg.up{color:var(--grn)}
 .tr-pk-chg.down{color:var(--red)}
+/* v217: AI brain health chips + edge / market pulse rows */
+.tr-ai-chips{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.tr-ai-chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line2);border-radius:5px;padding:2px 6px;font-size:8.5px;font-weight:700;color:var(--tx);background:var(--pnl2);white-space:nowrap}
+.tr-ai-chip em{font-style:normal;font-size:7.5px;font-weight:800;letter-spacing:.3px;color:var(--mut)}
+.tr-ai-chip.on{border-color:rgba(14,203,129,.45)}
+.tr-ai-chip.on em{color:var(--grn)}
+.tr-ai-chip.cool{border-color:rgba(255,176,32,.4)}
+.tr-ai-chip.cool em{color:#ffb020}
+.tr-pk-bt{font-size:8px;color:var(--mut)}
 @media(max-width:900px){.tr-cc-top{grid-template-columns:1fr}.tr-cc-pnl{grid-template-columns:repeat(2,minmax(0,1fr))}.tr-pk-grid{grid-template-columns:1fr}}
 .tr-switch:hover{filter:brightness(1.08)}
 .tr-switch:disabled{background:var(--pnl2);border-color:var(--line2);color:var(--mut);box-shadow:none}

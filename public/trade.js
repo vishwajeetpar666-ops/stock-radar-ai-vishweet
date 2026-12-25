@@ -2343,23 +2343,38 @@
         : '<div class="tr-note" style="margin:4px 0 0">No open position right now — the AI opens the next one when a clean setup passes every check.</div>';
     }
     const co = $('trCCCouncil');
-    if (co) {
+    if (co && !(c.center || c.council)) {
+      co.innerHTML = '<div class="tr-cc-crow"><span class="tr-cc-clabel">AI COUNCIL</span><span>Unlock the trading tab to load the live AI council, brain health, market pulse and closed-trade edge.</span></div>';
+    } else if (co) {
       const council = c.council || {};
       const live = council.live || [];
       const stats = council.stats || {};
+      const health = council.health || null;
+      const hp = health && Array.isArray(health.providers) ? health.providers : [];
       const statNames = Object.keys(stats).map(id => {
         const s = stats[id];
         return { id, wr: s.winRate || 0, n: s.n || 0 };
       }).sort((a, b) => b.wr - a.wr).slice(0, 4);
       const ls = council.lastSearch;
+      const mkt = c.market;
+      const e = c.edge;
+      const brainChips = hp.length ? hp.map(h => {
+        const cls = h.state === 'live' ? 'on' : h.state === 'cooling' ? 'cool' : 'idle';
+        const txt = h.state === 'live' ? 'LIVE' : h.state === 'cooling' ? String(h.label || 'error').toUpperCase() + (h.retryInSec ? ' · retry ' + h.retryInSec + 's' : '') : (h.state === 'retry' ? 'RETRYING' : 'WAIT');
+        return `<span class="tr-ai-chip ${cls}" title="${E(h.name + (h.model ? ' (' + h.model + ')' : '') + (h.lastError ? ' — ' + h.lastError : ''))}">${E(h.name)}<em>${E(txt)}</em></span>`;
+      }).join('') : (live.length ? live.map(x => `<span class="tr-ai-chip idle">${E(x.label)}<em>WAIT</em></span>`).join('') : '');
+      const liveN = health ? health.live : (council.liveCount || 0);
+      const coolN = health ? health.cooling : 0;
       co.innerHTML = `
         <div class="tr-cc-crow">
           <span class="tr-cc-clabel">AI COUNCIL</span>
-          <b>${council.liveCount || 0} AI brains live</b>
-          <span>${live.length ? live.map(x => E(x.label)).join(' · ') : 'No AI keys configured yet — <a href="/aisetup" target="_blank" rel="noopener">add them (free) →</a>'}</span>
+          <b>${liveN} answering${coolN ? ' · ' + coolN + ' cooling' : ''}</b>
+          <span class="tr-ai-chips">${brainChips || 'No AI keys configured yet — <a href="/aisetup" target="_blank" rel="noopener">add them (free) →</a>'}</span>
         </div>
-        ${ls ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">LAST FULL SEARCH</span><span>${tm(ls.at)} · ${ls.best ? 'best: ' + E(ls.best.symbol) + ' ' + E(ls.best.decision === 'LONG' ? 'LONG' : 'SHORT') + (ls.best.conf != null ? ' (' + ls.best.conf + '%)' : '') : 'no clean candidate'}${council.liveCount ? '' : ' · quant engine only'}</span></div>` : ''}
-        ${statNames.length ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">ACCURACY</span>${statNames.map(s => `<span>${E((live.find(x => x.id === s.id) || {}).label || s.id)} <b class="${s.wr >= 50 ? 'up' : 'down'}">${s.wr}%</b> (${s.n})</span>`).join('')}</div>` : '<div class="tr-cc-crow"><span class="tr-cc-clabel">ACCURACY</span><span>learning from closed trades — stats appear after the first exits</span></div>'}
+        ${mkt ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">MARKET PULSE</span><b class="${mkt.bias > 0 ? 'up' : mkt.bias < 0 ? 'down' : ''}">${E(mkt.label || '')}</b><span>${E(mkt.note || '')}</span></div>` : ''}
+        ${e && e.n ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">EDGE · CLOSED</span><span><b>${e.winRate}% win rate</b> (${e.wins}W/${e.losses}L)</span><span>profit factor <b>${e.profitFactor != null ? e.profitFactor : '—'}</b></span><span>expectancy <b class="${e.expectancyPct >= 0 ? 'up' : 'down'}">${e.expectancyPct >= 0 ? '+' : ''}${e.expectancyPct}%</b>/trade</span><span>net <b class="${e.netPnl >= 0 ? 'up' : 'down'}">${rs(e.netPnl)}</b></span><span>avg win <b class="up">+${e.avgWinPct}%</b> · avg loss <b class="down">${e.avgLossPct}%</b>${e.maxLossStreak ? ' · max loss streak ' + e.maxLossStreak : ''}</span></div>` : '<div class="tr-cc-crow"><span class="tr-cc-clabel">EDGE · CLOSED</span><span>no closed trade yet — win rate, profit factor and expectancy appear after the first real exits (booked results only)</span></div>'}
+        ${ls ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">LAST FULL SEARCH</span><span>${tm(ls.at)} · ${ls.best ? 'best: ' + E(ls.best.symbol) + ' ' + E(ls.best.decision === 'LONG' ? 'LONG' : 'SHORT') + (ls.best.conf != null ? ' (' + ls.best.conf + '%)' : '') : 'no clean candidate'}${(ls.bestSource === 'quant' || ls.available === false) ? ' · quant engine only (no AI vote on that search)' : ''}</span></div>` : ''}
+        ${statNames.length ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">ACCURACY</span>${statNames.map(s => `<span>${E((live.find(x => x.id === s.id) || {}).label || s.id)} <b class="${s.wr >= 50 ? 'up' : 'down'}">${s.wr}%</b> (${s.n})</span>`).join('')}</div>` : ''}
         <div class="tr-note" style="margin-top:4px">Opinions only — no system guarantees profit. The stop-loss, daily loss cap and no-overnight rule always win. This app never holds your money.</div>`;
     }
     const fl = $('trCCFlash');
@@ -2379,6 +2394,7 @@
       <span class="tr-pk-px">${s.price != null ? '₹' + num(s.price) : '—'}</span>
       ${s.entry != null ? `<span class="tr-pk-lv">in ${num(s.entry)} · SL ${num(s.stop)} · T ${num(s.t1 || s.t2)}</span>` : ''}
       <span class="tr-pk-conf">AI ${s.aiScore != null ? s.aiScore : (s.conf != null ? s.conf + '%' : '—')}${s.aiAgree == null ? '' : s.aiAgree ? ' · confirmed' : ' · split'}</span>
+      ${s.bt ? `<span class="tr-pk-bt">backtest ${s.bt.winRate != null ? s.bt.winRate + '% win' : '—'} · PF ${s.bt.pf != null ? s.bt.pf : '—'} · ${s.bt.expR != null ? s.bt.expR + 'R exp' : '—'} (${s.bt.n})</span>` : ''}${s.movePct != null ? `<span class="tr-pk-bt">ATR est. move ~${s.movePct}%</span>` : ''}
     </div>`).join('') : '<div class="tr-note" style="padding:6px 0">Stock scan not ready yet — it runs automatically every 45s in the pre-market and during market hours.</div>';
     const cyRows = cy.length ? cy.slice(0, 5).map(c => `<div class="tr-pk-row">
       <div class="tr-pk-main"><b>${E(c.short)}</b><span class="ex">${E(c.sym)}</span></div>
