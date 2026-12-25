@@ -5225,8 +5225,8 @@ const AUTO_PATH = path.join(__dirname, 'data', 'autopilot.json');
 let LAST_SCAN = null;
 const AUTO = {
   on: false, profile: 'balanced', capital: 10000, maxTrades: 4, dailyLossPct: 2,
-  dailyTargetPct: 7, realizedPct: 0, tradesClosed: 0, opt: false,
-  basket: false, maxOpen: 1, positions: [],
+  dailyTargetPct: 7, realizedPct: 0, tradesClosed: 0, opt: 'mix',
+  basket: true, maxOpen: 5, positions: [],
   dayKey: '', signalsToday: 0, openSignal: null, lastClosed: null, lastScan: null,
   recentPicks: [], preMarket: null, rotate: true, realizedPnl: 0,
   dayStartCapital: 0, closedTrades: [], capitalLimit: 0,
@@ -5262,7 +5262,7 @@ function loadAuto() {
   } catch (e) { /* first run */ }
   if (!Array.isArray(AUTO.positions)) AUTO.positions = [];
   if (!Array.isArray(AUTO.closedTrades)) AUTO.closedTrades = [];
-  AUTO.maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 3)) : 1;
+  AUTO.maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 5)) : 1;
   AUTO.openSignal = AUTO.positions[0] || null;
   autoResetDay();
   if (!(AUTO.dayStartCapital > 0)) AUTO.dayStartCapital = Math.max(0, Number(AUTO.capital) - (Number(AUTO.realizedPnl) || 0));
@@ -5679,7 +5679,7 @@ async function autoOpenSignal(pick, slotCapital) {
   // RISK SIZING: never let one stop-loss blow the daily loss cap.
   // Risk budget per slot = (capital × dailyLossPct%) / maxOpen. If 1 share
   // risks more than that budget, skip this stock (no over-risking).
-  const maxOpenNow = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 3)) : 1;
+  const maxOpenNow = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 5)) : 1;
   const lossCapPct = Math.abs(Number(AUTO.dailyLossPct) || 0);
   const riskBudget = lossCapPct > 0 ? (autoDayBase() * lossCapPct / 100) / maxOpenNow : 0;
   const stopDist = Math.abs(lv.entry - lv.stop);
@@ -6344,7 +6344,7 @@ async function autoTick() {
     if (!LAST_AI_SEARCH || Date.now() - LAST_AI_SEARCH.at > 5 * 60 * 1000) {
       try { await runAiSearch(); } catch (e) { autoLog('AI search error: ' + e.message); }
     }
-    const maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 3)) : 1;
+    const maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 5)) : 1;
     if ((AUTO.positions || []).length >= maxOpen) return;
     const closed = AUTO.lastClosed;
     const cooling = closed && Date.now() - closed.at < 30 * 60 * 1000 ? closed.key : '';
@@ -8199,7 +8199,7 @@ app.post('/api/crypto/exchange/cancel', async (req, res) => {
    after a restart (always-on requirement).
    ------------------------------------------------------------------ */
 const AITRADER_PATH = path.join(__dirname, 'data', 'aitrader.json');
-const AIT = { master: true, stocks: true, crypto: true, updatedAt: 0 };
+const AIT = { master: true, stocks: true, crypto: true, cfgV: 2, updatedAt: 0 };
 function loadAit() {
   try {
     const j = JSON.parse(fs.readFileSync(AITRADER_PATH, 'utf8'));
@@ -8207,6 +8207,7 @@ function loadAit() {
       AIT.master = !!j.master;
       AIT.stocks = j.stocks !== false;
       AIT.crypto = j.crypto !== false;
+      AIT.cfgV = Number(j.cfgV) || 0;
       AIT.updatedAt = Number(j.updatedAt) || 0;
     }
   } catch (e) { /* first run */ }
@@ -8214,11 +8215,28 @@ function loadAit() {
 function saveAit() {
   try {
     fs.mkdirSync(path.dirname(AITRADER_PATH), { recursive: true });
-    fs.writeFileSync(AITRADER_PATH, JSON.stringify({ master: AIT.master, stocks: AIT.stocks, crypto: AIT.crypto, updatedAt: AIT.updatedAt }, null, 2), { mode: 0o600 });
+    fs.writeFileSync(AITRADER_PATH, JSON.stringify({ master: AIT.master, stocks: AIT.stocks, crypto: AIT.crypto, cfgV: AIT.cfgV || 0, updatedAt: AIT.updatedAt }, null, 2), { mode: 0o600 });
   } catch (e) { /* ignore */ }
 }
 loadAit();
 if (!AIT.updatedAt) { AIT.updatedAt = Date.now(); saveAit(); }
+
+/* Center defaults (v216): the AI desk trades the TOP 5 stocks as a basket
+   (cash/intraday + options CE/PE mix) and up to 5 fresh entries per day
+   (profit rotation keeps replacing exited ones). Applied once per state
+   file so an owner's own saved settings are never overwritten. */
+function aitraderEnsureDefaults() {
+  if (Number(AIT.cfgV) >= 2) return;
+  AUTO.opt = 'mix';
+  AUTO.basket = true;
+  AUTO.maxOpen = 5;
+  AUTO.maxTrades = 5;
+  AUTO.rotate = true;
+  AIT.cfgV = 2;
+  saveAuto();
+  saveAit();
+  autoLog('AI TRADER CENTER defaults applied: top-5 stock basket, cash/intraday + options CE/PE mix, up to 5 new trades/day with automatic rotation.');
+}
 
 /* Turn the engines on/off while protecting open REAL positions: if real
    stock positions are open, the stock engine stays on in HALTED state so
@@ -8268,7 +8286,8 @@ function aitraderApplyMaster() {
     aitraderSyncCrypto(false);
   }
 }
-/* On boot: if the center was left ON, the engines resume by themselves. */
+/* On boot: restore center defaults once, then if the center was left ON the engines resume by themselves. */
+aitraderEnsureDefaults();
 aitraderApplyMaster();
 if (AIT.master) {
   autoLog('AI TRADER CENTER restored ON after restart (always-on).');

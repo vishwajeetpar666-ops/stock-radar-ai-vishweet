@@ -327,7 +327,7 @@ async function askOne(p, prompt, maxTokens) {
   if (p.kind === 'gemini') {
     const j = await httpJson(p.base + '/v1beta/models/' + encodeURIComponent(p.model) + ':generateContent?key=' + encodeURIComponent(p.key), {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: maxOut } })
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: maxOut, thinkingConfig: { thinkingBudget: 0 } } })
     });
     const text = ((j.candidates || [])[0] || {}).content && (j.candidates[0].content.parts || []).map(x => x.text || '').join(' ');
     return parseVerdict(text);
@@ -680,7 +680,7 @@ async function askRaw(p, prompt, maxTokens) {
   if (p.kind === 'gemini') {
     const j = await httpJson(p.base + '/v1beta/models/' + encodeURIComponent(p.model) + ':generateContent?key=' + encodeURIComponent(p.key), {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: maxOut } })
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: maxOut, thinkingConfig: { thinkingBudget: 0 } } })
     });
     return (((j.candidates || [])[0] || {}).content && (j.candidates[0].content.parts || []).map(x => x.text || '').join(' ')) || '';
   }

@@ -2244,7 +2244,7 @@
   function ccBasket() {
     if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
     const b = T.cc && T.cc.stocks ? !T.cc.stocks.basket : true;
-    ccBusy_(async () => { await post('/api/aitrader/config', { basket: b, maxOpen: 3 }); });
+    ccBusy_(async () => { await post('/api/aitrader/config', { basket: b, maxOpen: 5 }); });
   }
   function ccExitOne() {
     if (!T.auth || !T.auth.authenticated || !T.reauthed) return;
@@ -2378,7 +2378,7 @@
       <span class="side ${s.decision === 'LONG' ? 'long' : 'short'}">${s.decision === 'LONG' ? 'LONG' : 'SHORT'}</span>
       <span class="tr-pk-px">${s.price != null ? '₹' + num(s.price) : '—'}</span>
       ${s.entry != null ? `<span class="tr-pk-lv">in ${num(s.entry)} · SL ${num(s.stop)} · T ${num(s.t1 || s.t2)}</span>` : ''}
-      <span class="tr-pk-conf">AI ${s.aiScore != null ? s.aiScore : (s.conf != null ? s.conf + '%' : '—')}${s.aiAgree == null ? '' : s.aiAgree ? ' · confirmed' : s.aiAgree ? ' · against' : ' · split'}</span>
+      <span class="tr-pk-conf">AI ${s.aiScore != null ? s.aiScore : (s.conf != null ? s.conf + '%' : '—')}${s.aiAgree == null ? '' : s.aiAgree ? ' · confirmed' : ' · split'}</span>
     </div>`).join('') : '<div class="tr-note" style="padding:6px 0">Stock scan not ready yet — it runs automatically every 45s in the pre-market and during market hours.</div>';
     const cyRows = cy.length ? cy.slice(0, 5).map(c => `<div class="tr-pk-row">
       <div class="tr-pk-main"><b>${E(c.short)}</b><span class="ex">${E(c.sym)}</span></div>
