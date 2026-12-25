@@ -19,6 +19,7 @@ const NSE = require('./nse');
 const BSE = require('./bse');
 const LIVE = require('./live');
 const SETUP = require('./setup');
+const CAL = require('./market-calendar');
 /* Static reference data lives in libdata/ (inside the image), NOT in data/
    (data/ is the runtime state folder and may be a mounted cloud volume). */
 const STOCKS = require('./libdata/stocks');
@@ -2810,11 +2811,7 @@ async function growwQuote(base) {
 }
 
 function marketLiveNow() {
-  const d = new Date(Date.now() + 19800 * 1000);
-  const day = d.getUTCDay();
-  if (day === 0 || day === 6) return false;
-  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
-  return mins >= 555 && mins < 930; // 09:15 - 15:30 IST
+  return CAL.isOpen();
 }
 
 function feedPayload(f) {
@@ -5479,7 +5476,10 @@ function autoStage(st) {
       ? { key: 'halted', text: 'Stopped: ' + (AUTO.haltReason || 'limit hit') }
       : { key: 'off', text: 'Switch is OFF. Press AI TRADE ON and I run everything myself.' };
   }
-  if (!st.marketOpen) return { key: 'wait', text: 'Market closed (09:15–15:30 IST, Mon–Fri). I am waiting, nothing is forced.' };
+  if (!st.marketOpen) {
+    const info = EXEC.marketInfo() || {};
+    return { key: 'wait', text: 'Market closed — ' + (info.reason || '09:15–15:30 IST, Mon–Fri') + '. I am waiting, nothing is forced.' };
+  }
   const sig = AUTO.openSignal;
   if (sig) {
     const pct = sig.pnlPct == null ? 0 : sig.pnlPct;
@@ -5515,6 +5515,7 @@ function autoStatus() {
     liveEnabled: st.liveEnabled,
     brokerConnected: st.connected,
     marketOpen: st.marketOpen,
+    marketInfo: EXEC.marketInfo() || null,
     maxOrderValue: Math.min(st.maxOrderValue, AUTO.capital || st.maxOrderValue),
     broker: st.broker,
     brokerLabel: st.brokerLabel,
@@ -5545,7 +5546,7 @@ app.get('/api/autopilot/brain', (req, res) => {
     aiStats: LEARN.stats.aiStats || {},
     aiSearch: LAST_AI_SEARCH,
     aiDebate: STOCK_DEBATE || (LAST_AI_DEBATE && LAST_AI_DEBATE.kind !== 'CRYPTO' ? LAST_AI_DEBATE : null),
-    broker: { connected: EXEC.connected(), label: EXEC.brokerLabel(), marketOpen: EXEC.marketOpen() },
+    broker: { connected: EXEC.connected(), label: EXEC.brokerLabel(), marketOpen: EXEC.marketOpen(), marketInfo: EXEC.marketInfo() },
     at: Date.now()
   });
 });
@@ -6296,10 +6297,9 @@ async function sameDayExit(sig, why) {
 async function autoTick() {
   if (!AUTO.on || AUTO.busy) return;
   const mins = istMinute();
-  const wd = new Date(Date.now() + 19800000).getUTCDay();
-  const weekday = wd >= 1 && wd <= 5;
-  // Pre-market scan: 8:00–9:15 IST. Analysis ready before the bell.
-  if (weekday && mins >= 480 && mins < 555) {
+  const weekday = new Date(Date.now() + 19800000).getUTCDay() >= 1 && new Date(Date.now() + 19800000).getUTCDay() <= 5;
+  const preMarketOpen = CAL.isHoliday() ? false : weekday && mins >= 480 && mins < 555;
+  if (preMarketOpen) {
     if (!AUTO.preMarket || AUTO.preMarket.dayKey !== istDay()) {
       AUTO.busy = true;
       try {
@@ -6326,9 +6326,11 @@ async function autoTick() {
   if (!EXEC.marketOpen()) {
     if (Date.now() - AUTO.lastNote > 10 * 60 * 1000) {
       AUTO.lastNote = Date.now();
+      const info = EXEC.marketInfo() || {};
+      const reason = info.reason || 'NSE/BSE 09:15–15:30 IST, Mon–Fri';
       autoLog(AUTO.openSignal
-        ? 'Market closed. The open position is exited in the next session (same-day rule).'
-        : 'Market closed (NSE/BSE 09:15–15:30 IST, Mon–Fri). Waiting.');
+        ? 'Market closed (' + reason + '). The open position is exited in the next session (same-day rule).'
+        : 'Market closed (' + reason + '). Waiting, nothing is forced.');
     }
     return;
   }
@@ -6469,7 +6471,7 @@ async function prewarmScan() {
   const mins = istMinute();
   const wd = new Date(Date.now() + 19800000).getUTCDay();
   const weekday = wd >= 1 && wd <= 5;
-  const active = weekday && mins >= 480 && mins <= 930;
+  const active = weekday && !CAL.isHoliday() && mins >= 480 && mins <= 930;
   if (!active) return;
   scanWarmBusy = true;
   try { await tradePicks(AUTO.profile, SCAN_CAP, null); } catch (e) { /* ignore */ }
@@ -8374,7 +8376,9 @@ function aitraderStatus() {
     stocks: {
       on: st.on, halted: st.halted, haltReason: st.haltReason,
       mode: st.mode, liveEnabled: st.liveEnabled, broker: st.brokerLabel,
-      marketOpen: st.marketOpen, opt: st.opt, basket: st.basket, maxOpen: st.maxOpen,
+      marketOpen: st.marketOpen,
+      marketInfo: st.marketInfo || null,
+      opt: st.opt, basket: st.basket, maxOpen: st.maxOpen,
       profile: st.profile, capital: st.capital, dailyLossPct: st.dailyLossPct, dailyTargetPct: st.dailyTargetPct,
       pnl: st.pnl, positions: st.positions, closed: st.closedTrades,
       lastScan: st.lastScan, stage: st.stage, log: st.log.slice(-12)
@@ -8395,23 +8399,23 @@ function aitraderStatus() {
 
 app.get('/api/aitrader/status', async (req, res) => {
   const st = aitraderStatus();
-  const [board, pulse] = await Promise.all([
+  const [board, pulse, mcal] = await Promise.all([
     aitraderBoard().catch(() => null),
-    marketRegime().catch(() => null)
+    marketRegime().catch(() => null),
+    Promise.resolve(CAL.status())
   ]);
   const coins = board && Array.isArray(board.coins) ? board.coins.slice(0, 10) : [];
+  const mkt = Object.assign({}, mcal, mcal.holiday ? { holidayName: mcal.holiday.name } : {});
   if (pulse) {
     const bias = Number(pulse.bias) || 0;
-    st.market = {
-      bias,
-      label: bias > 0 ? 'RISK-ON' : bias < 0 ? 'RISK-OFF' : 'NEUTRAL',
-      note: pulse.note || '',
-      vix: pulse.vix != null ? pulse.vix : null,
-      vixChg: pulse.vixChg != null ? pulse.vixChg : null,
-      nifty5d: pulse.r5 != null ? pulse.r5 : null,
-      at: Date.now()
-    };
+    mkt.label2 = bias > 0 ? 'RISK-ON' : bias < 0 ? 'RISK-OFF' : 'NEUTRAL';
+    mkt.bias = bias;
+    mkt.vix = pulse.vix != null ? pulse.vix : null;
+    mkt.vixChg = pulse.vixChg != null ? pulse.vixChg : null;
+    mkt.nifty5d = pulse.r5 != null ? pulse.r5 : null;
+    mkt.pulseNote = pulse.note || '';
   }
+  st.market = mkt;
   st.picks = {
     stocks: (LAST_SCAN && Array.isArray(LAST_SCAN.picks) ? LAST_SCAN.picks : []).slice(0, 5).map(p => ({
       symbol: p.symbol, exchange: p.exchange, decision: p.decision, price: p.price,
@@ -8508,6 +8512,7 @@ app.get('/api/health', (req, res) => {
   const m = process.memoryUsage();
   let subs = 0;
   for (const f of FEEDS.values()) subs += f.subs.size;
+  const mcal = CAL.status();
   res.json({
     ok: true,
     uptimeSec: Math.round(process.uptime()),
@@ -8519,8 +8524,25 @@ app.get('/api/health', (req, res) => {
     subs,
     rssMB: Math.round(m.rss / 1048576),
     heapMB: Math.round(m.heapUsed / 1048576),
-    node: process.version
+    node: process.version,
+    market: {
+      open: mcal.open,
+      label: mcal.label,
+      phase: mcal.phase,
+      reason: mcal.reason,
+      holiday: mcal.holiday ? mcal.holiday.name : null,
+      date: mcal.date,
+      timeIst: mcal.timeIst,
+      source: mcal.source
+    }
   });
+});
+
+/* Public market clock: the single source of truth for the header indicator
+   and any other UI that shows market open/closed. It knows the exchange
+   holiday calendar, so it says CLOSED on Christmas / Republic Day etc. */
+app.get('/api/market-clock', (req, res) => {
+  res.json(Object.assign({ ok: true, at: Date.now() }, CAL.calendarInfo()));
 });
 
 /* Server outbound IP — needed to whitelist in CoinDCX API key settings. */
@@ -9071,7 +9093,7 @@ async function aiWorkRound(force) {
     const wk1 = aiWorkStatus();
     const mins = istMinute();
     const wd = new Date(Date.now() + 19800000).getUTCDay();
-    const mkt = wd >= 1 && wd <= 5 && mins >= 480 && mins <= 930;
+    const mkt = wd >= 1 && wd <= 5 && !CAL.isHoliday() && mins >= 480 && mins <= 930;
     if (force || (mkt && wk1.rows.some(r => r.configured && r.needsStock))) {
       try {
         const d = await aiWorkDebate('STOCK');
@@ -9198,7 +9220,7 @@ async function selfMaintain(reason) {
     try {
       const mins = istMinute();
       const wd = new Date(Date.now() + 19800000).getUTCDay();
-      const mkt = wd >= 1 && wd <= 5 && mins >= 555 && mins <= 930;
+      const mkt = wd >= 1 && wd <= 5 && !CAL.isHoliday() && mins >= 555 && mins <= 930;
       if (mkt) {
         const stale = !AUTO.lastScan || !AUTO.lastScan.at || Date.now() - AUTO.lastScan.at > 30 * 60 * 1000;
         if (stale) { await tradePicks(AUTO.profile, SCAN_CAP, null).catch(() => null); selfLog('Self-heal: market open and scan was stale — scan cache re-warmed'); }

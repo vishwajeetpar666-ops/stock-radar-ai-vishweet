@@ -5,7 +5,7 @@
      waking up, last saved copy is shown immediately and refreshed by itself
      as soon as the server answers.
    - Live prices, login, trading and streaming endpoints are NEVER cached. */
-const VERSION = 'stockradar-v217';
+const VERSION = 'stockradar-v218';
 const SHELL_CACHE = VERSION;
 const DATA_CACHE = 'stockradar-data-v1';
 const SHELL = ['/', '/index.html', '/login.html', '/login.js', '/styles.css', '/app.js',
@@ -17,7 +17,7 @@ const SHELL = ['/', '/index.html', '/login.html', '/login.js', '/styles.css', '/
    SSE stream and health checks always go straight to the network. */
 const API_CACHE_ALLOW = [
   /^\/api\/news-live$/, /^\/api\/exchange-news$/, /^\/api\/fir-news$/,
-  /^\/api\/market$/, /^\/api\/market-report$/, /^\/api\/ipo$/, /^\/api\/stocks$/,
+  /^\/api\/market$/, /^\/api\/market-report$/, /^\/api\/market-clock$/, /^\/api\/ipo$/, /^\/api\/stocks$/,
   /^\/api\/sectors$/, /^\/api\/sector-performance$/,
   /^\/api\/analysis\//, /^\/api\/news\//, /^\/api\/fundamentals\//,
   /^\/api\/setup\//, /^\/api\/people\//, /^\/api\/quotes$/,

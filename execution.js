@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const KITE = require('./kite');
 const UPSTOX = require('./upstox');
+const CAL = require('./market-calendar');
 
 const BROKERS = { kite: KITE, upstox: UPSTOX };
 const LABELS = { kite: 'Kite', upstox: 'Upstox' };
@@ -78,11 +79,22 @@ function nowIst() {
 }
 function marketOpen() {
   if (ANY_TIME) return true;
-  const d = nowIst();
-  const day = d.getUTCDay(), hour = d.getUTCHours(), min = d.getUTCMinutes();
-  if (day === 0 || day === 6) return false;
-  const m = hour * 60 + min;
-  return m >= 9 * 60 + 15 && m <= 15 * 60 + 29;
+  // Trading holidays (Republic Day, Diwali, Christmas, ...) close the
+  // market even when the weekday and clock window say open.
+  return CAL.isOpen();
+}
+function marketInfo() {
+  const st = CAL.status();
+  return {
+    open: st.open,
+    label: st.label,
+    short: st.short,
+    reason: st.reason,
+    holiday: st.holiday,
+    date: st.date,
+    timeIst: st.timeIst,
+    source: st.source
+  };
 }
 
 function connected() { return active().authenticated(); }
@@ -100,6 +112,7 @@ function status() {
     connected: st.authenticated,
     liveEnabled: st.authenticated,
     marketOpen: marketOpen(),
+    marketInfo: marketInfo(),
     maxOrderValue: MAX_ORDER_VALUE,
     broker: name,
     brokerLabel: label,
@@ -136,7 +149,7 @@ const PRODUCTS = ['MIS', 'CNC', 'D', 'NRML', 'I', 'DELIVERY', 'INTRADAY'];
 async function placeOrder(o, brokerName) {
   const mod = pickBroker(brokerName);
   if (!mod.authenticated()) throw noBroker();
-  if (!marketOpen()) throw bad('Market is closed (09:15–15:30 IST, Mon–Fri).');
+  if (!marketOpen()) throw bad('Market is closed (' + (CAL.status().reason || '09:15–15:30 IST, Mon–Fri') + ').');
   const rawSymbol = String((o && (o.symbol || o.tradingsymbol)) || '').trim().toUpperCase();
   if (!/^[A-Z0-9&._ -]{1,40}$/.test(rawSymbol)) throw bad('Bad symbol.');
   const qty = Math.floor(Number(o && o.qty) || 0);
@@ -202,6 +215,6 @@ async function order(orderId) {
 }
 
 module.exports = {
-  status, marketOpen, placeOrder, cancelOrder, positions, holdings, orders, funds, ltp, waitFill, order,
+  status, marketOpen, marketInfo, placeOrder, cancelOrder, positions, holdings, orders, funds, ltp, waitFill, order,
   connected, liveEnabled, MAX_ORDER_VALUE, activeName, brokerLabel, setActive, selectedName
 };

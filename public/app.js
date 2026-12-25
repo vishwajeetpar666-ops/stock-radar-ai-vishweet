@@ -13,7 +13,8 @@ const S = {
   dtCharts: [], liveRecoverAt: 0, prefetching: new Set(), chartRetryAt: 0, fullPrev: null,
   stream: null, streamOk: false, streamErr: 0, liveKey: null, tickCount: 0, priceLine: null, live: null, lastTickAt: 0, polling: false, chartTf: '',
   lastPlan: null,
-  ex: 'NSE', stale: false, staleTimer: null, awakeAt: 0, world: null
+  ex: 'NSE', stale: false, staleTimer: null, awakeAt: 0, world: null,
+  marketCal: null, marketCalAt: 0, marketCalBusy: false
 };
 const $ = id => document.getElementById(id);
 let API_BASE = '';
@@ -595,21 +596,54 @@ async function liveTick() {
 }
 
 /* clock + market board */
+function istNow() {
+  return new Date(new Date().getTime() + 5.5 * 60 * 60 * 1000);
+}
+function istTodayKey() {
+  return istNow().toISOString().slice(0, 10);
+}
+function holidayToday() {
+  return S.marketCal && S.marketCal.date === istTodayKey() ? S.marketCal.holiday : null;
+}
+function holidayShort(name) {
+  let s = String(name || '').trim();
+  if (!s) return '';
+  // Keep the header compact: “Christmas”, “Holi”, “Gandhi Jayanti”…
+  s = s.replace(/\s*-\s*Maharashtra/i, '').replace(/\bShri\b/i, '').replace(/\s*Gurupurab?/i, '').trim();
+  if (s.length > 22) s = s.slice(0, 20).replace(/\s+\S*$/, '') + '…';
+  return s.toUpperCase();
+}
 function marketStateNow() {
   const now = new Date();
   const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
   const day = ist.getUTCDay();
-  if (day === 0 || day === 6) return { label: 'MARKET CLOSED', open: false };
+  if (day === 0 || day === 6) return { label: 'MARKET CLOSED', open: false, reason: 'Weekend — NSE/BSE closed' };
   const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
-  if (mins >= 9 * 60 + 15 && mins < 15 * 60 + 30) return { label: 'MARKET OPEN', open: true };
-  if (mins >= 15 * 60 + 30 && mins < 16 * 60) return { label: 'AFTER HOURS', open: false };
-  return { label: 'MARKET CLOSED', open: false };
+  const hol = holidayToday();
+  if (hol && hol.name) return { label: 'MARKET CLOSED', open: false, holiday: hol.name, reason: hol.name + ' — NSE/BSE holiday', detail: 'Exchange holiday: ' + hol.name + ' (NSE/BSE closed)' };
+  if (mins >= 9 * 60 + 15 && mins < 15 * 60 + 30) return { label: 'MARKET OPEN', open: true, reason: 'NSE/BSE open · 09:15–15:30 IST' };
+  if (mins < 9 * 60 + 15) return { label: 'MARKET CLOSED', open: false, reason: 'Opens 09:15 IST' };
+  return { label: 'MARKET CLOSED', open: false, reason: 'Closed for today — NSE/BSE hours 09:15–15:30 IST' };
+}
+function loadMarketClock() {
+  if (S.marketCalBusy) return;
+  S.marketCalBusy = true;
+  api('/api/market-clock', { timeout: 5000 }).then(d => {
+    if (d && d.state) {
+      S.marketCal = { date: d.state.date, holiday: d.state.holiday || null, source: d.state.source };
+      S.marketCalAt = Date.now();
+    }
+  }).catch(() => { /* stay on the last known calendar; next try in 30 s */ })
+    .finally(() => { S.marketCalBusy = false; });
 }
 function tick() {
   $('clock').textContent = new Date().toLocaleTimeString('en-IN') + ' IST';
   const st = marketStateNow();
   const el = $('status');
-  el.textContent = st.label;
+  let text = st.label;
+  if (st.holiday) text += ' · ' + holidayShort(st.holiday);
+  el.textContent = text;
+  el.title = st.reason || '';
   el.classList.toggle('closed', !st.open);
 }
 function loadMarketReport() {
@@ -4999,6 +5033,7 @@ async function init() {
   };
   try {
     loadSettings(); wire(); wireSetup(); wireInstall(); wireTvWorkspace(); tick(); setInterval(tick, 1000);
+    loadMarketClock(); setInterval(loadMarketClock, 30000);
     const startView = (location.hash || '').replace('#', '') || 'home';
     setView(startView);
     await Promise.race([step('config', loadConfig), new Promise(r => setTimeout(r, 700))]);

@@ -19,6 +19,7 @@
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const BASE = 'https://groww.in/v1/api/stocks_data/v1/tr_live_prices/exchange/NSE/segment/CASH/';
+const CAL = require('./market-calendar');
 
 const map = new Map();      // SYMBOL -> { p, pct, c, o, h, l, pc, v, at }
 const skip = new Set();     // symbols not found on Groww (NSE)
@@ -47,7 +48,7 @@ function marketOpen() {
   const d = new Date(Date.now() + 19800000);
   const wd = d.getUTCDay();
   const m = d.getUTCHours() * 60 + d.getUTCMinutes();
-  return wd >= 1 && wd <= 5 && m >= 540 && m <= 940;
+  return wd >= 1 && wd <= 5 && !CAL.isHoliday() && m >= 540 && m <= 940;
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));

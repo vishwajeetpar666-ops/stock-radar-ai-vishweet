@@ -747,7 +747,7 @@
              Signals today: <b>${a.signalsToday || 0}</b> · closed: <b>${a.tradesClosed || 0}</b>.
              ${a.basket ? 'Basket mode: up to ' + (a.maxOpen || 3) + ' stocks at once, capital split equally.' : ''}
              ${a.rotate !== false ? 'Rotation ON: when a trade closes (target / stop / profit lock / no momentum in 30 min), the freed slot is refilled with the next strong pick automatically.' : ''}
-             ${a.marketOpen ? '' : 'Market is closed, so it waits.'}
+             ${a.marketOpen ? '' : (a.marketInfo && a.marketInfo.reason ? 'Market is closed — ' + E(a.marketInfo.reason) + ', so it waits.' : 'Market is closed, so it waits.')}
              ${!s.connected ? `<div style="margin-top:6px"><button class="tr-mini" type="button" data-goto-brokers="1">CONNECT BROKER (KITE / UPSTOX) →</button></div>` : ''}
            </div>
            ${closedBlock}
@@ -811,8 +811,10 @@
 
     $('trModeVal').textContent = mode;
     $('trModeVal').style.color = 'var(--org)';
+    const minfo = s.marketInfo || {};
     $('trMktVal').textContent = s.marketOpen ? 'OPEN' : 'CLOSED';
     $('trMktVal').style.color = s.marketOpen ? 'var(--grn)' : 'var(--org)';
+    $('trMktVal').title = minfo.reason || (s.marketOpen ? 'NSE/BSE open · 09:15–15:30 IST' : 'Market is closed');
   }
 
   function renderLog() {
@@ -1451,7 +1453,7 @@
     });
     const bl = $('tkBrokerLine');
     if (bl) bl.innerHTML = live
-      ? `Active broker: <b>${E(s.brokerLabel || s.broker)}</b> · market <b style="color:${s.marketOpen ? 'var(--grn)' : 'var(--org)'}">${s.marketOpen ? 'OPEN' : 'CLOSED'}</b>`
+      ? `Active broker: <b>${E(s.brokerLabel || s.broker)}</b> · market <b style="color:${s.marketOpen ? 'var(--grn)' : 'var(--org)'}">${s.marketOpen ? 'OPEN' : 'CLOSED'}</b>${(s.marketInfo && s.marketInfo.reason) ? ` <span style="color:var(--mut)">(${E(s.marketInfo.reason)})</span>` : ''}`
       : 'Connect Kite or Upstox below to send real orders.';
     const si = $('tkSearch');
     if (si) si.placeholder = tk.seg === 'OPT' ? 'Search option — RELIANCE 2500 CE, NIFTY 26000 PE…' : 'Search stock — RELIANCE, TCS, INFY, BSE…';
@@ -2315,7 +2317,7 @@
       pnl.innerHTML = `
         <div class="tr-cc-cell main ${cls(tot)}"><em>TODAY · ALL MARKETS</em><b>${rs(tot)}</b><span>stock+option ${rs(sp)} · crypto ${rs(cp)}</span></div>
         <div class="tr-cc-cell"><em>OPEN POSITIONS</em><b>${(cb.openStocks || 0) + (cb.openCrypto || 0)}</b><span>${cb.openStocks || 0} stock · ${cb.openCrypto || 0} crypto</span></div>
-        <div class="tr-cc-cell"><em>STOCK MODE</em><b>${c.stocks && c.stocks.liveEnabled ? String(c.stocks.broker || 'LIVE').toUpperCase() : 'SIGNAL'}</b><span>${c.stocks && c.stocks.marketOpen ? 'market open' : 'market closed'}</span></div>
+        <div class="tr-cc-cell"><em>STOCK MODE</em><b>${c.stocks && c.stocks.liveEnabled ? String(c.stocks.broker || 'LIVE').toUpperCase() : 'SIGNAL'}</b><span>${(c.stocks && c.stocks.marketInfo && c.stocks.marketInfo.reason) ? (c.stocks && c.stocks.marketOpen ? 'market open' : 'market closed — ' + E((c.stocks.marketInfo && c.stocks.marketInfo.reason || '').split('—')[0].trim())) : ((c.stocks && c.stocks.marketOpen) ? 'market open' : 'market closed')}</span></div>
         <div class="tr-cc-cell"><em>CRYPTO MODE</em><b>${c.crypto && c.crypto.real && c.crypto.real.enabled ? String(c.crypto.exchange || 'REAL').toUpperCase() : 'SIGNAL'}</b><span>${c.crypto && c.crypto.real && c.crypto.real.connected ? 'exchange connected' : 'exchange not connected'}</span></div>`;
     }
     const pos = $('trCCPos');
@@ -2492,7 +2494,7 @@
       if (T.tk.sel) ticketLtp(false);
     } else {
       // Gate locked: do not poll the trading APIs at all.
-      T.status = { mode: 'signal', marketOpen: false, note: '' };
+      T.status = { mode: 'signal', marketOpen: false, marketInfo: { reason: 'Closed' }, note: '' };
       T.auto = { on: false, halted: false, signalsToday: 0, maxTrades: 2, log: [], openSignal: null, opt: false };
       T.ledger = { capital: 0, entries: [] };
       T.log = [];

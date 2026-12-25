@@ -17,6 +17,7 @@
 
 const BASE = 'https://www.nseindia.com';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const CAL = require('./market-calendar');
 
 function headers(referer) {
   return {
@@ -134,7 +135,8 @@ function marketOpen() {
   const d = new Date(Date.now() + 19800000);
   const wd = d.getUTCDay();
   const m = d.getUTCHours() * 60 + d.getUTCMinutes();
-  return wd >= 1 && wd <= 5 && m >= 550 && m <= 935;
+  // Holidays (and weekends) are handled by the shared calendar.
+  return wd >= 1 && wd <= 5 && !CAL.isHoliday() && m >= 550 && m <= 935;
 }
 
 async function refreshStocks() {
