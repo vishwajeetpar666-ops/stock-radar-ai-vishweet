@@ -20,6 +20,7 @@ const BSE = require('./bse');
 const LIVE = require('./live');
 const SETUP = require('./setup');
 const CAL = require('./market-calendar');
+const GAMEPLAN = require('./gameplan');
 /* Static reference data lives in libdata/ (inside the image), NOT in data/
    (data/ is the runtime state folder and may be a mounted cloud volume). */
 const STOCKS = require('./libdata/stocks');
@@ -3865,6 +3866,7 @@ async function runAiSearch() {
     }, res);
     LAST_AI_SEARCH = out;
     saveAiSearch(out);
+    try { gamePlanNow(board); } catch (e) { /* plan refresh is best effort */ }
     const top = out.best;
     const hh = (typeof AI.health === 'function') ? AI.health() : null;
     const cfgN = (hh && hh.total) || 0;
@@ -5904,6 +5906,29 @@ async function autoOpenSignal(pick, slotCapital) {
     autoLog('NO ORDER SENT — no broker connected. This is analysis, not a trade.');
   }
   autoLog('Honest limit: even a perfect-looking setup can fail. A 7%-every-day or loss-free promise is mathematically impossible.');
+  try {
+    const prow = planRowFor('STOCK', sig.symbol, sig.side);
+    const facts = (sig.factors || []).slice()
+      .sort((a, b) => Math.abs(Number(b.pts) || 0) - Math.abs(Number(a.pts) || 0))
+      .slice(0, 2).map(f => f.name + (Number(f.pts) ? ' ' + (Number(f.pts) > 0 ? '+' : '') + f.pts : ''));
+    if (pick.intraday && pick.intraday.note) facts.push(String(pick.intraday.note).slice(0, 70));
+    if (pick.sector && pick.sector.name) facts.push('sector ' + pick.sector.name + ' ' + (Number(pick.sector.avgPct) >= 0 ? '+' : '') + pick.sector.avgPct + '%');
+    if (pick.market && pick.market.note) facts.push(String(pick.market.note).slice(0, 80));
+    const optSym = real && real.opt ? real.tradingsymbol : '';
+    const txt = sig.side + ' ' + sig.symbol + (optSym ? ' → ' + optSym : '') +
+      ' @ ₹' + sig.entry + ' · stop ₹' + sig.stop + ' · target ₹' + sig.t2 +
+      ' · conf ' + (sig.conf == null ? '—' : sig.conf + '%') +
+      (prow ? ' · game plan #' + prow.rank : '') +
+      (gateVotes.length ? ' · AI gate ' + gateVotes.length + ' vote(s)' : '') +
+      (facts.length ? ' · why: ' + facts.join(' · ') : '') +
+      (real ? ' · REAL order on ' + EXEC.brokerLabel() : ' · signal only (no broker order)');
+    journalAdd({
+      kind: 'entry', side: 'stocks', symbol: sig.symbol, action: sig.side, real: !!real,
+      source: prow ? prow.source : 'quant',
+      title: real ? (real.opt ? 'Option real entry' : 'Stock real entry') : (opt ? 'Stock/option signal (CE/PE plan)' : 'Stock entry signal'),
+      text: txt, entry: sig.entry, stop: sig.stop, target: sig.t2, pct: 0
+    });
+  } catch (e) { /* journal must never block trading */ }
   saveAuto();
 }
 
@@ -6135,6 +6160,17 @@ async function autoClose(sig, pct, text) {
   } else if (!AUTO.halted && AUTO.on && AUTO.rotate !== false) {
     autoLog('ROTATION: slot freed by ' + sig.symbol + ' — looking for the next strong pick.');
   }
+  try {
+    const isOptJ = !!(sig.opt || (sig.real && sig.real.opt));
+    journalAdd({
+      kind: 'exit', side: 'stocks', symbol: sig.symbol, action: sig.side, real: !!sig.real,
+      source: planSourceFor('STOCK', sig.symbol, sig.side),
+      title: (isOptJ ? 'Option exit' : 'Stock exit') + (sig.real ? ' · real' : ' · signal only'),
+      text: String(text || 'Exit') + ' · booked ' + (pnl >= 0 ? '+' : '-') + '₹' + Math.abs(Number(pnl) || 0).toFixed(2) +
+        ' (' + (pct >= 0 ? '+' : '') + Number(pct || 0).toFixed(2) + '%)' + (sig.real ? ' on ' + EXEC.brokerLabel() : ' (analysis only)'),
+      pct, pnl, entry: (sig.real && sig.real.opt) ? sig.real.entry : sig.entry, stop: sig.stop, target: sig.t2
+    });
+  } catch (e) { /* journal must never block trading */ }
   saveAuto();
   return true;
 }
@@ -6406,6 +6442,13 @@ async function autoTick() {
           autoLog('AI SEARCH best ' + b.symbol + ' ' + b.decision + ' → moved to the front of the entry queue.');
         }
       }
+      // AI WAR ROOM priority: today's published game plan goes first. The same
+      // confidence gate, AI debate gate, risk sizing and safety rules still run.
+      try {
+        const planBoard = await aitraderBoard().catch(() => null);
+        gamePlanNow(planBoard);
+      } catch (e) { /* plan hint optional */ }
+      try { picks = applyGamePlanOrder(picks, 'STOCK'); } catch (e) { /* plan hint optional */ }
       let opened = 0, firstPick = null;
       // ROTATION: every closed trade frees one new entry slot, so capital keeps
       // moving from a finished / stopped / stalled trade into the next strong pick.
@@ -7376,6 +7419,7 @@ async function cryptoTick() {
     const board = await cryptoBoard();
     const coins = board.coins || [];
     const bySym = new Map(coins.map(c => [c.sym, c]));
+    try { gamePlanNow(board); } catch (e) { /* plan refresh is best effort */ }
     let justClosedReal = false;
     if (CRYPTO_AUTO.open) {
       const sig = CRYPTO_AUTO.open;
@@ -7519,6 +7563,17 @@ async function cryptoTick() {
             } catch (e) { /* statement record must never block trading */ }
             // AI reputation: score the AIs that voted on this crypto trade.
             try { learnAiVotes(sig, pct); saveLearn(); } catch (e) { /* ignore */ }
+            try {
+              journalAdd({
+                kind: 'exit', side: 'crypto', symbol: sig.short, action: sig.side, real: !!sig.real,
+                source: planSourceFor('CRYPTO', sig.short, sig.side),
+                title: 'Crypto exit · ' + String(why).slice(0, 90),
+                text: sig.short + ' closed @ $' + exitPxC + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '% · ' +
+                  (pnlInrC >= 0 ? '+₹' : '-₹') + Math.abs(pnlInrC).toFixed(2) + (sig.real ? ' real spot' : ' signal only') +
+                  (holdMinC != null ? ' · held ' + holdMinC + ' min' : ''),
+                pct, pnl: pnlInrC, entry: sig.entry, stop: sig.stop, target: sig.target
+              });
+            } catch (e) { /* journal must never block trading */ }
             CRYPTO_AUTO.open = null;
             CRYPTO_AUTO.lastClosed = { short: sig.short, at: nowC };
             if (sig.real) justClosedReal = true;
@@ -7546,11 +7601,15 @@ async function cryptoTick() {
       const recentSet = new Set(CRYPTO_AUTO.recentPicks.map(x => String(x.short || '').toUpperCase()));
       const lc = CRYPTO_AUTO.lastClosed;
       const cooling = lc && nowP - lc.at < 30 * 60 * 1000 ? String(lc.short || '').toUpperCase() : '';
-      const pool = coins.slice(0, 120).filter(c => {
+      let pool = coins.slice(0, 120).filter(c => {
         const sh = String(c.short || '').toUpperCase();
         if (!sh || recentSet.has(sh) || sh === cooling) return false;
         if (!c.signal || (c.signal.side !== 'BUY' && c.signal.side !== 'SELL')) return false;
         if (!(Number(c.signal.conf) >= 55)) return false;
+        // In real spot mode only BUY setups can actually be executed on the
+        // exchange (spot cannot short). SELL ideas stay visible as WATCH in
+        // the AI War Room plan instead of consuming the real auto slot.
+        if (CX.autoReady() && c.signal.side !== 'BUY') return false;
         return true;
       }).map(c => {
         const conf = Number(c.signal.conf) || 0;
@@ -7564,6 +7623,9 @@ async function cryptoTick() {
         const spotBonus = CX.autoReady() && c.signal.side === 'BUY' ? 8 : 0;
         return { c, score: conf + moveBonus + spotBonus, movePot: Math.round(movePot * 10) / 10 };
       }).sort((a, b) => b.score - a.score);
+      // AI WAR ROOM priority: crypto picks from today's plan go first; the
+      // same confidence, 24h no-repeat, AI gate and shared-limit checks remain.
+      try { pool = applyGamePlanOrder(pool, 'CRYPTO'); } catch (e) { /* plan hint optional */ }
       let best = pool.length ? pool[0].c : null;
       if (best) best._score = pool[0].score;
       // If the ALL-AI SEARCH (fresh, last 15 min) picked a crypto coin that is
@@ -7673,7 +7735,18 @@ async function cryptoTick() {
           }
         }
         if (sig.cashBlocked) cryptoLog('CRYPTO ' + best.short + ' signal stays analysis only (no real order — cash check).');
-        else CRYPTO_AUTO.open = sig;
+        else {
+          CRYPTO_AUTO.open = sig;
+          const prow = planRowFor('CRYPTO', best.short, best.signal.side);
+          journalAdd({
+            kind: 'entry', side: 'crypto', symbol: best.short, action: best.signal.side, real: !!sig.real,
+            source: prow ? prow.source : 'quant', title: 'Crypto ' + (sig.real ? 'real spot entry' : 'entry signal'),
+            text: best.signal.side + ' ' + best.short + ' @ $' + sig.entry + ' · stop $' + sig.stop + ' · target $' + sig.target +
+              ' · conf ' + best.signal.conf + '%' + (best.signal.reason ? ' · ' + String(best.signal.reason).slice(0, 220) : '') +
+              (prow ? ' · plan #' + prow.rank : '') + (sig.real ? ' · real order on ' + CX.exchangeLabel() : ' · analysis/signal only'),
+            entry: sig.entry, stop: sig.stop, target: sig.target, pct: 0
+          });
+        }
       }
     }
     CRYPTO_AUTO.lastRun = Date.now();
@@ -8335,13 +8408,226 @@ if (AIT.master) {
 }
 
 /* 30s cache so the center status stays fast even when the crypto board
-   is fetched live. */
+   is fetched live. If a board already exists, refresh it in the background
+   and serve the previous snapshot instead of blocking the status API. */
 let AIT_BOARD = { at: 0, board: null };
 async function aitraderBoard() {
   if (AIT_BOARD.board && Date.now() - AIT_BOARD.at < 30000) return AIT_BOARD.board;
-  try { AIT_BOARD = { at: Date.now(), board: await cryptoBoard() }; } catch (e) { if (!AIT_BOARD.board) AIT_BOARD = { at: 0, board: null }; }
-  return AIT_BOARD.board;
+  const prev = AIT_BOARD.board;
+  const refresh = cryptoBoard()
+    .then(b => { if (b) { AIT_BOARD = { at: Date.now(), board: b }; return b; } return prev; })
+    .catch(() => prev);
+  if (prev) { refresh.catch(() => {}); return prev; }
+  return refresh;
 }
+
+/* ------------------------------------------------------------------
+   AI WAR ROOM (v220): daily game plan, autonomous mission timeline and
+   decision journal. The plan is built from the real scan + AI search +
+   crypto board; the engines only use its ordering as a priority hint —
+   every entry still passes confidence, gate, sizing, stop and loss-cap
+   checks. Nothing here can bypass a safety rule.
+   ------------------------------------------------------------------ */
+const GAMEPLAN_PATH = path.join(__dirname, 'data', 'gameplan.json');
+const JOURNAL_PATH = path.join(__dirname, 'data', 'journal.json');
+let LAST_GAMEPLAN = null;
+let GAMEPLAN_INPUT_KEY = '';
+let GAMEPLAN_BUILT_AT = 0;
+let JOURNAL = [];
+let LAST_PLAN_JOURNAL_AT = 0;
+let LAST_PLAN_JOURNAL_KEY = '';
+
+function loadGamePlan() {
+  try {
+    const j = JSON.parse(fs.readFileSync(GAMEPLAN_PATH, 'utf8'));
+    if (j && typeof j === 'object' && j.dayKey && Array.isArray(j.stocks) && Array.isArray(j.crypto)) LAST_GAMEPLAN = j;
+  } catch (e) { /* first run */ }
+}
+function saveGamePlan(g) {
+  try {
+    fs.mkdirSync(path.dirname(GAMEPLAN_PATH), { recursive: true });
+    fs.writeFileSync(GAMEPLAN_PATH, JSON.stringify(g), { mode: 0o600 });
+  } catch (e) { /* cache write must never block the desk */ }
+}
+function planJournalKey(plan) {
+  if (!plan) return '';
+  const row = (r, sideKey) => [r.symbol, sideKey === 'crypto' ? r.action : r.decision, r.source].join(':');
+  return [
+    plan.dayKey,
+    (plan.stocks || []).slice(0, 3).map(r => row(r, 'stocks')).join(','),
+    (plan.crypto || []).slice(0, 3).map(r => row(r, 'crypto')).join(','),
+    plan.quorum && plan.quorum.answered, plan.quorum && plan.quorum.configured,
+    plan.market && plan.market.phase, plan.limits && plan.limits.opt
+  ].join('|');
+}
+function loadJournal() {
+  try {
+    const j = JSON.parse(fs.readFileSync(JOURNAL_PATH, 'utf8'));
+    const arr = Array.isArray(j) ? j : (j && Array.isArray(j.items) ? j.items : []);
+    JOURNAL = arr.filter(x => x && typeof x === 'object' && x.at).slice(-240);
+  } catch (e) { JOURNAL = []; }
+  for (let i = JOURNAL.length - 1; i >= 0; i--) {
+    const x = JOURNAL[i];
+    if (x.kind === 'plan' && x.dayKey === istDay()) { LAST_PLAN_JOURNAL_AT = Number(x.at) || 0; break; }
+  }
+}
+function saveJournal() {
+  try {
+    fs.mkdirSync(path.dirname(JOURNAL_PATH), { recursive: true });
+    fs.writeFileSync(JOURNAL_PATH, JSON.stringify({ items: JOURNAL.slice(-240) }), { mode: 0o600 });
+  } catch (e) { /* ignore */ }
+}
+function journalAdd(item) {
+  if (!item || typeof item !== 'object') return;
+  const n = (v, d) => { const x = Number(v); return Number.isFinite(x) ? x : d; };
+  const round2 = v => Math.round(n(v, 0) * 100) / 100;
+  const e = {
+    at: n(item.at, Date.now()),
+    dayKey: String(item.dayKey || istDay()).slice(0, 10),
+    kind: String(item.kind || 'note').slice(0, 16),
+    side: String(item.side || '').slice(0, 16),
+    symbol: String(item.symbol || '').toUpperCase().slice(0, 24),
+    action: String(item.action || '').slice(0, 28),
+    real: !!item.real,
+    source: String(item.source || '').slice(0, 16),
+    title: String(item.title || '').slice(0, 120),
+    text: String(item.text || '').slice(0, 460),
+    pct: item.pct == null ? null : round2(item.pct),
+    pnl: item.pnl == null ? null : round2(item.pnl),
+    entry: item.entry == null ? null : round2(item.entry),
+    stop: item.stop == null ? null : round2(item.stop),
+    target: item.target == null ? null : round2(item.target)
+  };
+  JOURNAL.push(e);
+  while (JOURNAL.length > 240) JOURNAL.shift();
+  saveJournal();
+}
+function planSignature(plan) {
+  if (!plan) return '';
+  const row = r => [r && r.symbol, r && (r.decision || r.action || r.side), r && r.source].join(':');
+  const body = [
+    plan.dayKey, (plan.stocks || []).map(row), (plan.crypto || []).map(row),
+    plan.quorum && plan.quorum.answered, plan.quorum && plan.quorum.configured,
+    plan.market && plan.market.phase, plan.limits && plan.limits.opt, plan.fromScan ? 'scan' : 'search'
+  ];
+  return crypto.createHash('sha1').update(JSON.stringify(body)).digest('hex').slice(0, 12);
+}
+function planRowFor(kind, symbol, side) {
+  if (!LAST_GAMEPLAN || LAST_GAMEPLAN.dayKey !== istDay()) return null;
+  const rows = (kind === 'CRYPTO' ? LAST_GAMEPLAN.crypto : LAST_GAMEPLAN.stocks) || [];
+  const s = String(symbol || '').toUpperCase();
+  const d = String(side || '').toUpperCase();
+  return rows.find(r => {
+    if (!r || String(r.symbol || '').toUpperCase() !== s) return false;
+    const rd = String(kind === 'CRYPTO' ? r.side : r.decision).toUpperCase();
+    if (rd === d) return true;
+    return kind === 'CRYPTO' && ((d === 'LONG' && rd === 'BUY') || (d === 'SHORT' && rd === 'SELL'));
+  }) || null;
+}
+function planSourceFor(kind, symbol, side) {
+  const row = planRowFor(kind, symbol, side);
+  return row ? String(row.source || 'quant') : 'quant';
+}
+/* Reorder an already-validated candidate list so today's AI War Room plan
+   comes first. It never adds, removes or relaxes a candidate. */
+function applyGamePlanOrder(list, kind) {
+  if (!Array.isArray(list) || list.length < 2) return list;
+  if (!LAST_GAMEPLAN || LAST_GAMEPLAN.dayKey !== istDay()) return list;
+  const keyed = list.map((item, i) => {
+    let sym = '', side = '';
+    if (kind === 'CRYPTO') {
+      const c = item && item.c;
+      sym = c && c.short; side = c && c.signal && c.signal.side;
+    } else {
+      sym = item && item.symbol; side = item && item.decision;
+    }
+    const row = planRowFor(kind, sym, side);
+    const usable = row && row.tradeable !== false;
+    return { item, i, rank: usable ? Number(row.rank) || 99 : 99 };
+  });
+  keyed.sort((a, b) => a.rank - b.rank || a.i - b.i);
+  const out = keyed.map(x => x.item);
+  for (let i = 0; i < list.length; i++) if (out[i] !== list[i]) return out;
+  return list;
+}
+function gamePlanNow(board) {
+  const b = board || (AIT_BOARD && AIT_BOARD.board) || null;
+  const now = Date.now();
+  let cal = {}; try { cal = CAL.status() || {}; } catch (e) { cal = {}; }
+  let health = null; try { health = AI.health ? AI.health() : null; } catch (e) { health = null; }
+  let aiConfigured = 0; try { aiConfigured = AI.available().filter(x => x && x.configured).length; } catch (e) { aiConfigured = 0; }
+  let cryptoReal = false; try { cryptoReal = !!CX.autoReady(); } catch (e) { cryptoReal = false; }
+  const brokerConnected = !!EXEC.connected();
+  const maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 5)) : 1;
+  const key = [
+    (LAST_SCAN && LAST_SCAN.at) || 0, (LAST_AI_SEARCH && LAST_AI_SEARCH.at) || 0,
+    cal.phase, cal.date, cal.open ? 1 : 0, AUTO.opt, AUTO.capital, maxOpen, AUTO.dailyLossPct, AUTO.dailyTargetPct,
+    brokerConnected, cryptoReal, aiConfigured, health && health.cooling, health && health.live,
+    Math.floor(now / 30000)
+  ].join('|');
+  if (LAST_GAMEPLAN && key === GAMEPLAN_INPUT_KEY) return LAST_GAMEPLAN;
+  const mktInfo = Object.assign({}, cal, cal.holiday ? { holidayName: cal.holiday.name || cal.holiday } : {});
+  const plan = GAMEPLAN.build({
+    now, scan: LAST_SCAN, board: b, search: LAST_AI_SEARCH, marketInfo: mktInfo,
+    limits: {
+      capital: AUTO.capital, maxOpen, dailyLossPct: AUTO.dailyLossPct,
+      dailyTargetPct: AUTO.dailyTargetPct, opt: AUTO.opt
+    },
+    crypto: { realSpot: cryptoReal }, brokerConnected, cryptoReal, aiConfigured, aiHealth: health
+  });
+  const sig = planSignature(plan);
+  const prev = LAST_GAMEPLAN;
+  const sameDay = !!(prev && prev.dayKey === plan.dayKey);
+  const changed = !(sameDay && prev.sig === sig);
+  if (!changed) {
+    plan.version = Number(prev.version) || 1;
+    plan.publishedAt = prev.publishedAt || now;
+  } else {
+    plan.version = sameDay ? (Number(prev.version) || 0) + 1 : 1;
+    plan.publishedAt = now;
+    const jkey = planJournalKey(plan);
+    // Journal only meaningful plan changes (top-3 either side, quorum, phase,
+    // option mode) and at most once per 10 minutes for minor re-ranks; any
+    // change to #1 / quorum / list is still recorded immediately.
+    const major = jkey !== LAST_PLAN_JOURNAL_KEY;
+    const stale = now - LAST_PLAN_JOURNAL_AT > 10 * 60 * 1000;
+    if (major || stale) {
+      const s1 = plan.stocks[0], c1 = plan.crypto[0];
+      const txt = (s1 ? 'Stock/option #1 ' + s1.symbol + ' ' + s1.decision + ' · ' + s1.source : 'Stocks/options: no clean setup right now') +
+        ' | ' + (c1 ? 'Crypto #1 ' + c1.symbol + ' ' + c1.action + ' · ' + c1.source : 'Crypto: no clean setup right now') +
+        ' | AI ' + plan.quorum.answered + '/' + plan.quorum.configured + ' answered' + (plan.quorum.cooling ? ' (' + plan.quorum.cooling + ' cooling)' : '');
+      journalAdd({
+        kind: 'plan', side: 'desk', action: 'PLAN v' + plan.version, source: plan.quorum.source,
+        title: 'AI War Room daily plan updated', text: txt
+      });
+      LAST_PLAN_JOURNAL_KEY = jkey;
+      LAST_PLAN_JOURNAL_AT = now;
+    }
+  }
+  plan.sig = sig;
+  LAST_GAMEPLAN = plan; GAMEPLAN_INPUT_KEY = key; GAMEPLAN_BUILT_AT = now;
+  if (changed) saveGamePlan(plan);
+  return plan;
+}
+function gamePlanMission(plan) {
+  let cal = {}; try { cal = CAL.status() || {}; } catch (e) { cal = {}; }
+  let selfState = {};
+  try {
+    selfState = {
+      aiReviewAt: (SELF.aiReview && SELF.aiReview.at) || 0,
+      lessonsAt: LESSONS.updatedAt || 0
+    };
+  } catch (e) { /* self-update state not ready yet */ }
+  return GAMEPLAN.mission({
+    calendar: cal, marketInfo: EXEC.marketInfo() || {}, plan: plan || LAST_GAMEPLAN,
+    scan: LAST_SCAN, search: LAST_AI_SEARCH,
+    auto: { on: AUTO.on, halted: AUTO.halted, positions: AUTO.positions, signalsToday: AUTO.signalsToday },
+    crypto: { on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, signalsToday: CRYPTO_AUTO.signalsToday },
+    self: selfState, center: { master: AIT.master }
+  });
+}
+loadGamePlan();
+loadJournal();
 
 function aitraderStatus() {
   const st = autoStatus();
@@ -8416,6 +8702,12 @@ app.get('/api/aitrader/status', async (req, res) => {
     mkt.pulseNote = pulse.note || '';
   }
   st.market = mkt;
+  const plan = gamePlanNow(board);
+  st.gameplan = plan;
+  st.mission = gamePlanMission(plan);
+  st.journal = JOURNAL.slice(-24).reverse();
+  st.journalTotal = JOURNAL.length;
+  st.council.quorum = plan.quorum || null;
   st.picks = {
     stocks: (LAST_SCAN && Array.isArray(LAST_SCAN.picks) ? LAST_SCAN.picks : []).slice(0, 5).map(p => ({
       symbol: p.symbol, exchange: p.exchange, decision: p.decision, price: p.price,
@@ -8434,6 +8726,21 @@ app.get('/api/aitrader/status', async (req, res) => {
     boardAt: board ? Date.now() : 0
   };
   res.json(st);
+});
+
+app.get('/api/aitrader/gameplan', async (req, res) => {
+  try {
+    const board = await aitraderBoard().catch(() => null);
+    const plan = gamePlanNow(board);
+    res.json({ ok: true, at: Date.now(), plan, mission: gamePlanMission(plan), journal: JOURNAL.slice(-20).reverse() });
+  } catch (e) {
+    res.status(503).json({ ok: false, error: 'game plan unavailable', detail: e.message });
+  }
+});
+
+app.get('/api/aitrader/journal', (req, res) => {
+  const lim = Math.max(1, Math.min(100, Number(req.query.limit) || 40));
+  res.json({ ok: true, at: Date.now(), total: JOURNAL.length, items: JOURNAL.slice(-lim).reverse() });
 });
 
 app.post('/api/aitrader/switch', async (req, res) => {

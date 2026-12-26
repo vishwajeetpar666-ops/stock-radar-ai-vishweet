@@ -49,6 +49,7 @@
   const pc = (n, d = 2) => (n == null || !isFinite(n)) ? '—' : (Number(n) > 0 ? '+' : '') + Number(n).toFixed(d) + '%';
   const usd = n => (n == null || !isFinite(n)) ? '—' : (Number(n) >= 0 ? '+$' : '-$') + Math.abs(Number(n)).toFixed(2);
   const tm = ms => { try { return new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
+  const istTm = ms => { try { return new Date(ms).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }); } catch (e) { return ''; } };
   const E = s => (typeof esc === 'function' ? esc(s) : String(s == null ? '' : s));
   const apiGet = u => (typeof api === 'function' ? api(u) : Promise.reject(new Error('app not ready')));
 
@@ -97,7 +98,7 @@
       </div>
 
       <div class="tr-card wide" id="trCC">
-        <div class="tr-h">AI TRADER · COMMAND CENTER <span class="sp"></span><span class="tr-pill" id="trCCPill">…</span></div>
+        <div class="tr-h">AI TRADER · MISSION CONTROL <span class="sp"></span><span class="tr-pill" id="trCCPill">…</span></div>
         <div class="tr-cc-top">
           <button class="tr-cc-switch" id="trCCSwitch" type="button"><span class="tr-cc-dot" id="trCCDot"></span><b id="trCCSwitchTxt">AI AUTONOMOUS TRADING</b></button>
           <div class="tr-cc-modes">
@@ -115,13 +116,15 @@
           </div>
         </div>
         <div class="tr-cc-pnl" id="trCCPnl"></div>
+        <div class="tr-mission" id="trCCMission"></div>
         <div id="trCCPos"></div>
         <div class="tr-cc-council" id="trCCCouncil"></div>
+        <div class="tr-cc-journal" id="trCCJournal"></div>
         <div class="tr-note" id="trCCFlash" style="margin-top:6px"></div>
       </div>
 
       <div class="tr-card wide" id="trPicks">
-        <div class="tr-h">TODAY'S TOP PICKS · CHOSEN BY THE AI <span class="sp"></span><em>live prices · quant engine + AI council</em></div>
+        <div class="tr-h">AI WAR ROOM · DAILY GAME PLAN <span class="sp"></span><em>ranked top 5 stocks/options + crypto · real AI votes + quant</em></div>
         <div id="trPicksBody"></div>
       </div>
 
@@ -270,7 +273,10 @@
     const authed = !!(T.auth && T.auth.authenticated);
     const locked = !authed || !T.reauthed;
     gate.style.display = locked ? '' : 'none';
-    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtBar', 'trCC', 'trPicks'].forEach(id => {
+    // The autonomous desk status + daily game plan are visible read-only to
+    // every visitor, so the public page shows the real always-on AI state.
+    // Every trading control, account card and order API stays locked.
+    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtBar'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
     });
     const body = $('trGateBody');
@@ -2280,6 +2286,7 @@
 
   function renderCC() {
     const c = T.cc || {};
+    const loaded = !!(T.cc && T.cc.center);
     const center = c.center || {};
     const authed = !!(T.auth && T.auth.authenticated && T.reauthed);
     const sw = $('trCCSwitch'), txt = $('trCCSwitchTxt'), dot = $('trCCDot'), pill = $('trCCPill');
@@ -2287,14 +2294,14 @@
       sw.classList.toggle('on', !!center.master);
       sw.classList.toggle('off', !center.master);
       sw.disabled = !authed || T.ccBusy;
-      txt.textContent = center.master ? 'AI AUTONOMOUS TRADING · RUNNING' : 'AI AUTONOMOUS TRADING · OFF';
+      txt.textContent = !loaded ? 'AI AUTONOMOUS TRADING · LOADING…' : center.master ? 'AI AUTONOMOUS TRADING · RUNNING' : 'AI AUTONOMOUS TRADING · OFF';
       dot.textContent = center.master ? '●' : '○';
       sw.title = !authed ? 'Unlock the trading tab first' : (center.master ? 'Press to STOP the AI trader' : 'Press to let the AI trade by itself');
     }
     if (pill) {
       const both = center.master && center.stocks !== false && center.crypto !== false;
-      pill.className = 'tr-pill ' + (center.master ? (both ? 'on' : 'warn') : 'off');
-      pill.textContent = center.master ? (both ? 'ALL MARKETS' : 'PARTIAL') : 'STOPPED';
+      pill.className = 'tr-pill ' + (!loaded ? '' : (center.master ? (both ? 'on' : 'warn') : 'off'));
+      pill.textContent = !loaded ? 'LOADING…' : (center.master ? (both ? 'ALL MARKETS' : 'PARTIAL') : 'STOPPED');
     }
     const ms = $('trCCStocks'), mc = $('trCCCrypto');
     if (ms) { ms.classList.toggle('on', center.stocks !== false); ms.disabled = !authed || T.ccBusy; }
@@ -2350,6 +2357,26 @@
         ? '<div class="tr-cc-rows">' + chips.join('') + '</div>'
         : '<div class="tr-note" style="margin:4px 0 0">No open position right now — the AI opens the next one when a clean setup passes every check.</div>';
     }
+    const missionEl = $('trCCMission');
+    if (missionEl) {
+      const m = c.mission;
+      if (!m || !Array.isArray(m.steps)) {
+        missionEl.innerHTML = '<div class="tr-note" style="margin:4px 0 0">Mission timeline loads with the autonomous desk status — read-only on this screen until you unlock trading.</div>';
+      } else {
+        const stTxt = { done: 'DONE', active: 'ACTIVE', wait: 'WAIT' };
+        const steps = m.steps.map((s, i) => `<div class="tr-mstep ${E(s.status || 'wait')}">
+          <span class="tr-mstep-no">${i + 1}</span><em>${E(s.label || '')}</em><b>${E(stTxt[s.status] || String(s.status || '').toUpperCase())}</b>
+          <p>${E(s.detail || '')}</p></div>`).join('');
+        missionEl.innerHTML = `<div class="tr-mission-head">
+            <span class="tr-mission-phase">AI DESK NOW</span>
+            <b>${E(m.phaseLabel || m.phase || '')}</b>
+            <time>${E(m.timeIst || '')} IST</time>
+            ${m.paused ? '<span class="tr-mission-warn">MASTER OFF — no new entries</span>' : '<span class="tr-mission-ok">AUTONOMOUS · ALWAYS ON</span>'}
+          </div>
+          <div class="tr-mission-steps">${steps}</div>
+          <div class="tr-mission-next"><em>NEXT</em><span>${E(m.next || '')}</span></div>`;
+      }
+    }
     const co = $('trCCCouncil');
     if (co && !(c.center || c.council)) {
       co.innerHTML = '<div class="tr-cc-crow"><span class="tr-cc-clabel">AI COUNCIL</span><span>Unlock the trading tab to load the live AI council, brain health, market pulse and closed-trade edge.</span></div>';
@@ -2385,37 +2412,84 @@
         ${statNames.length ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">ACCURACY</span>${statNames.map(s => `<span>${E((live.find(x => x.id === s.id) || {}).label || s.id)} <b class="${s.wr >= 50 ? 'up' : 'down'}">${s.wr}%</b> (${s.n})</span>`).join('')}</div>` : ''}
         <div class="tr-note" style="margin-top:4px">Opinions only — no system guarantees profit. The stop-loss, daily loss cap and no-overnight rule always win. This app never holds your money.</div>`;
     }
+    const jr = $('trCCJournal');
+    if (jr) {
+      const items = Array.isArray(c.journal) ? c.journal : [];
+      const head = `<div class="tr-cc-crow"><span class="tr-cc-clabel">DECISION JOURNAL</span><span>${items.length
+        ? `${c.journalTotal || items.length} recorded decision(s) · newest first · real plan updates, entries and exits only`
+        : 'No decisions recorded yet — plan updates, entries and exits appear here as they happen.'}</span></div>`;
+      const rows = items.slice(0, 12).map(j => {
+        const kind = String(j.kind || 'note').toLowerCase();
+        const kcls = kind === 'entry' ? 'entry' : kind === 'exit' ? 'exit' : 'plan';
+        const kl = kind === 'plan' ? 'PLAN' : kind === 'entry' ? 'ENTRY' : kind === 'exit' ? 'EXIT' : kind.toUpperCase();
+        const pnlTxt = j.pnl != null ? ` <b class="${Number(j.pnl) >= 0 ? 'up' : 'down'}">${rs(j.pnl)}</b>` : '';
+        const pctTxt = j.pct != null ? ` <span class="${Number(j.pct) >= 0 ? 'up' : 'down'}">${pc(j.pct)}</span>` : '';
+        return `<div class="tr-jr-row"><span class="tr-jr-kind ${kcls}">${E(kl)}</span><time>${tm(j.at)}</time>${j.symbol ? `<b>${E(j.symbol)}</b>` : ''}${j.action ? `<span class="tr-jr-act">${E(j.action)}</span>` : ''}<span class="tr-jr-txt">${E(j.text || j.title || '')}${pctTxt}${pnlTxt}</span></div>`;
+      }).join('');
+      jr.innerHTML = head + (rows ? `<div class="tr-jr-list">${rows}</div>` : '');
+    }
     const fl = $('trCCFlash');
-    if (fl) fl.textContent = T.ccMsg || '';
+    if (fl) fl.textContent = T.ccMsg || (!authed
+      ? 'READ-ONLY preview — the autonomous AI desk runs on the server. Unlock Trading with OTP login to control it or connect your broker/exchange.'
+      : '');
   }
 
   function renderPicks() {
-    const p = (T.cc && T.cc.picks) || {};
+    const c = T.cc || {};
+    const plan = c.gameplan || null;
+    const p = c.picks || {};
     const body = $('trPicksBody');
     if (!body) return;
-    const st = Array.isArray(p.stocks) ? p.stocks : [];
-    const cy = Array.isArray(p.crypto) ? p.crypto.filter(c => c.signal && c.signal.side !== 'WAIT') : [];
-    const stockRows = st.length ? st.map((s, i) => `<div class="tr-pk-row">
-      <span class="tr-pk-rank">${i + 1}</span>
-      <div class="tr-pk-main"><b>${E(s.symbol)}</b><span class="ex">${E(s.exchange)}</span>${s.sector ? '<span class="tr-pk-sec">' + E(s.sector) + '</span>' : ''}</div>
-      <span class="side ${s.decision === 'LONG' ? 'long' : 'short'}">${s.decision === 'LONG' ? 'LONG' : 'SHORT'}</span>
-      <span class="tr-pk-px">${s.price != null ? '₹' + num(s.price) : '—'}</span>
-      ${s.entry != null ? `<span class="tr-pk-lv">in ${num(s.entry)} · SL ${num(s.stop)} · T ${num(s.t1 || s.t2)}</span>` : ''}
-      <span class="tr-pk-conf">AI ${s.aiScore != null ? s.aiScore : (s.conf != null ? s.conf + '%' : '—')}${s.aiAgree == null ? '' : s.aiAgree ? ' · confirmed' : ' · split'}</span>
-      ${s.bt ? `<span class="tr-pk-bt">backtest ${s.bt.winRate != null ? s.bt.winRate + '% win' : '—'} · PF ${s.bt.pf != null ? s.bt.pf : '—'} · ${s.bt.expR != null ? s.bt.expR + 'R exp' : '—'} (${s.bt.n})</span>` : ''}${s.movePct != null ? `<span class="tr-pk-bt">ATR est. move ~${s.movePct}%</span>` : ''}
-    </div>`).join('') : '<div class="tr-note" style="padding:6px 0">Stock scan not ready yet — it runs automatically every 45s in the pre-market and during market hours.</div>';
-    const cyRows = cy.length ? cy.slice(0, 5).map(c => `<div class="tr-pk-row">
-      <div class="tr-pk-main"><b>${E(c.short)}</b><span class="ex">${E(c.sym)}</span></div>
-      <span class="side ${c.signal.side === 'BUY' ? 'long' : 'short'}">${c.signal.side === 'BUY' ? 'BUY' : 'SELL'}</span>
-      <span class="tr-pk-px">$${num(c.price)}</span>
-      <span class="tr-pk-chg ${Number(c.change24h) >= 0 ? 'up' : 'down'}">${pc(c.change24h)} 24h</span>
-      <span class="tr-pk-lv">in $${num(c.signal.entry)} · SL $${num(c.signal.stop)} · T $${num(c.signal.target)}</span>
-      <span class="tr-pk-conf">${c.signal.conf != null ? c.signal.conf + '%' : '—'}</span>
-    </div>`).join('') : '<div class="tr-note" style="padding:6px 0">No crypto setup passed the confidence check right now — the engine waits, it does not force a trade.</div>';
-    body.innerHTML = `<div class="tr-pk-grid">
-      <div class="tr-pk-col"><div class="tr-pk-h">STOCKS · TOP 5 (quant scan + AI council) ${p.scanAt ? '<time>' + tm(p.scanAt) + '</time>' : ''}</div>${stockRows}</div>
-      <div class="tr-pk-col"><div class="tr-pk-h">CRYPTO · TOP (24x7 live) ${p.boardAt ? '<time>live ' + tm(p.boardAt) + '</time>' : ''}</div>${cyRows}</div>
-    </div>`;
+    const cpx = v => (v == null || !isFinite(v)) ? '—' : (Math.abs(Number(v)) < 1 ? Number(v).toFixed(6) : Number(v).toLocaleString('en-IN', { maximumFractionDigits: 4 }));
+    const srcBadge = r => `<span class="tr-pk-src ${r && r.source === 'ai+quant' ? 'ai' : 'quant'}">${r && r.source === 'ai+quant' ? 'AI + QUANT' : 'QUANT'}</span>`;
+    const confTxt = r => `${r && r.aiScore != null ? 'AI score ' + r.aiScore : (r && r.conf != null ? r.conf + '% quant' : '—')}${r && r.aiView ? ' · AI ' + E(r.aiView) + (r.aiConfidence != null ? ' ' + r.aiConfidence + '%' : '') + (r.aiAgree === true ? ' ✓' : r.aiAgree === false ? ' · split' : '') : ''}`;
+    let stockRows = '', cyRows = '';
+    if (plan) {
+      const st = Array.isArray(plan.stocks) ? plan.stocks : [];
+      const cy = Array.isArray(plan.crypto) ? plan.crypto : [];
+      stockRows = st.length ? st.map(s => `<div class="tr-pk-row">
+        <span class="tr-pk-rank">${s.rank || ''}</span>
+        <div class="tr-pk-main"><b>${E(s.symbol)}</b><span class="ex">${E(s.exchange || '')}</span>${s.sector ? '<span class="tr-pk-sec">' + E(s.sector) + '</span>' : ''}<span class="tr-pk-inst">${E(s.instrument || 'STOCK CASH')}</span></div>
+        <span class="side ${s.decision === 'LONG' ? 'long' : 'short'}">${E(s.decision)}</span>
+        <span class="tr-pk-px">${s.price != null ? '₹' + num(s.price) : '—'}</span>
+        <span class="tr-pk-lv">in ₹${num(s.entry)} · SL ₹${num(s.stop)} · T1 ₹${num(s.t1)} · T2 ₹${num(s.t2)}</span>
+        ${srcBadge(s)}
+        <span class="tr-pk-conf">${confTxt(s)}</span>
+        ${s.reason ? `<span class="tr-pk-why">${E(s.reason)}</span>` : ''}
+      </div>`).join('') : '<div class="tr-note" style="padding:6px 0">No clean stock/option setup passed the scan filters right now — nothing is forced. The AI desk keeps scanning every 45s in pre-market/market hours.</div>';
+      cyRows = cy.length ? cy.map(r => {
+        const cls = r.watch ? 'warn' : (r.action === 'BUY' ? 'long' : 'short');
+        return `<div class="tr-pk-row">
+          <span class="tr-pk-rank">${r.rank || ''}</span>
+          <div class="tr-pk-main"><b>${E(r.symbol)}</b><span class="ex">${E(r.sym || 'CRYPTO SPOT')}</span>${r.name ? '<span class="tr-pk-sec">' + E(r.name) + '</span>' : ''}</div>
+          <span class="side ${cls}">${E(r.action || r.side || '')}</span>
+          <span class="tr-pk-px">$${cpx(r.price)}</span>
+          <span class="tr-pk-lv">in $${cpx(r.entry)} · SL $${cpx(r.stop)} · T $${cpx(r.target)}</span>
+          ${srcBadge(r)}
+          <span class="tr-pk-conf">${confTxt(r)}</span>
+          ${r.reason ? `<span class="tr-pk-why">${E(r.reason)}</span>` : ''}
+        </div>`;
+      }).join('') : '<div class="tr-note" style="padding:6px 0">No clean crypto spot setup passed the confidence check right now — the engine waits, it does not force a trade.</div>';
+    } else {
+      stockRows = '<div class="tr-note" style="padding:6px 0">AI War Room game plan is loading — the desk publishes it from the latest real scan + AI search.</div>';
+      cyRows = stockRows;
+    }
+    const q = (plan && plan.quorum) || {};
+    const qTxt = q.configured ? `${q.answered}/${q.configured} AI answered${q.cooling ? ' · ' + q.cooling + ' cooling' : ''}${q.asked != null && q.asked !== q.configured ? ' · ' + q.asked + ' asked this round' : ''}` : 'No AI keys configured — quant engine only';
+    const meta = plan ? `<div class="tr-pk-quorum">
+        <span class="tr-pk-src ${q.source === 'ai+quant' ? 'ai' : 'quant'}">${q.source === 'ai+quant' ? 'AI + QUANT PLAN' : 'QUANT-ONLY PLAN'}</span>
+        <span>${E(qTxt)}</span>
+        <span>plan v${Number(plan.version) || 1} · ${plan.dataAt ? istTm(plan.dataAt) + ' IST' : 'waiting for live data'}</span>
+        ${plan.market ? `<span>${E(plan.market.label || '')}${plan.market.reason ? ' — ' + E(plan.market.reason) : ''}</span>` : ''}
+      </div>` : '';
+    const brief = plan ? `<details class="tr-pk-brief"><summary>CIO brief &amp; risk guard</summary>
+        <div>${E(plan.brief || '')}</div>
+        <div class="tr-note" style="margin-top:5px">${E(plan.disclaimer || 'AI opinions + quant rules only — no guarantee of profit. Safety rules always win.')}</div>
+      </details>` : '';
+    body.innerHTML = `${meta}<div class="tr-pk-grid">
+      <div class="tr-pk-col"><div class="tr-pk-h">STOCKS + OPTIONS · TOP 5 ${plan && plan.dataAt ? '<time>' + istTm(plan.dataAt) + ' IST</time>' : (p.scanAt ? '<time>' + istTm(p.scanAt) + ' IST</time>' : '')}</div>${stockRows}</div>
+      <div class="tr-pk-col"><div class="tr-pk-h">CRYPTO SPOT · TOP 5 · 24x7 ${plan && plan.boardAt ? '<time>live ' + istTm(plan.boardAt) + ' IST</time>' : (p.boardAt ? '<time>live ' + istTm(p.boardAt) + ' IST</time>' : '')}</div>${cyRows}</div>
+    </div>${brief}`;
   }
 
 
@@ -2507,7 +2581,16 @@
       T.upx = null; T.upxFunds = null; T.upxPos = null; T.upxHold = null;
       T.upx2 = null; T.upx2Funds = null; T.upx2Pos = null; T.upx2Hold = null;
       T.crypto = null; T.cryptoAuto = null;
-      T.cc = null; T.ccAt = 0; T.ccMsg = '';
+      // Public read-only status: the autonomous desk keeps running without a
+      // login, so show its real state/plan/timeline. Controls stay disabled
+      // until the trading tab is unlocked. Only the public status endpoint is
+      // polled here; no account, order or private endpoint is touched.
+      T.ccMsg = '';
+      const nowLocked = Date.now();
+      if (!T.ccAt || nowLocked - T.ccAt > 15000) {
+        T.ccAt = nowLocked;
+        apiGet('/api/aitrader/status').then(d => { T.cc = d; }).catch(() => {});
+      }
       T.cx = null; T.cxLast = null; T.cxMsg = ''; T.cxEdit = false; T.cxBusy = false;
       T.brain = null; T.brainAt = 0; T.aiVotes = null; T.aiVotesAt = 0; T.aiVotesFor = '';
       T.aiSearch = null; T.aiSearchBusy = false; T.aiDebateBusy = false; T.cryptoDebateBusy = false; T.aiEvolveBusy = false; T.aiWorkBusy = false;
