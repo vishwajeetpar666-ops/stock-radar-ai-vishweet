@@ -7412,7 +7412,7 @@ function cryptoAutoStatus() {
   const cryptoUsed = CRYPTO_AUTO.open ? (CRYPTO_AUTO.open.notionalCcy === 'INR' ? (Number(CRYPTO_AUTO.open.notional) || 0) : (Number(CRYPTO_AUTO.open.notional) || 0) * CRYPTO_USD_INR) : 0;
   return {
     ok: true, on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-20),
-    sentinel: Object.assign({ version: 'v221' }, cryptoDayGuard()),
+    sentinel: { version: 'v221', guard: cryptoDayGuard() },
     signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct, lastRun: CRYPTO_AUTO.lastRun,
     closed: (CRYPTO_AUTO.closed || []).slice(-10).reverse(),
     recentPicks: (CRYPTO_AUTO.recentPicks || []).slice(-10).reverse(),
