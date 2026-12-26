@@ -2407,6 +2407,7 @@
           <span class="tr-ai-chips">${brainChips || 'No AI keys configured yet — <a href="/aisetup" target="_blank" rel="noopener">add them (free) →</a>'}</span>
         </div>
         ${mkt ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">MARKET PULSE</span><b class="${mkt.bias > 0 ? 'up' : mkt.bias < 0 ? 'down' : ''}">${E(mkt.label || '')}</b><span>${E(mkt.note || '')}</span></div>` : ''}
+        ${c.sentinel && c.sentinel.guard ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">RISK SENTINEL</span><b class="${c.sentinel.guard.block ? 'down' : 'up'}">${c.sentinel.guard.block ? 'NEW ENTRIES BLOCKED' : 'ARMED'}</b><span>${E(c.sentinel.guard.block ? c.sentinel.guard.reason : 'combined stock + crypto day P&L ' + rs(Number(c.sentinel.guard.combinedPnl) || 0) + ' vs daily loss cap -' + (Number(c.sentinel.guard.lossCapPct) || 0) + '% · stop-loss, 7% auto-book and no-overnight always win')}</span></div>` : ''}
         ${e && e.n ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">EDGE · CLOSED</span><span><b>${e.winRate}% win rate</b> (${e.wins}W/${e.losses}L)</span><span>profit factor <b>${e.profitFactor != null ? e.profitFactor : '—'}</b></span><span>expectancy <b class="${e.expectancyPct >= 0 ? 'up' : 'down'}">${e.expectancyPct >= 0 ? '+' : ''}${e.expectancyPct}%</b>/trade</span><span>net <b class="${e.netPnl >= 0 ? 'up' : 'down'}">${rs(e.netPnl)}</b></span><span>avg win <b class="up">+${e.avgWinPct}%</b> · avg loss <b class="down">${e.avgLossPct}%</b>${e.maxLossStreak ? ' · max loss streak ' + e.maxLossStreak : ''}</span></div>` : '<div class="tr-cc-crow"><span class="tr-cc-clabel">EDGE · CLOSED</span><span>no closed trade yet — win rate, profit factor and expectancy appear after the first real exits (booked results only)</span></div>'}
         ${ls ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">LAST FULL SEARCH</span><span>${tm(ls.at)} · ${ls.best ? 'best: ' + E(ls.best.symbol) + ' ' + E(ls.best.decision === 'LONG' ? 'LONG' : 'SHORT') + (ls.best.conf != null ? ' (' + ls.best.conf + '%)' : '') : 'no clean candidate'}${(ls.bestSource === 'quant' || ls.available === false) ? ' · quant engine only (no AI vote on that search)' : ''}</span></div>` : ''}
         ${statNames.length ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">ACCURACY</span>${statNames.map(s => `<span>${E((live.find(x => x.id === s.id) || {}).label || s.id)} <b class="${s.wr >= 50 ? 'up' : 'down'}">${s.wr}%</b> (${s.n})</span>`).join('')}</div>` : ''}
@@ -2456,6 +2457,7 @@
         ${srcBadge(s)}
         <span class="tr-pk-conf">${confTxt(s)}</span>
         ${s.reason ? `<span class="tr-pk-why">${E(s.reason)}</span>` : ''}
+        ${s.fit && Array.isArray(s.fit.tags) && s.fit.tags.length ? `<span class="tr-pk-fit">risk-fit ${Number(s.fit.bonus) >= 0 ? '+' : ''}${E(s.fit.bonus)} · ${E(s.fit.tags.join(' · '))}</span>` : ''}
       </div>`).join('') : '<div class="tr-note" style="padding:6px 0">No clean stock/option setup passed the scan filters right now — nothing is forced. The AI desk keeps scanning every 45s in pre-market/market hours.</div>';
       cyRows = cy.length ? cy.map(r => {
         const cls = r.watch ? 'warn' : (r.action === 'BUY' ? 'long' : 'short');
@@ -2468,6 +2470,7 @@
           ${srcBadge(r)}
           <span class="tr-pk-conf">${confTxt(r)}</span>
           ${r.reason ? `<span class="tr-pk-why">${E(r.reason)}</span>` : ''}
+          ${r.fit && Array.isArray(r.fit.tags) && r.fit.tags.length ? `<span class="tr-pk-fit">risk-fit ${Number(r.fit.bonus) >= 0 ? '+' : ''}${E(r.fit.bonus)} · ${E(r.fit.tags.join(' · '))}</span>` : ''}
         </div>`;
       }).join('') : '<div class="tr-note" style="padding:6px 0">No clean crypto spot setup passed the confidence check right now — the engine waits, it does not force a trade.</div>';
     } else {

@@ -21,6 +21,7 @@ const LIVE = require('./live');
 const SETUP = require('./setup');
 const CAL = require('./market-calendar');
 const GAMEPLAN = require('./gameplan');
+const INTEL = require('./intelligence');
 /* Static reference data lives in libdata/ (inside the image), NOT in data/
    (data/ is the runtime state folder and may be a mounted cloud volume). */
 const STOCKS = require('./libdata/stocks');
@@ -3811,6 +3812,7 @@ function aiSearchCandidates(scan, board) {
     if (p.market && p.market.note) ctx.push('market: ' + String(p.market.note).slice(0, 90));
     if (p.intraday && p.intraday.note) ctx.push('intraday: ' + String(p.intraday.note).slice(0, 70));
     if (p.backtest && p.backtest.trades) ctx.push('backtest ' + p.backtest.winRate + '% win / ' + p.backtest.trades + ' trades');
+    if (p.fit && Array.isArray(p.fit.tags) && p.fit.tags.length) ctx.push('risk-fit ' + (p.fit.bonus >= 0 ? '+' : '') + p.fit.bonus + ': ' + p.fit.tags.join(', '));
     if (ai.vishwajeet) ctx.push('Vishwajeet ' + ai.vishwajeet.signal + ' (' + ai.vishwajeet.score + ')');
     let optionable = false;
     try { if (AUTO.opt && lv.entry && OPTIONS.pick(p.symbol, p.decision, lv.entry)) optionable = true; } catch (e) { /* option list not ready */ }
@@ -3824,7 +3826,8 @@ function aiSearchCandidates(scan, board) {
   });
   const coins = ((board && board.coins) || []).slice(0, 120)
     .filter(c => c.signal && (c.signal.side === 'BUY' || c.signal.side === 'SELL') && c.signal.conf >= 55)
-    .sort((a, b) => b.signal.conf - a.signal.conf).slice(0, 4);
+    .map(c => ({ c, fit: INTEL.cryptoFit(c), score: Number(c.signal.conf) + INTEL.cryptoFit(c).bonus }))
+    .sort((a, b) => b.score - a.score).slice(0, 4).map(x => x.c);
   coins.forEach(c => {
     const sp = Array.isArray(c.spark) ? c.spark.filter(x => Number.isFinite(x) && x > 0) : [];
     let rangePct = 0;
@@ -5140,7 +5143,13 @@ async function tradePicks(profile, capital, symbols) {
         if (typeof AUTO !== 'undefined' && AUTO.opt && OPTIONS.pick(v.symbol, v.decision, v.levels.entry)) optBonus = 12;
       } catch (e) { /* option list not ready */ }
       const learn = learnFactorBonus(v.ai.factors);
-      v._rank = v.ai.confidence + pf + pot7 + small + optBonus + learn + moverBonus;
+      // v221 RISK-FIT: rank candidates by how survivable the setup is —
+      // noise-tight stops (<0.75 ATR), over-extended moves and thin R:R are
+      // penalised; a clean ATR cushion and strong R:R are rewarded. Ranking
+      // only: no filter, confidence floor, stop or size rule is relaxed.
+      const fit = INTEL.assessCandidate(v);
+      v.fit = fit;
+      v._rank = v.ai.confidence + pf + pot7 + small + optBonus + learn + moverBonus + fit.bonus;
       return v;
     };
     // Stage 1: NSE daily candles for every candidate (whole-market list), 8 at a time.
@@ -5889,6 +5898,7 @@ async function autoOpenSignal(pick, slotCapital) {
     dayKey: istDay(),
     factors: pick.ai && Array.isArray(pick.ai.factors) ? pick.ai.factors.map(f => ({ name: f.name, pts: f.pts })) : [],
     sector: pick.sector && pick.sector.name ? String(pick.sector.name) : '',
+    fit: pick.fit || null,
     aiVotes: gateVotes, aiDebate: gateDebate,
     opt: opt || null,
     real: real || null
@@ -5914,6 +5924,7 @@ async function autoOpenSignal(pick, slotCapital) {
     if (pick.intraday && pick.intraday.note) facts.push(String(pick.intraday.note).slice(0, 70));
     if (pick.sector && pick.sector.name) facts.push('sector ' + pick.sector.name + ' ' + (Number(pick.sector.avgPct) >= 0 ? '+' : '') + pick.sector.avgPct + '%');
     if (pick.market && pick.market.note) facts.push(String(pick.market.note).slice(0, 80));
+    if (pick.fit && Array.isArray(pick.fit.tags) && pick.fit.tags.length) facts.push('risk-fit ' + (pick.fit.bonus >= 0 ? '+' : '') + pick.fit.bonus + ' (' + pick.fit.tags[0] + ')');
     const optSym = real && real.opt ? real.tradingsymbol : '';
     const txt = sig.side + ' ' + sig.symbol + (optSym ? ' → ' + optSym : '') +
       ' @ ₹' + sig.entry + ' · stop ₹' + sig.stop + ' · target ₹' + sig.t2 +
@@ -6213,6 +6224,7 @@ async function autoTrackSignal(sig) {
   const long = sig.side === 'LONG';
   const base = (sig.real && sig.real.opt) ? (sig.uEntry || sig.entry) : sig.entry;
   const pct = long ? ((px - base) / base) * 100 : ((base - px) / base) * 100;
+  const prevPct = sig.pnlPct != null && Number.isFinite(Number(sig.pnlPct)) ? Number(sig.pnlPct) : null;
   sig.last = +px.toFixed(2);
   sig.pnlPct = +pct.toFixed(2);
   sig.checkedAt = Date.now();
@@ -6238,6 +6250,12 @@ async function autoTrackSignal(sig) {
   const peakPct = long ? ((sig.peak - base) / base) * 100 : ((base - sig.peak) / base) * 100;
   sig.peakPct = +peakPct.toFixed(2);
   const giveBack = peakPct - pct;
+  const heldMin = sig.at ? (Date.now() - sig.at) / 60000 : 0;
+  // v221 SENTINEL: cut a round-tripping / fast-fading move BEFORE the hard
+  // stop is hit. It can only exit earlier than the existing rules, never
+  // widen the stop or delay target / 7% auto-book / same-day exit.
+  const rev = INTEL.reversalGuard({ peakPct, pct, prevPct, heldMin });
+  sig.revGuard = rev.exit ? Object.assign({ at: Date.now() }, rev) : null;
   // Trailing exit: let profit run, exit when it starts coming down.
   // Once the trade is up 3.5%+, trail tighter (25% give-back) so a 7%+
   // move is locked before it fades; before that 35% give-back, min 0.25%.
@@ -6263,7 +6281,6 @@ async function autoTrackSignal(sig) {
   // ROTATION (time-stop): if a position shows no profit momentum after 30 minutes
   // (peak under 1.5% and now between -1.5% and +1%), exit it and free the slot
   // so the engine can buy the next stronger pick instead of waiting all day.
-  const heldMin = sig.at ? (Date.now() - sig.at) / 60000 : 0;
   const stallExit = AUTO.rotate !== false && !AUTO.halted && heldMin >= selfTune().stallMin && peakPct < 1.5 && pct < 1 && pct > -1.5;
   let closed = false;
   if (hit7) {
@@ -6278,6 +6295,8 @@ async function autoTrackSignal(sig) {
     closed = await autoClose(sig, pct, 'SIGNAL PROFIT LOCK EXIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%, lock +' + profitLock.toFixed(2) + '%) — profit protected, would exit here. No money moved.');
   } else if (trendTurnExit) {
     closed = await autoClose(sig, pct, 'SIGNAL TREND TURN EXIT ' + sig.symbol + ' @ ₹' + px + ' · +' + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%) — profit locked, would exit here. No money moved.');
+  } else if (rev.exit) {
+    closed = await autoClose(sig, pct, 'SIGNAL ' + rev.label + ' ' + sig.symbol + ' @ ₹' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '% (peak +' + peakPct.toFixed(2) + '%) — ' + rev.reason + '. No money moved.');
   } else if (stallExit) {
     closed = await autoClose(sig, pct, 'SIGNAL ROTATE EXIT ' + sig.symbol + ' @ ₹' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '% (no profit momentum in ' + Math.round(heldMin) + ' min, peak +' + peakPct.toFixed(2) + '%) — slot freed for the next strong pick. No money moved.');
   }
@@ -7366,6 +7385,21 @@ function cryptoLog(text) {
   CRYPTO_AUTO.log.push({ at: Date.now(), text: String(text).slice(0, 220) });
   while (CRYPTO_AUTO.log.length > 60) CRYPTO_AUTO.log.shift();
 }
+/* v221 SENTINEL: combined stock + crypto daily loss-cap guard. Crypto must not
+   take a fresh entry after the combined desk has hit the daily loss cap or the
+   stock desk is halted for today. Never blocks managing / closing an open
+   position; never relaxes any existing rule. */
+function cryptoDayGuard() {
+  const stockToday = AUTO.dayKey === istDay();
+  return INTEL.dayGuard({
+    dayBase: stockToday ? autoDayBase() : Math.max(0, Number(AUTO.capital) || 0),
+    stockRealizedPnl: stockToday ? (Number(AUTO.realizedPnl) || 0) : 0,
+    cryptoRealizedPnl: Number(CRYPTO_AUTO.realizedPnlInr) || 0,
+    lossCapPct: AUTO.dailyLossPct,
+    stockHalted: stockToday && !!AUTO.halted,
+    stockHaltReason: stockToday ? (AUTO.haltReason || '') : ''
+  });
+}
 function cryptoAutoStatus() {
   const real = CX.autoReady();
   const ex = CX.status();
@@ -7378,6 +7412,7 @@ function cryptoAutoStatus() {
   const cryptoUsed = CRYPTO_AUTO.open ? (CRYPTO_AUTO.open.notionalCcy === 'INR' ? (Number(CRYPTO_AUTO.open.notional) || 0) : (Number(CRYPTO_AUTO.open.notional) || 0) * CRYPTO_USD_INR) : 0;
   return {
     ok: true, on: CRYPTO_AUTO.on, open: CRYPTO_AUTO.open, log: CRYPTO_AUTO.log.slice(-20),
+    sentinel: Object.assign({ version: 'v221' }, cryptoDayGuard()),
     signalsToday: CRYPTO_AUTO.signalsToday, realizedPct: CRYPTO_AUTO.realizedPct, lastRun: CRYPTO_AUTO.lastRun,
     closed: (CRYPTO_AUTO.closed || []).slice(-10).reverse(),
     recentPicks: (CRYPTO_AUTO.recentPicks || []).slice(-10).reverse(),
@@ -7433,6 +7468,7 @@ async function cryptoTick() {
         const px = c.price;
         const long = sig.side === 'BUY';
         const pct = long ? ((px - sig.entry) / sig.entry) * 100 : ((sig.entry - px) / sig.entry) * 100;
+        const prevPctC = sig.pnlPct != null && Number.isFinite(Number(sig.pnlPct)) ? Number(sig.pnlPct) : null;
         sig.last = px; sig.pnlPct = +pct.toFixed(2);
         const notional = Number(sig.notional) || (sig.real ? (Number(sig.real.qty) || 0) * (Number(sig.real.avgPrice) || sig.entry) : CX.autoQuote());
         if (!(Number(sig.notional) > 0)) sig.notional = notional;
@@ -7447,6 +7483,12 @@ async function cryptoTick() {
         const peakPct = long ? ((sig.peak - sig.entry) / sig.entry) * 100 : ((sig.entry - sig.peak) / sig.entry) * 100;
         sig.peakPct = +peakPct.toFixed(2);
         const giveBack = peakPct - pct;
+        const heldMinC = sig.at ? (Date.now() - sig.at) / 60000 : 0;
+        // v221 SENTINEL: same momentum-reversal guard as stocks/options. It can
+        // only exit EARLIER than the hard stop / target / trail / 23:30 close;
+        // it never widens a stop or delays a mandatory crypto exit.
+        const revC = INTEL.reversalGuard({ peakPct, pct, prevPct: prevPctC, heldMin: heldMinC });
+        sig.revGuard = revC.exit ? Object.assign({ at: Date.now() }, revC) : null;
         const hitTarget = long ? px >= sig.target : px <= sig.target;
         const hitStop = long ? px <= sig.stop : px >= sig.stop;
         // PROFIT LOCK (ratchet): peak 7% -> lock 7%, 8% -> 7%, 9% -> 8%, 10% -> 9% ...
@@ -7467,7 +7509,7 @@ async function cryptoTick() {
         // AI EXIT MANAGER for crypto: every configured AI is asked whether to
         // book an early 1-2% profit on weakening momentum or cut a loss early.
         let aiExitC = false, aiNoteC = '';
-        if (!(hit7 || hitTarget || hitStop || beHit || lockHit || trail || sig.exitPending || dailyExit) &&
+        if (!(hit7 || hitTarget || hitStop || beHit || lockHit || trail || revC.exit || sig.exitPending || dailyExit) &&
             aiExitDue(sig, pct)) {
           try {
             const heldC = sig.at ? (Date.now() - sig.at) / 60000 : 0;
@@ -7493,8 +7535,8 @@ async function cryptoTick() {
             }
           } catch (e) { sig.aiExitAt = Date.now(); }
         }
-        if (hit7 || hitTarget || hitStop || beHit || lockHit || trail || sig.exitPending || dailyExit || aiExitC) {
-          const why = sig.exitReason || (hit7 ? 'PROFIT 7% BOOKED' : aiExitC ? 'AI EARLY EXIT (' + aiNoteC + ')' : hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : beHit ? 'BREAKEVEN EXIT (was up +3%, exited at cost)' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : trail ? 'TRAIL EXIT' : 'DAILY CLOSE 23:30 IST (no overnight hold)');
+        if (hit7 || hitTarget || hitStop || beHit || lockHit || trail || revC.exit || sig.exitPending || dailyExit || aiExitC) {
+          const why = sig.exitReason || (hit7 ? 'PROFIT 7% BOOKED' : aiExitC ? 'AI EARLY EXIT (' + aiNoteC + ')' : revC.exit ? revC.label + ' — ' + revC.reason : hitTarget ? 'TARGET HIT' : hitStop ? 'STOP HIT' : beHit ? 'BREAKEVEN EXIT (was up +3%, exited at cost)' : lockHit ? 'PROFIT LOCK EXIT (+' + profitLock.toFixed(2) + '%)' : trail ? 'TRAIL EXIT' : 'DAILY CLOSE 23:30 IST (no overnight hold)');
           let closed = true;
           if (sig.real) {
             closed = false;
@@ -7590,7 +7632,20 @@ async function cryptoTick() {
         (!LAST_AI_SEARCH || Date.now() - LAST_AI_SEARCH.at > 10 * 60 * 1000)) {
       try { await runAiSearch(); } catch (e) { cryptoLog('CRYPTO AI SEARCH error: ' + e.message); }
     }
-    if (!CRYPTO_AUTO.open && CRYPTO_AUTO.on && !justClosedReal && istMinute() < CRYPTO_NO_NEW_MIN) {
+    // v221 SENTINEL: combined stock + crypto daily loss cap. If the desk has
+    // hit its daily loss cap or the stock desk is halted for today, crypto gets
+    // NO fresh entry. Open crypto positions are still managed/closed by their
+    // own hard rules (stop, target, trail, 23:30 close). Never bypassed.
+    const dayG = cryptoDayGuard();
+    CRYPTO_AUTO.sentinel = Object.assign({ version: 'v221', at: Date.now() }, dayG);
+    if (!CRYPTO_AUTO.open && CRYPTO_AUTO.on && !justClosedReal && istMinute() < CRYPTO_NO_NEW_MIN && dayG.block) {
+      if (CRYPTO_AUTO.dayBlockNoted !== dayG.reason) {
+        CRYPTO_AUTO.dayBlockNoted = dayG.reason;
+        cryptoLog('CRYPTO ENTRY BLOCKED — ' + dayG.reason);
+      }
+    }
+    if (!CRYPTO_AUTO.open && CRYPTO_AUTO.on && !justClosedReal && istMinute() < CRYPTO_NO_NEW_MIN && !dayG.block) {
+      if (CRYPTO_AUTO.dayBlockNoted) CRYPTO_AUTO.dayBlockNoted = '';
       // Whole-market crypto search: top 120 liquid coins by market cap, ranked by
       // signal confidence + move potential (24h change + 7-day range) + AI votes.
       // NO-REPEAT: a coin bought in the last 24 hours is skipped, and the coin
@@ -8508,7 +8563,8 @@ function planSignature(plan) {
   const body = [
     plan.dayKey, (plan.stocks || []).map(row), (plan.crypto || []).map(row),
     plan.quorum && plan.quorum.answered, plan.quorum && plan.quorum.configured,
-    plan.market && plan.market.phase, plan.limits && plan.limits.opt, plan.fromScan ? 'scan' : 'search'
+    plan.market && plan.market.phase, plan.limits && plan.limits.opt, plan.fromScan ? 'scan' : 'search',
+    plan.sentinel && plan.sentinel.guard ? (plan.sentinel.guard.block ? 'entry-guard-blocked' : 'entry-guard-open') : ''
   ];
   return crypto.createHash('sha1').update(JSON.stringify(body)).digest('hex').slice(0, 12);
 }
@@ -8559,10 +8615,12 @@ function gamePlanNow(board) {
   let cryptoReal = false; try { cryptoReal = !!CX.autoReady(); } catch (e) { cryptoReal = false; }
   const brokerConnected = !!EXEC.connected();
   const maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 5)) : 1;
+  const guardNow = cryptoDayGuard();
   const key = [
     (LAST_SCAN && LAST_SCAN.at) || 0, (LAST_AI_SEARCH && LAST_AI_SEARCH.at) || 0,
     cal.phase, cal.date, cal.open ? 1 : 0, AUTO.opt, AUTO.capital, maxOpen, AUTO.dailyLossPct, AUTO.dailyTargetPct,
     brokerConnected, cryptoReal, aiConfigured, health && health.cooling, health && health.live,
+    guardNow.block ? 1 : 0, guardNow.pct, guardNow.combinedPnl,
     Math.floor(now / 30000)
   ].join('|');
   if (LAST_GAMEPLAN && key === GAMEPLAN_INPUT_KEY) return LAST_GAMEPLAN;
@@ -8573,7 +8631,8 @@ function gamePlanNow(board) {
       capital: AUTO.capital, maxOpen, dailyLossPct: AUTO.dailyLossPct,
       dailyTargetPct: AUTO.dailyTargetPct, opt: AUTO.opt
     },
-    crypto: { realSpot: cryptoReal }, brokerConnected, cryptoReal, aiConfigured, aiHealth: health
+    crypto: { realSpot: cryptoReal }, brokerConnected, cryptoReal, aiConfigured, aiHealth: health,
+    sentinel: { version: 'v221', guard: guardNow }
   });
   const sig = planSignature(plan);
   const prev = LAST_GAMEPLAN;
@@ -8595,7 +8654,8 @@ function gamePlanNow(board) {
       const s1 = plan.stocks[0], c1 = plan.crypto[0];
       const txt = (s1 ? 'Stock/option #1 ' + s1.symbol + ' ' + s1.decision + ' · ' + s1.source : 'Stocks/options: no clean setup right now') +
         ' | ' + (c1 ? 'Crypto #1 ' + c1.symbol + ' ' + c1.action + ' · ' + c1.source : 'Crypto: no clean setup right now') +
-        ' | AI ' + plan.quorum.answered + '/' + plan.quorum.configured + ' answered' + (plan.quorum.cooling ? ' (' + plan.quorum.cooling + ' cooling)' : '');
+        ' | AI ' + plan.quorum.answered + '/' + plan.quorum.configured + ' answered' + (plan.quorum.cooling ? ' (' + plan.quorum.cooling + ' cooling)' : '') +
+        (guardNow.block ? ' | Entry guard: ' + guardNow.reason : '');
       journalAdd({
         kind: 'plan', side: 'desk', action: 'PLAN v' + plan.version, source: plan.quorum.source,
         title: 'AI War Room daily plan updated', text: txt
@@ -8666,19 +8726,21 @@ function aitraderStatus() {
       marketInfo: st.marketInfo || null,
       opt: st.opt, basket: st.basket, maxOpen: st.maxOpen,
       profile: st.profile, capital: st.capital, dailyLossPct: st.dailyLossPct, dailyTargetPct: st.dailyTargetPct,
-      pnl: st.pnl, positions: st.positions, closed: st.closedTrades,
+      pnl: st.pnl, positions: st.positions, closed: st.closedTrades, sentinel: { version: 'v221', guard: cryptoDayGuard() },
       lastScan: st.lastScan, stage: st.stage, log: st.log.slice(-12)
     },
     crypto: {
       on: cy.on, real: cy.real, exchange: cy.real.label, connected: cy.real.connected,
       open: cy.open ? {
         short: cy.open.short, side: cy.open.side, entry: cy.open.entry, last: cy.open.last,
-        pnlPct: cy.open.pnlPct, pnlInr: cy.open.pnlInr, stop: cy.open.stop, target: cy.open.target, real: !!cy.open.real
+        pnlPct: cy.open.pnlPct, pnlInr: cy.open.pnlInr, stop: cy.open.stop, target: cy.open.target, real: !!cy.open.real,
+        revGuard: cy.open.revGuard || null
       } : null,
-      pnl: cy.pnl, signalsToday: cy.signalsToday, log: cy.log.slice(-12)
+      pnl: cy.pnl, signalsToday: cy.signalsToday, sentinel: cy.sentinel, log: cy.log.slice(-12)
     },
     combined,
     council,
+    sentinel: { version: 'v221', guard: cryptoDayGuard() },
     log: (st.log.slice(-14).map(l => Object.assign({}, l, { src: 'stocks' })).concat(cy.log.slice(-14).map(l => Object.assign({}, l, { src: 'crypto' })))).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 28)
   };
 }

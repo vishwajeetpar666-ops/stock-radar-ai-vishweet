@@ -19,6 +19,8 @@
    ==================================================================== */
 'use strict';
 
+const INTEL = require('./intelligence');
+
 const IST_OFFSET_MS = 19800000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -128,6 +130,9 @@ function build(input) {
     const ab = aiBlock(sc);
     const optionable = !!(p.optionable || (sc && sc.optionable));
     const instrument = optOn ? (optionable ? 'STOCK / OPTION (CE·PE)' : 'STOCK / OPTION (NIFTY fallback)') : 'STOCK CASH';
+    // v221: expose the risk-fit ranking inputs (pure, additive). It never
+    // changes a level, filter or safety rule.
+    const fit = p.fit && typeof p.fit === 'object' ? p.fit : INTEL.assessCandidate(p);
     stockRows.push({
       symbol: k, name: p.name || '', exchange: p.exchange || 'NSE', kind: 'STOCK',
       decision: sideLabel(p.decision), side: sideLabel(p.decision),
@@ -139,6 +144,7 @@ function build(input) {
       optionable, instrument, optMode: optOn,
       sector: p.sector && p.sector.name ? p.sector.name : '',
       movePct: p.movePotentialPct != null ? round2(p.movePotentialPct) : null,
+      fit,
       reason: topFactors(p, sc), regime: p.regime || '',
       _score: score
     });
@@ -167,6 +173,7 @@ function build(input) {
     const actionable = side === 'BUY' || !realSpot;
     const watch = realSpot && side === 'SELL';
     const lv = c.signal;
+    const fit = INTEL.cryptoFit(c);
     cryptoRows.push({
       symbol: k, sym: c.sym || '', name: c.name || '', kind: 'CRYPTO',
       decision: side === 'BUY' ? 'LONG' : 'SHORT', side,
@@ -177,6 +184,7 @@ function build(input) {
       conf: Math.round(conf), aiScore: sc && sc.aiScore != null ? Math.round(num(sc.aiScore) * 10) / 10 : null,
       ai: ab, source: ab.voted > 0 ? 'ai+quant' : 'quant',
       aiView: ab.view, aiConfidence: ab.confidence, aiAgree: ab.agree,
+      fit,
       reason: [String(lv.reason || '').slice(0, 150)].concat(ab.voted ? ['AI ' + ab.view + ' ' + ab.confidence + '%'] : []).filter(Boolean).join(' · ').slice(0, 220),
       _score: score
     });
@@ -260,6 +268,9 @@ function build(input) {
   const lines = [mktLine, aiLine, planLine, riskLine];
   const disclaimer = 'AI opinions + quant rules only — no system guarantees profit. The stop-loss, daily loss cap, 7% auto-book and no-overnight rule always win. Real orders are placed only through your own connected broker/exchange.';
 
+  const sentinel = inp.sentinel && typeof inp.sentinel === 'object'
+    ? Object.assign({ version: String(inp.sentinel.version || 'v221') }, inp.sentinel.guard && typeof inp.sentinel.guard === 'object' ? { guard: inp.sentinel.guard } : {})
+    : null;
   return {
     at: now,
     dayKey: dayKey(now),
@@ -271,6 +282,7 @@ function build(input) {
     market: { open: !!mi.open, label: mktLabel, reason: mi.reason || '', phase: mi.phase || '', date: mi.date || dayKey(now), timeIst: mi.timeIst || fmtIst(now), holiday: mi.holiday || null },
     quorum,
     aiNotes,
+    sentinel,
     stocks, crypto,
     brief: lines.join(' '),
     lines,
