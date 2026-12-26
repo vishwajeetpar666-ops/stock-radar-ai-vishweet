@@ -624,6 +624,10 @@ a{color:var(--grn)}
   <label>API key (optional Bearer header)</label>
   <input id="smsKey" placeholder="api key" autocomplete="off" spellcheck="false">
   <button class="btn" id="smsSave">SAVE SMS GATEWAY &amp; SEND TEST SMS</button>
+  <label>Fast2SMS API key (India, free 1k/mo - fastest SIM route)</label>
+  <input id="f2sKey" placeholder="Fast2SMS API key" autocomplete="off" spellcheck="false">
+  <button class="btn alt" id="f2sSave">SAVE FAST2SMS &amp; SEND TEST SMS</button>
+  <p class="note">Get a key free: fast2sms.com → API → Generate Key. It sends the login OTP straight to your SIM by SMS.</p>
 </div>
 
 <div class="card">
@@ -683,6 +687,16 @@ document.getElementById('smsSave').onclick=async()=>{
     await postJSON('/api/mail/setup',{mode:'sms',url:document.getElementById('smsUrl').value.trim(),key:document.getElementById('smsKey').value.trim()});
     const j=await postJSON('/api/notify/test',{});
     msg(j.ok?('Test SMS sent via '+(j.via||[]).join(', ')+'. Check your SMS inbox.'):('Saved, but test failed: '+(j.error||'unknown')),j.ok?'ok':'err');
+  }catch(e){ msg('Error: '+e.message,'err'); }
+};
+document.getElementById('f2sSave').onclick=async()=>{
+  try{
+    const k=document.getElementById('f2sKey').value.trim();
+    if(!k){ msg('Enter your Fast2SMS API key','err'); return; }
+    msg('Saving Fast2SMS...','note');
+    await postJSON('/api/mail/setup',{mode:'fast2sms',key:k});
+    const j=await postJSON('/api/notify/test',{});
+    msg(j.ok?('Test SMS sent via '+(j.via||[]).join(', ')+'. Check your SIM inbox.'):('Saved, but test failed: '+(j.error||'unknown')),j.ok?'ok':'err');
   }catch(e){ msg('Error: '+e.message,'err'); }
 };
 document.getElementById('smsSim').onclick=async()=>{
@@ -757,6 +771,7 @@ app.post('/api/mail/setup', (req, res) => {
       const keep = {};
       if (cur.smsUrl) keep.smsUrl = cur.smsUrl;
       if (cur.smsKey) keep.smsKey = cur.smsKey;
+      if (cur.fast2smsKey) keep.fast2smsKey = cur.fast2smsKey;
       let emailCfg;
       if (mode === 'gmail') {
         const email = AUTH.identEmail(b.email);
@@ -773,6 +788,10 @@ app.post('/api/mail/setup', (req, res) => {
         const key = String(b.key || '').trim();
         if (key.length < 20) throw new Error('Brevo key looks too short');
         emailCfg = { brevoKey: key, from: AUTH.OWNER.email };
+      } else if (mode === 'fast2sms') {
+        const key = String(b.key || '').trim();
+        if (!/^[A-Za-z0-9_\-]{10,128}$/.test(key)) throw new Error('Fast2SMS key looks too short');
+        emailCfg = { fast2smsKey: key };
       } else throw new Error('Unknown setup mode');
       out = Object.assign(keep, emailCfg);
     }
@@ -786,6 +805,50 @@ app.post('/api/mail/setup', (req, res) => {
 /* HTTPS mail relay: another Stock Radar server with working SMTP can hand
    over an OTP email when this host blocks outbound SMTP ports. Only the
    owner email is accepted and the shared secret must match. */
+/* Self-relay boot check: Railway blocks outbound SMTP ports 465/587, so this
+   host can only reach email through its own public /api/mail/relay endpoint
+   (which falls back to SMTP when reachable). If mail.json still points at a
+   dead relayUrl (an old trycloudflare tunnel), rewrite it to this server's
+   own URL - same shared relaySecret - so email OTP delivery survives restarts. */
+(function selfRelayBoot() {
+  let publicUrl = String(process.env.SR_PUBLIC_URL || '').trim();
+  if (!publicUrl) {
+    try {
+      const p = String(fs.readFileSync(path.join(__dirname, 'public-url.txt'), 'utf8')).trim();
+      if (/^https?:\/\//.test(p)) publicUrl = p.replace(/\/+$/, '');
+    } catch (e) { /* no tunnel file */ }
+  }
+  if (!publicUrl && process.env.RAILWAY_SERVICE_HOST && /railway\.app$/i.test(process.env.RAILWAY_SERVICE_HOST)) {
+    publicUrl = 'https://' + process.env.RAILWAY_SERVICE_HOST;
+  }
+  if (!publicUrl) {
+    // No public URL available on this host - leave the relay config untouched
+    // (it will keep using whatever relayUrl / SMTP is already set up).
+    return;
+  }
+  // Self-relay fix: when this host is the only mail server and its relayUrl
+  // points at a dead tunnel (trycloudflare / ngrok / localtunnel) or is
+  // missing, rewrite it to this server's own public /api/mail/relay URL.
+  // A live relayUrl is never replaced. A missing relaySecret is always filled.
+  const c = MAILER.cfg();
+  const f = path.join(__dirname, 'data', 'mail.json');
+  let j = {};
+  try { j = JSON.parse(fs.readFileSync(f, 'utf8')) || {}; } catch (e) { j = {}; }
+  const deadRelay = !j.relayUrl || /trycloudflare\.com|ngrok\.io|localtunnel/i.test(j.relayUrl);
+  const missingSecret = !j.relaySecret;
+  if (deadRelay || missingSecret) {
+    let changed = false;
+    if (deadRelay) { j.relayUrl = publicUrl + '/api/mail/relay'; changed = true; }
+    if (missingSecret) { j.relaySecret = process.env.MAIL_RELAY_SECRET || 'stockradar-internal-relay'; changed = true; }
+    if (changed) {
+      try {
+        fs.writeFileSync(f, JSON.stringify(j, null, 2), { mode: 0o600 });
+        console.log('[mail] self-relay boot: relayUrl=' + j.relayUrl + ' (was ' + (deadRelay ? 'dead/missing' : 'ok') + ', secret was ' + (missingSecret ? 'missing' : 'ok') + ')');
+      } catch (e) { console.warn('[mail] self-relay boot write failed:', e.message); }
+    }
+  }
+})();
+
 app.post('/api/mail/relay', async (req, res) => {
   try {
     const c = MAILER.cfg();

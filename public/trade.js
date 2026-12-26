@@ -286,9 +286,10 @@
     const body = $('trGateBody');
     if (!body || !locked) return;
     const titles = {
-      login: ['MOBILE OTP LOGIN', 'trading tab lock'],
+      login: ['LOGIN', 'email + mobile + password'],
+      otpstart: ['MOBILE OTP ONLY', 'no password needed'],
+      otp: ['ENTER OTP', 'verify to open'],
       pass: ['PASSWORD LOGIN', 'trading tab lock'],
-      otp: ['ENTER OTP', 'trading tab lock'],
       reset: ['RESET PASSWORD', 'mobile OTP verification'],
       email: ['CHANGE EMAIL ID', 'mobile OTP verification']
     };
@@ -300,6 +301,7 @@
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     if (T.gateStep === 'otp') gateOtpUI(body);
+    else if (T.gateStep === 'otpstart') gateOtpStartUI(body, authed);
     else if (T.gateStep === 'pass') gatePassUI(body, authed);
     else if (T.gateStep === 'reset') gateResetUI(body);
     else if (T.gateStep === 'email') gateEmailUI(body);
@@ -314,7 +316,7 @@
     // Smooth return from the broker's own login page: put the cursor in the
     // first gate field. The password + OTP gate is still required.
     if (T.oauth && T.oauth.res === 'ok') {
-      const f = $(T.gateStep === 'otp' ? 'trGateOtp' : 'trGateEmail');
+      const f = $(T.gateStep === 'otp' ? 'trGateOtp' : T.gateStep === 'otpstart' ? 'trGateMobile' : 'trGateEmail');
       if (f) { try { f.focus(); } catch (e) { /* ignore */ } }
     }
   }
@@ -327,25 +329,49 @@
   function gateLoginUI(body, authed) {
     body.innerHTML = `
       ${oauthBanner()}
-      <div class="tr-note" style="margin-bottom:8px">${authed ? 'To open Trading enter your registered mobile - we will send a login OTP.' : 'Login required to use Trading · enter your registered mobile - we will send a login OTP.'}</div>
+      <div class="tr-note" style="margin-bottom:8px">${authed ? 'To open Trading enter your registered details - the login OTP comes after that.' : 'Login required to use Trading · enter your registered email + mobile, then the OTP.'}</div>
+      <label>Email ID<input id="trGateEmail" type="email" placeholder="you@example.com" autocomplete="username"></label>
+      <label>Mobile number
+        <div class="tr-row"><select id="trGateCc">${gateCountries()}</select><input id="trGateMobile" inputmode="numeric" placeholder="10-digit mobile" autocomplete="tel"></div>
+      </label>
+      <label>Password<input id="trGatePass" type="password" placeholder="your password" autocomplete="current-password"></label>
+      <button class="tr-btn" id="trGateBtn" type="button">LOGIN</button>
+      <div class="tr-row" style="margin-top:8px;gap:6px;flex-wrap:wrap">
+        <button class="tr-mini" id="trGateOtpLink" type="button">Mobile OTP only (no password)</button>
+        <button class="tr-mini" id="trGateResetLink" type="button">Forgot password?</button>
+        <button class="tr-mini" id="trGateEmailLink" type="button">Change email ID</button>
+      </div>
+      <div class="tr-note" id="trGateErr" style="color:var(--red)"></div>`;
+    $('trGateBtn').addEventListener('click', gateLogin);
+    ['trGateEmail', 'trGateMobile', 'trGatePass'].forEach(id => {
+      const el = $(id);
+      if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') gateLogin(); });
+    });
+    if ( $('trGateMobile') ) { try { $('trGateEmail').focus(); } catch (e) { /* ignore */ } }
+    const to = (step) => () => { T.gateStep = step; T.gateStage = 1; renderGate(); };
+    $('trGateOtpLink').addEventListener('click', to('otpstart'));
+    $('trGateResetLink').addEventListener('click', to('reset'));
+    $('trGateEmailLink').addEventListener('click', to('email'));
+  }
+
+  /* Mobile-only OTP path (CoinDCX style): no password needed. */
+  function gateOtpStartUI(body, authed) {
+    body.innerHTML = `
+      ${oauthBanner()}
+      <div class="tr-note" style="margin-bottom:8px">MOBILE OTP ONLY · enter your registered mobile - the login OTP is sent to your email + mobile. No password needed.</div>
       <label>Mobile number
         <div class="tr-row"><select id="trGateCc">${gateCountries()}</select><input id="trGateMobile" inputmode="numeric" placeholder="10-digit mobile" autocomplete="tel"></div>
       </label>
       <button class="tr-btn" id="trGateBtn" type="button">GET OTP</button>
       <div class="tr-row" style="margin-top:8px;gap:6px;flex-wrap:wrap">
-        <button class="tr-mini" id="trGatePassLink" type="button">Log in with password</button>
-        <button class="tr-mini" id="trGateResetLink" type="button">Forgot password?</button>
-        <button class="tr-mini" id="trGateEmailLink" type="button">Change email ID</button>
+        <button class="tr-mini" id="trGateBack2" type="button">← Back to login</button>
       </div>
       <div class="tr-note" id="trGateErr" style="color:var(--red)"></div>`;
     $('trGateBtn').addEventListener('click', gateMobileLogin);
     const mob = $('trGateMobile');
     if (mob) mob.addEventListener('keydown', e => { if (e.key === 'Enter') gateMobileLogin(); });
     if (mob) { try { mob.focus(); } catch (e) { /* ignore */ } }
-    const to = (step) => () => { T.gateStep = step; T.gateStage = 1; renderGate(); };
-    $('trGatePassLink').addEventListener('click', to('pass'));
-    $('trGateResetLink').addEventListener('click', to('reset'));
-    $('trGateEmailLink').addEventListener('click', to('email'));
+    $('trGateBack2').addEventListener('click', () => { T.gateStep = 'login'; T.gateStage = 1; renderGate(); });
   }
 
   /* Password login (alternative path) */
