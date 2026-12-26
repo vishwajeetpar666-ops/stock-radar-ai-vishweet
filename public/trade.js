@@ -99,7 +99,7 @@
 
       <div class="tr-card wide" id="trCC">
         <div class="tr-h">AI TRADER · MISSION CONTROL <span class="sp"></span><span class="tr-pill" id="trCCPill">…</span></div>
-        <div class="tr-cc-top">
+        <div class="tr-cc-top" id="trCCControls">
           <button class="tr-cc-switch" id="trCCSwitch" type="button"><span class="tr-cc-dot" id="trCCDot"></span><b id="trCCSwitchTxt">AI AUTONOMOUS TRADING</b></button>
           <div class="tr-cc-modes">
             <button class="tr-mini" id="trCCStocks" type="button">STOCKS + OPTIONS</button>
@@ -279,6 +279,10 @@
     ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtBar'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
     });
+    // Mission Control read-only: keep P&L / mission / council / journal visible,
+    // but hide the control row (master switch, market toggles, exit buttons).
+    const ccCtl = $('trCCControls');
+    if (ccCtl) ccCtl.style.display = locked ? 'none' : '';
     const body = $('trGateBody');
     if (!body || !locked) return;
     const titles = {
