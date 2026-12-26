@@ -812,7 +812,8 @@
     $('trModeVal').textContent = mode;
     $('trModeVal').style.color = 'var(--org)';
     const minfo = s.marketInfo || {};
-    $('trMktVal').textContent = s.marketOpen ? 'OPEN' : 'CLOSED';
+    const mshort = minfo.short || (s.marketOpen ? 'OPEN' : 'CLOSED');
+    $('trMktVal').textContent = mshort;
     $('trMktVal').style.color = s.marketOpen ? 'var(--grn)' : 'var(--org)';
     $('trMktVal').title = minfo.reason || (s.marketOpen ? 'NSE/BSE open · 09:15–15:30 IST' : 'Market is closed');
   }
@@ -2317,7 +2318,12 @@
       pnl.innerHTML = `
         <div class="tr-cc-cell main ${cls(tot)}"><em>TODAY · ALL MARKETS</em><b>${rs(tot)}</b><span>stock+option ${rs(sp)} · crypto ${rs(cp)}</span></div>
         <div class="tr-cc-cell"><em>OPEN POSITIONS</em><b>${(cb.openStocks || 0) + (cb.openCrypto || 0)}</b><span>${cb.openStocks || 0} stock · ${cb.openCrypto || 0} crypto</span></div>
-        <div class="tr-cc-cell"><em>STOCK MODE</em><b>${c.stocks && c.stocks.liveEnabled ? String(c.stocks.broker || 'LIVE').toUpperCase() : 'SIGNAL'}</b><span>${(c.stocks && c.stocks.marketInfo && c.stocks.marketInfo.reason) ? (c.stocks && c.stocks.marketOpen ? 'market open' : 'market closed — ' + E((c.stocks.marketInfo && c.stocks.marketInfo.reason || '').split('—')[0].trim())) : ((c.stocks && c.stocks.marketOpen) ? 'market open' : 'market closed')}</span></div>
+        <div class="tr-cc-cell"><em>STOCK MODE</em><b>${c.stocks && c.stocks.liveEnabled ? String(c.stocks.broker || 'LIVE').toUpperCase() : 'SIGNAL'}</b><span>${(() => {
+          const mi = c.stocks && c.stocks.marketInfo;
+          if (!c.stocks || c.stocks.marketOpen) return 'market open';
+          if (mi && mi.reason) return 'market closed — ' + E(mi.reason.split('—')[0].trim());
+          return 'market closed';
+        })()}</span></div>
         <div class="tr-cc-cell"><em>CRYPTO MODE</em><b>${c.crypto && c.crypto.real && c.crypto.real.enabled ? String(c.crypto.exchange || 'REAL').toUpperCase() : 'SIGNAL'}</b><span>${c.crypto && c.crypto.real && c.crypto.real.connected ? 'exchange connected' : 'exchange not connected'}</span></div>`;
     }
     const pos = $('trCCPos');

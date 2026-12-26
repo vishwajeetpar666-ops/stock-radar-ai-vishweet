@@ -620,6 +620,12 @@ function marketStateNow() {
   if (day === 0 || day === 6) return { label: 'MARKET CLOSED', open: false, reason: 'Weekend — NSE/BSE closed' };
   const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
   const hol = holidayToday();
+  // Before the holiday list has loaded, do NOT claim the market is open on a
+  // weekday. The clock API returns in milliseconds; waiting for it is the
+  // safe behavior.
+  if (!hol && !S.marketCal && mins >= 9 * 60 + 15 && mins < 15 * 60 + 30) {
+    return { label: 'CHECKING…', open: false, reason: 'Checking NSE/BSE holiday calendar' };
+  }
   if (hol && hol.name) return { label: 'MARKET CLOSED', open: false, holiday: hol.name, reason: hol.name + ' — NSE/BSE holiday', detail: 'Exchange holiday: ' + hol.name + ' (NSE/BSE closed)' };
   if (mins >= 9 * 60 + 15 && mins < 15 * 60 + 30) return { label: 'MARKET OPEN', open: true, reason: 'NSE/BSE open · 09:15–15:30 IST' };
   if (mins < 9 * 60 + 15) return { label: 'MARKET CLOSED', open: false, reason: 'Opens 09:15 IST' };
@@ -628,13 +634,18 @@ function marketStateNow() {
 function loadMarketClock() {
   if (S.marketCalBusy) return;
   S.marketCalBusy = true;
-  api('/api/market-clock', { timeout: 5000 }).then(d => {
+  // The holiday calendar is the safety part of the clock: always network-fresh.
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const t = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) { /* ignore */ } }, 8000) : null;
+  fetch(API_BASE + '/api/market-clock', { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined }).then(async r => {
+    const d = await r.json().catch(() => ({}));
     if (d && d.state) {
       S.marketCal = { date: d.state.date, holiday: d.state.holiday || null, source: d.state.source };
       S.marketCalAt = Date.now();
+      tick(); // show the correct CLOSED/OPEN immediately (holiday list just arrived)
     }
   }).catch(() => { /* stay on the last known calendar; next try in 30 s */ })
-    .finally(() => { S.marketCalBusy = false; });
+    .finally(() => { if (t) clearTimeout(t); S.marketCalBusy = false; });
 }
 function tick() {
   $('clock').textContent = new Date().toLocaleTimeString('en-IN') + ' IST';
