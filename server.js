@@ -5413,6 +5413,19 @@ function loadAuto() {
   AUTO.maxOpen = AUTO.basket ? Math.max(1, Math.min(5, Number(AUTO.maxOpen) || 5)) : 1;
   AUTO.openSignal = AUTO.positions[0] || null;
   autoResetDay();
+  // v224 MIGRATION: v221 pushed every *attempted* pick into recentPicks before
+  // checking whether an entry succeeded, burning the whole scan universe in the
+  // 24h no-repeat list with zero orders. Keep only symbols that were actually
+  // traded (open or closed), preserving the real 24h cooldown safety rule.
+  if (Array.isArray(AUTO.recentPicks) && AUTO.recentPicks.length) {
+    const traded = new Set((AUTO.positions || []).map(p => String(p.symbol || '').toUpperCase())
+      .concat((AUTO.closedTrades || []).map(t => String(t.symbol || '').toUpperCase())));
+    const before = AUTO.recentPicks.length;
+    AUTO.recentPicks = AUTO.recentPicks.filter(x => traded.has(String(x.symbol || '').toUpperCase()));
+    if (AUTO.recentPicks.length !== before) {
+      autoLog('v224 RECOVERY: cleared ' + (before - AUTO.recentPicks.length) + ' never-traded symbol(s) from the 24h no-repeat list so clean setups can enter again.');
+    }
+  }
   if (!(AUTO.dayStartCapital > 0)) AUTO.dayStartCapital = Math.max(0, Number(AUTO.capital) - (Number(AUTO.realizedPnl) || 0));
 }
 /* Capital at the start of the day is the honest base for profit / loss %. */
