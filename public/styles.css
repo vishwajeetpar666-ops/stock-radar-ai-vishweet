@@ -1807,3 +1807,25 @@ body:not([data-tr-unlocked="1"]) #trBody > .tr-cols{display:none!important}
 /* v226 CONTAINMENT: chart panes — no child may overflow outside the chart container. */
 .chart-pane, #candles, .chart-lg, .sp-chart{overflow:hidden;}
 .chart-pane > *, #candles > *, .chart-lg > *, .sp-chart > *{max-width:100%;}
+
+/* v226 CLASSIC THEME — Norton Commander / Turbo C++ style (blue & white, high contrast) */
+body, body[data-theme="dark"], body[data-theme="light"]{
+  --bg:#000080;
+  --pnl:#ffffff;
+  --pnl2:#e8e8e8;
+  --line:#000000;
+  --line2:#808080;
+  --tx:#000000;
+  --mut:#000000;
+  --acc:#0000ff;
+  --acc-ink:#ffffff;
+  --blue:#0000ff;
+  --grn:#008000;
+  --red:#ff0000;
+  --org:#ffff00;
+  --chat:#ffffff;
+  --chat2:#e8e8e8;
+  --hl:#ffffff;
+  --hover:#d0d0d0;
+}
+body{font:12px/1.45 "Fixedsys","Consolas","Courier New",monospace}
