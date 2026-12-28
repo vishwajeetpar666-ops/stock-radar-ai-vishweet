@@ -102,6 +102,8 @@ function status(req) {
     mobile: configured() ? maskMobile(acct.mobile) : maskMobile(OWNER.mobile),
     otpEmailConfigured: MAILER.configured(),
     otpEmailProvider: MAILER.provider(),
+    otpEmailRelay: MAILER.heartbeatInfo ? MAILER.heartbeatInfo() : null,
+    otpEmailQueued: MAILER.queueLen ? MAILER.queueLen() : 0,
     otpSmsConfigured: !!(process.env.SMS_URL || MAILER.cfg().smsUrl || MAILER.smsConfigured()),
     totpEnabled: totpEnabled(),
     mailSetupUrl: '/mailsetup',

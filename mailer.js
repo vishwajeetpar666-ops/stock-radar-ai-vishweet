@@ -31,8 +31,11 @@ const net = require('net');
 const tls = require('tls');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const CACHE_FILE = path.join(__dirname, 'data', 'mail.json');
+const QUEUE_FILE = path.join(__dirname, 'data', 'mail-queue.json');
+const HB_FILE = path.join(__dirname, 'data', 'mail-heartbeat.json');
 let lastFile = '';
 let lastParsed = {};
 let lastMtime = 0;
@@ -130,6 +133,15 @@ function isSelfRelay(c) {
   return false;
 }
 
+/* Cloud hosts (Railway, Render, Fly, Heroku) block outbound SMTP ports
+   465/587, so plain SMTP is only offered as a direct channel on machines
+   where it actually has a chance to work. */
+function onCloudHost() {
+  const e = process.env;
+  return !!(e.RAILWAY_ENVIRONMENT || e.RAILWAY_SERVICE_ID || e.RAILWAY_PROJECT_ID ||
+    e.RENDER || e.RENDER_SERVICE_ID || e.FLY_APP_NAME || e.DYNO);
+}
+
 /* Direct channels in the order we try them. HTTPS APIs come first because
    cloud hosts (Railway, Render, Fly) block outbound SMTP ports 465/587. */
 function directProviders() {
@@ -140,7 +152,7 @@ function directProviders() {
   if (c.mailjetKey && c.mailjetSecret) list.push('mailjet');
   if (c.web3formsKey) list.push('web3forms');
   if (c.formsubmitTo) list.push('formsubmit');
-  if (c.host && c.user && c.pass) list.push('smtp');
+  if (c.host && c.user && c.pass && !onCloudHost()) list.push('smtp');
   return list;
 }
 
@@ -148,11 +160,109 @@ function directConfigured() {
   return directProviders().length > 0;
 }
 
+/* ---------------- local PC relay queue + heartbeat ----------------
+   A cloud host whose SMTP ports are blocked parks outgoing mail in a small
+   queue; the owner's PC (where Gmail SMTP works) polls the server over HTTPS
+   every few seconds with the shared relay secret, sends the mail and acks it.
+   No inbound port, no tunnel, nothing faked: if the PC relay is not online
+   (heartbeat older than 90s) nothing is queued and sendMail() fails honestly. */
+function readJsonSafe(file, def) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return def; }
+}
+function writeJsonSafe(file, obj) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(obj));
+    fs.renameSync(tmp, file);
+  } catch (e) { /* best effort */ }
+}
+const QUEUE_TTL = 15 * 60 * 1000;
+const HB_TTL = 90 * 1000;
+function queueLoad() {
+  const q = readJsonSafe(QUEUE_FILE, []);
+  const now = Date.now();
+  return Array.isArray(q) ? q.filter(it => it && it.id && (now - (it.createdAt || 0) < QUEUE_TTL)) : [];
+}
+function queueSave(q) { writeJsonSafe(QUEUE_FILE, q); }
+function queueAdd(opts) {
+  const q = queueLoad();
+  const item = {
+    id: crypto.randomBytes(6).toString('hex'),
+    to: String(opts.to || ''),
+    subject: String(opts.subject || 'Stock Radar OTP').slice(0, 160),
+    text: String(opts.text || '').slice(0, 6000),
+    createdAt: Date.now(), claimedAt: 0, tries: 0
+  };
+  q.push(item);
+  while (q.length > 20) q.shift();
+  queueSave(q);
+  return item;
+}
+function queuePickup() {
+  const now = Date.now();
+  const q = queueLoad().filter(it => (it.tries || 0) < 4);
+  const out = [];
+  for (const it of q) {
+    if (!it.claimedAt || now - it.claimedAt > 90 * 1000) {
+      it.claimedAt = now;
+      it.tries = (it.tries || 0) + 1;
+      out.push(it);
+    }
+  }
+  queueSave(q);
+  return out.map(it => ({ id: it.id, to: it.to, subject: it.subject, text: it.text, createdAt: it.createdAt, tries: it.tries }));
+}
+function queueAck(ids, failed) {
+  const set = new Set((Array.isArray(ids) ? ids : [ids]).map(String));
+  let q = queueLoad();
+  if (failed) {
+    for (const it of q) {
+      if (set.has(String(it.id))) {
+        if ((it.tries || 0) >= 4) it.dead = true; else it.claimedAt = 0;
+      }
+    }
+    q = q.filter(it => !it.dead);
+  } else {
+    q = q.filter(it => !set.has(String(it.id)));
+  }
+  queueSave(q);
+  return q.length;
+}
+function heartbeat(info) {
+  const prev = readJsonSafe(HB_FILE, {}) || {};
+  const b = info || {};
+  const rec = {
+    at: Date.now(),
+    name: String(b.name || prev.name || 'pc-relay').slice(0, 60),
+    host: String(b.host || prev.host || '').slice(0, 60),
+    sentTotal: (Number(prev.sentTotal) || 0) + (Number(b.sent) || 0),
+    lastError: String(b.error || '').slice(0, 200),
+    lastSentAt: Number(b.sent) ? Date.now() : (prev.lastSentAt || 0)
+  };
+  writeJsonSafe(HB_FILE, rec);
+  return rec;
+}
+function heartbeatInfo() {
+  const h = readJsonSafe(HB_FILE, null);
+  if (!h || !h.at) return { online: false, ageSec: null, name: '', host: '', sentTotal: 0, lastError: '', lastSentAt: 0 };
+  const age = Math.max(0, Date.now() - h.at);
+  return {
+    online: age < HB_TTL,
+    ageSec: Math.round(age / 1000),
+    name: h.name || '', host: h.host || '',
+    sentTotal: h.sentTotal || 0, lastError: h.lastError || '', lastSentAt: h.lastSentAt || 0
+  };
+}
+function relayOnline() { return heartbeatInfo().online; }
+function queueLen() { return queueLoad().length; }
+
 function provider() {
   const d = directProviders();
   if (d.length) return d[0];
   const c = cfg();
   if (c.relayUrl && c.relaySecret && !isSelfRelay(c)) return 'relay';
+  if (heartbeatInfo().online) return 'pc-relay';
   if (c.relayUrl && c.relaySecret) return 'relay';
   return '';
 }
@@ -506,19 +616,28 @@ async function sendMail(opts) {
   const c = cfg();
   const relayReady = !!(c.relayUrl && c.relaySecret) && !isSelfRelay(c);
   const directReady = directConfigured();
+  const errs = [];
   if (directReady) {
     try { return await sendDirect(opts); }
-    catch (e1) {
-      if (!relayReady) throw e1;
-      try { const r = await sendRelay(opts); r.directError = errText(e1); return r; }
-      catch (e2) {
-        const err = new Error(errText(e1) + ' | relay: ' + errText(e2));
-        throw err;
-      }
-    }
+    catch (e1) { errs.push(errText(e1)); }
   }
-  if (relayReady) return sendRelay(opts);
-  return Promise.reject(new Error('Email is not configured'));
+  if (relayReady) {
+    try { return await sendRelay(opts); }
+    catch (e2) { errs.push('relay: ' + errText(e2)); }
+  }
+  const hb = heartbeatInfo();
+  if (hb.online) {
+    const item = queueAdd(opts);
+    return { ok: true, provider: 'pc-relay', queued: true, queueId: item.id, directError: errs.join(' | ') };
+  }
+  if (errs.length) {
+    throw new Error(errs.join(' | ') + ' | local PC mail relay offline' + (hb.ageSec !== null ? ' (last seen ' + hb.ageSec + 's ago)' : ''));
+  }
+  throw new Error('Email is not configured (no direct mail channel, local PC relay offline)');
 }
 
-module.exports = { configured, provider, sendMail, sendDirect, directConfigured, directProviders, isSelfRelay, cfg, errText, smsConfigured };
+module.exports = {
+  configured, provider, sendMail, sendDirect, directConfigured, directProviders, isSelfRelay,
+  cfg, errText, smsConfigured, onCloudHost,
+  queueAdd, queuePickup, queueAck, queueLen, heartbeat, heartbeatInfo, relayOnline
+};

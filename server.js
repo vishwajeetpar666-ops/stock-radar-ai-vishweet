@@ -899,13 +899,31 @@ app.post('/api/mail/relay', async (req, res) => {
     if (!want || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       return res.status(403).json({ ok: false, error: 'Relay not allowed' });
     }
-    if (!rateLimit('relay:' + clientIp(req), 30, 10 * 60 * 1000)) {
+    if (!rateLimit('relay:' + clientIp(req), 6000, 10 * 60 * 1000)) {
       return res.status(429).json({ ok: false, error: 'Too many relay requests' });
     }
     const bd = req.body || {};
     // Secret-authenticated diagnostics (never exposes keys, only channel names).
     if (bd.diag) {
-      return res.json({ ok: true, provider: MAILER.provider(), direct: MAILER.directProviders ? MAILER.directProviders() : [], selfRelay: MAILER.isSelfRelay ? MAILER.isSelfRelay() : null });
+      return res.json({
+        ok: true, provider: MAILER.provider(),
+        direct: MAILER.directProviders ? MAILER.directProviders() : [],
+        selfRelay: MAILER.isSelfRelay ? MAILER.isSelfRelay() : null,
+        relay: MAILER.heartbeatInfo ? MAILER.heartbeatInfo() : null,
+        queued: MAILER.queueLen ? MAILER.queueLen() : 0
+      });
+    }
+    // Local PC mail relay: heartbeat / pickup / ack (all behind the secret).
+    if (bd.heartbeat) {
+      const hb = MAILER.heartbeat({ name: bd.name, host: bd.host, sent: bd.sent, error: bd.error });
+      if (!bd.pickup) return res.json({ ok: true, at: hb.at, queued: MAILER.queueLen(), provider: MAILER.provider() });
+    }
+    if (bd.pickup) {
+      return res.json({ ok: true, items: MAILER.queuePickup(), serverTime: Date.now(), queued: MAILER.queueLen() });
+    }
+    if (bd.ack) {
+      const left = MAILER.queueAck(bd.ack, bd.ok === false);
+      return res.json({ ok: true, queued: left });
     }
     const to = AUTH.identEmail(bd.to || '');
     if (to !== AUTH.OWNER.email) return res.status(400).json({ ok: false, error: 'Recipient must be the owner email' });
@@ -913,9 +931,15 @@ app.post('/api/mail/relay', async (req, res) => {
     const text = String(bd.text || '').slice(0, 6000);
     if (!text) return res.status(400).json({ ok: false, error: 'Message text required' });
     // Use direct channels only - never call sendMail() here, otherwise a
-    // self-referencing relayUrl would bounce the request into itself.
+    // self-referencing relayUrl would bounce the request into itself. If this
+    // host has no direct channel but the owner's PC relay is online, park the
+    // mail in the queue for the PC to pick up within seconds.
     if (!MAILER.directConfigured || !MAILER.directConfigured()) {
-      return res.status(503).json({ ok: false, error: 'Relay server has no direct email channel - add a Resend/Brevo/Web3Forms/FormSubmit key or SMTP credentials' });
+      if (MAILER.relayOnline && MAILER.relayOnline()) {
+        const item = MAILER.queueAdd({ to, subject, text });
+        return res.json({ ok: true, provider: 'pc-relay', queued: true, queueId: item.id });
+      }
+      return res.status(503).json({ ok: false, error: 'Relay server has no direct email channel and the local PC relay is offline - add a Resend/Brevo/Web3Forms key or start pc-mail-relay.js' });
     }
     const r = await MAILER.sendDirect({ to, subject, text });
     res.json({ ok: true, provider: (r && r.provider) || 'direct' });
