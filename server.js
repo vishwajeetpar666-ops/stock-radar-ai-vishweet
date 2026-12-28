@@ -6597,7 +6597,13 @@ async function autoTick() {
       if (!AUTO.lastStarveTune || nowS - AUTO.lastStarveTune > 20 * 60 * 1000) {
         const recentSkips = (AUTO.log || []).filter(l =>
           l && l.at && nowS - l.at < 10 * 60 * 1000 && /^TUNE SKIP /.test(String(l.text || ''))).length;
-        const wr = Number((LEARN.stats || {}).winRate) || 0;
+        // Prefer today's real closed-trade win rate over the lifetime average,
+        // so yesterday's slump cannot keep today's desk starved of clean setups.
+        const todayClosed = Array.isArray(AUTO.closedTrades) ? AUTO.closedTrades : [];
+        const todayWins = todayClosed.filter(x => (Number(x.pnl) || 0) > 0).length;
+        const wr = todayClosed.length >= 5
+          ? Math.round(todayWins / todayClosed.length * 100)
+          : (Number((LEARN.stats || {}).winRate) || 0);
         const curConf = selfTune().minConf;
         if (recentSkips >= 3 && wr >= 55 && curConf > 55) {
           const next = Math.max(55, curConf - 2);
