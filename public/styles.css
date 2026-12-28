@@ -1796,3 +1796,10 @@ a.tr-btn{text-decoration:none;display:inline-flex;align-items:center;justify-con
 body:not([data-tr-unlocked="1"]) #trade .sec-title,
 body:not([data-tr-unlocked="1"]) #trBody > .tr-card:not(#trGate),
 body:not([data-tr-unlocked="1"]) #trBody > .tr-cols{display:none!important}
+
+/* v226 CONTAINMENT: AI Desk chat pane — no child may overflow outside the pane.
+   Sizes stay as they are; only containment is enforced. */
+.tv-rpane[data-r="chat"]{overflow:hidden;}
+.tv-rpane[data-r="chat"] .chat-head,.tv-rpane[data-r="chat"] .desk-chips,.tv-rpane[data-r="chat"] .chat-input{flex:0 0 auto;max-width:100%;}
+.tv-rpane[data-r="chat"] .chat-input input{min-width:0;}
+.tv-rpane[data-r="chat"] .chat-body{min-width:0;max-width:100%;}
