@@ -1803,3 +1803,6 @@ body:not([data-tr-unlocked="1"]) #trBody > .tr-cols{display:none!important}
 .tv-rpane[data-r="chat"] .chat-head,.tv-rpane[data-r="chat"] .desk-chips,.tv-rpane[data-r="chat"] .chat-input{flex:0 0 auto;max-width:100%;}
 .tv-rpane[data-r="chat"] .chat-input input{min-width:0;}
 .tv-rpane[data-r="chat"] .chat-body{min-width:0;max-width:100%;}
+
+/* v226 CONTAINMENT: chart panes — no child may overflow outside the chart container. */
+.chart-pane, #candles, .sp-chart{overflow:hidden;}
