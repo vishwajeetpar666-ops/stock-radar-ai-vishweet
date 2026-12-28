@@ -254,30 +254,55 @@ async function sendFormSubmit(opts) {
   const c = cfg();
   const to = c.formsubmitTo || opts.to || '';
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) throw new Error('FormSubmit: no recipient email configured');
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
+  const origin = (String(process.env.SR_PUBLIC_URL || '').trim().replace(/\/+$/, '') ||
+    'https://stock-radar-ai-vishweet-production.up.railway.app');
+  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+  const fields = {
+    _subject: opts.subject || 'Stock Radar OTP',
+    _template: 'basic',
+    _captcha: 'false',
+    name: 'Stock Radar',
+    email: to,
+    message: opts.text || ''
+  };
+  let lastErr = '';
+  // 1) AJAX JSON endpoint. FormSubmit rejects server calls without an Origin /
+  // Referer (it assumes file:// pages), so present the public site headers.
   try {
     const r = await fetch('https://formsubmit.co/ajax/' + encodeURIComponent(to), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        _subject: opts.subject || 'Stock Radar OTP',
-        _template: 'basic',
-        _captcha: 'false',
-        name: 'Stock Radar',
-        email: to,
-        message: opts.text || ''
-      }),
-      signal: ctrl.signal
+      headers: {
+        'Content-Type': 'application/json', Accept: 'application/json',
+        Origin: origin, Referer: origin + '/', 'User-Agent': ua
+      },
+      body: JSON.stringify(fields),
+      signal: AbortSignal.timeout(20000)
     });
     const t = await r.text();
     let j = {};
     try { j = JSON.parse(t); } catch (e) { /* not json */ }
-    if (!r.ok || String(j.success) !== 'true') {
-      throw new Error('FormSubmit ' + r.status + ': ' + String(j.message || t.slice(0, 160) || 'no response'));
+    if (r.ok && (String(j.success) === 'true' || j.success === true)) return { ok: true, provider: 'formsubmit' };
+    lastErr = 'FormSubmit ' + r.status + ': ' + String(j.message || t.slice(0, 200) || 'no response');
+  } catch (e) { lastErr = 'FormSubmit ajax: ' + errText(e); }
+  // 2) Classic form POST (urlencoded) - the same endpoint the HTML form uses.
+  try {
+    const body = new URLSearchParams(fields).toString();
+    const r = await fetch('https://formsubmit.co/' + encodeURIComponent(to), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded', Accept: 'text/html,application/xhtml+xml',
+        Origin: origin, Referer: origin + '/', 'User-Agent': ua
+      },
+      body,
+      signal: AbortSignal.timeout(20000)
+    });
+    const t = await r.text();
+    if (r.ok && /thank|success|sent|received|activation|confirm/i.test(t) && !/error|not work|invalid/i.test(t.slice(0, 400))) {
+      return { ok: true, provider: 'formsubmit' };
     }
-    return { ok: true, provider: 'formsubmit' };
-  } finally { clearTimeout(timer); }
+    lastErr += ' | form ' + r.status + ': ' + t.slice(0, 140).replace(/\s+/g, ' ');
+  } catch (e) { lastErr += ' | form: ' + errText(e); }
+  throw new Error(lastErr || 'FormSubmit failed');
 }
 
 /* ---------------- SMTP (Gmail app password etc.) ---------------- */
