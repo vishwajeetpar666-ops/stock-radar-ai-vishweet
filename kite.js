@@ -78,7 +78,14 @@ function setConfig(body) {
   return status();
 }
 
-function configured() { return !!(cfg.apiKey && cfg.apiSecret); }
+/* v226: credentials can be pre-set once on the server via environment
+   variables (KITE_API_KEY / KITE_API_SECRET), so the owner never has to type
+   an API key in the UI — clicking CONNECT goes straight to Kite's login page. */
+function cred(k) {
+  const envKey = k === 'apiKey' ? 'KITE_API_KEY' : 'KITE_API_SECRET';
+  return cfg[k] || String(process.env[envKey] || '').trim() || '';
+}
+function configured() { return !!(cred('apiKey') && cred('apiSecret')); }
 
 /* Kite tokens are daily tokens: they expire around 6 AM IST next morning. */
 function tokenExpiry(ms) {
@@ -106,7 +113,7 @@ function loginUrl(origin) {
     e.code = 'KITE_NOT_CONFIGURED';
     throw e;
   }
-  return LOGIN + '?v=3&api_key=' + encodeURIComponent(cfg.apiKey);
+  return LOGIN + '?v=3&api_key=' + encodeURIComponent(cred('apiKey'));
 }
 
 async function http(pathname, opts) {
@@ -117,7 +124,8 @@ async function http(pathname, opts) {
       'Accept': 'application/json',
       'X-Kite-Version': '3'
     }, (opts && opts.headers) || {});
-    if (cfg.apiKey && cfg.accessToken) headers.Authorization = 'token ' + cfg.apiKey + ':' + cfg.accessToken;
+    const ak = cred('apiKey');
+  if (ak && cfg.accessToken) headers.Authorization = 'token ' + ak + ':' + cfg.accessToken;
     const r = await fetch(API + pathname, Object.assign({}, opts, { headers, signal: ctrl ? ctrl.signal : undefined }));
     const text = await r.text();
     let j = null;
@@ -150,9 +158,9 @@ async function handleCallback(requestToken, origin) {
     e.code = 'KITE_NO_TOKEN';
     throw e;
   }
-  const checksum = crypto.createHash('sha256').update(cfg.apiKey + rt + cfg.apiSecret).digest('hex');
+  const checksum = crypto.createHash('sha256').update(cred('apiKey') + rt + cred('apiSecret')).digest('hex');
   const body = new URLSearchParams();
-  body.set('api_key', cfg.apiKey);
+  body.set('api_key', cred('apiKey'));
   body.set('request_token', rt);
   body.set('checksum', checksum);
   const data = await http('/session/token', {
@@ -514,6 +522,7 @@ function status() {
   const s = {
     ok: true,
     configured: configured(),
+    serverConfigured: !!(!cfg.apiKey && process.env.KITE_API_KEY && process.env.KITE_API_SECRET),
     authenticated: authenticated(),
     userId: cfg.userId || '',
     userName: cfg.userName || '',

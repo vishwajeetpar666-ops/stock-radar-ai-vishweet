@@ -86,7 +86,14 @@ function setConfig(body) {
   return status();
 }
 
-function configured() { return !!(cfg.apiKey && cfg.apiSecret); }
+/* v226: credentials can be pre-set once on the server via environment
+   variables (UPSTOX_API_KEY / UPSTOX_API_SECRET), so the owner never has to
+   type an API key in the UI — clicking CONNECT opens Upstox's own login page. */
+function cred(k) {
+  const envKey = k === 'apiKey' ? 'UPSTOX_API_KEY' : 'UPSTOX_API_SECRET';
+  return cfg[k] || String(process.env[envKey] || '').trim() || '';
+}
+function configured() { return !!(cred('apiKey') && cred('apiSecret')); }
 
 /* Upstox tokens are daily tokens: they expire around 3:30 AM IST next morning. */
 function tokenExpiry(ms) {
@@ -114,7 +121,7 @@ function loginUrl(origin) {
     e.code = 'UPSTOX_NOT_CONFIGURED';
     throw e;
   }
-  return LOGIN + '?response_type=code&client_id=' + encodeURIComponent(cfg.apiKey) +
+  return LOGIN + '?response_type=code&client_id=' + encodeURIComponent(cred('apiKey')) +
     '&redirect_uri=' + encodeURIComponent(redirectFor(origin)) + '&state=stockradar';
 }
 
@@ -165,8 +172,8 @@ async function handleCallback(code, origin) {
   }
   const body = new URLSearchParams();
   body.set('code', c);
-  body.set('client_id', cfg.apiKey);
-  body.set('client_secret', cfg.apiSecret);
+  body.set('client_id', cred('apiKey'));
+  body.set('client_secret', cred('apiSecret'));
   body.set('redirect_uri', redirectFor(origin));
   body.set('grant_type', 'authorization_code');
   const data = await http('/v2/login/authorization/token', {
@@ -510,6 +517,7 @@ function status() {
   const s = {
     ok: true,
     configured: configured(),
+    serverConfigured: !!(!cfg.apiKey && process.env.UPSTOX_API_KEY && process.env.UPSTOX_API_SECRET),
     authenticated: authenticated(),
     userId: cfg.userId || '',
     userName: cfg.userName || '',

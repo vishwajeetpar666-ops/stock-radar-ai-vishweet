@@ -1058,6 +1058,16 @@
     pill.textContent = live ? 'LIVE' : k.configured ? 'NEEDS LOGIN' : 'NOT SET';
     const f = T.upxFunds;
     const msg = T.upxMsg ? `<div class="tr-note" style="margin-top:6px">${E(T.upxMsg)}</div>` : '';
+    // v226: when the broker credentials are pre-set on the server, hide the API
+    // key form completely — one click opens the broker's own login page.
+    if (k.serverConfigured) {
+      paint(body, `
+        <div class="tr-note"><b>Zerodha Kite</b> — press <b>CONNECT KITE</b> → Kite's own login page opens → log in there with your Zerodha ID / password / TOTP → you come straight back here connected. No API key to type; this app never sees your password or TOTP.</div>
+        <div class="tr-actions" style="margin-top:8px">
+          <button class="tr-btn" id="trUpxConnect" type="button">CONNECT KITE</button>
+        </div>${msg}`);
+      return;
+    }
     if (!k.configured) {
       if (!T.upxSetup) {
         paint(body, `
@@ -1149,6 +1159,15 @@
     pill.textContent = live ? 'LIVE' : k.configured ? 'NEEDS LOGIN' : 'NOT SET';
     const f = T.upx2Funds;
     const msg = T.upx2Msg ? `<div class="tr-note" style="margin-top:6px">${E(T.upx2Msg)}</div>` : '';
+    // v226: server-preconfigured Upstox credentials → hide the API key form.
+    if (k.serverConfigured) {
+      paint(body, `
+        <div class="tr-note"><b>Upstox</b> — press <b>CONNECT UPSTOX</b> → Upstox's own login page opens → log in there with your Upstox mobile / user id, PIN and TOTP → you come straight back here connected. No API key to type; this app never sees your password, PIN or TOTP.</div>
+        <div class="tr-actions" style="margin-top:8px">
+          <button class="tr-btn" id="trUpx2Connect" type="button">CONNECT UPSTOX</button>
+        </div>${msg}`);
+      return;
+    }
     if (!k.configured) {
       if (!T.upx2Setup) {
         paint(body, `
@@ -1261,11 +1280,11 @@
     const rows = BROKER_DIR.map(b => {
       if (b.id === 'kite') {
         const live = !!k.authenticated;
-        return `<div class="tr-log-row"><time>${live ? 'LIVE' : k.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : k.configured ? 'keys saved · press CONNECT to open Kite login page' : 'one-time API key needed'} · <button class="tr-mini" type="button" data-broker-go="trUpxCard">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
+        return `<div class="tr-log-row"><time>${live ? 'LIVE' : k.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : k.configured ? 'press CONNECT → Kite login page opens (no key needed)' : 'one-time API key needed'} · <button class="tr-mini" type="button" data-broker-go="trUpxCard">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
       }
       if (b.id === 'upstox') {
         const live = !!u.authenticated;
-        return `<div class="tr-log-row"><time>${live ? 'LIVE' : u.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : u.configured ? 'keys saved · press CONNECT to open Upstox login page' : 'one-time API key needed'} · <button class="tr-mini" type="button" data-broker-go="trUpx2Card">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
+        return `<div class="tr-log-row"><time>${live ? 'LIVE' : u.configured ? 'LOGIN' : 'SET'}</time><span><b>${E(b.name)}</b> — ${live ? 'connected' : u.configured ? 'press CONNECT → Upstox login page opens (no key needed)' : 'one-time API key needed'} · <button class="tr-mini" type="button" data-broker-go="trUpx2Card">${live ? 'OPEN' : 'CONNECT'}</button></span></div>`;
       }
       return `<div class="tr-log-row"><time>NO API</time><span><b>${E(b.name)}</b> — not integrated (no public trading API for this app) · <a class="tr-mini" href="${E(b.url)}" target="_blank" rel="noopener">OFFICIAL SITE</a></span></div>`;
     }).join('');
