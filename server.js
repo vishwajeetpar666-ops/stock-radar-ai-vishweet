@@ -6405,7 +6405,11 @@ async function autoTrackSignal(sig) {
   // Trailing exit: let profit run, exit when it starts coming down.
   // Once the trade is up 3.5%+, trail tighter (25% give-back) so a 7%+
   // move is locked before it fades; before that 35% give-back, min 0.25%.
-  const lockAt = Math.max(0.25, peakPct * (peakPct >= 3.5 ? 0.25 : selfTune().trailGive));
+  // v225 AI MIND: do not churn a small winner on 0.25% noise. Trail only after
+  // the move has shown real strength (peak >= 1.2%) and with a meaningful
+  // give-back floor. Profit lock (+7%), breakeven (+3%), hard stop, target,
+  // sentinel fast-fade and 15:08 same-day exit are untouched.
+  const lockAt = Math.max(0.4, peakPct * (peakPct >= 3.5 ? 0.25 : selfTune().trailGive));
   // PROFIT LOCK (ratchet): once the trade is up 7%+, lock the profit.
   // peak 7% -> lock 7%, peak 8% -> lock 7%, peak 9% -> lock 8%, peak 10% -> lock 9% ...
   // (lock = max(7, peak - 1)). Exit if profit falls back to the locked level.
@@ -6416,7 +6420,7 @@ async function autoTrackSignal(sig) {
   // book it immediately and free the slot for the next pick.
   const profitPct = (sig.real && sig.real.opt && sig.optPct != null) ? Number(sig.optPct) : pct;
   const hit7 = profitPct >= 7;
-  const trendTurnExit = peakPct >= 0.5 && giveBack >= lockAt && pct > 0;
+  const trendTurnExit = peakPct >= 1.2 && giveBack >= lockAt && pct > 0;
   // Target: t2 (1.8R) so a 7%+ move can be captured when the setup allows it.
   const target = sig.t2 || sig.t1;
   const hitTarget = long ? px >= target : px <= target;
@@ -6427,7 +6431,10 @@ async function autoTrackSignal(sig) {
   // ROTATION (time-stop): if a position shows no profit momentum after 30 minutes
   // (peak under 1.5% and now between -1.5% and +1%), exit it and free the slot
   // so the engine can buy the next stronger pick instead of waiting all day.
-  const stallExit = AUTO.rotate !== false && !AUTO.halted && heldMin >= selfTune().stallMin && peakPct < 1.5 && pct < 1 && pct > -1.5;
+  // v225 AI MIND: rotate only dead / flat / losing positions, never dump a
+  // small winner at +0.3..+0.9% just because it is under 1%. Gives real winners
+  // room to reach target or +7% auto-book; stop-loss and time-cutoff unchanged.
+  const stallExit = AUTO.rotate !== false && !AUTO.halted && heldMin >= selfTune().stallMin && peakPct < 1.2 && pct <= 0.25 && pct > -1.5;
   let closed = false;
   if (hit7) {
     closed = await autoClose(sig, pct, 'SIGNAL 7% PROFIT BOOKED ' + sig.symbol + ' @ ₹' + px + ' · +' + profitPct.toFixed(2) + '% — auto booked at +7% profit, slot freed for the next pick. No money moved.');
@@ -6614,6 +6621,13 @@ async function autoTick() {
         gamePlanNow(planBoard);
       } catch (e) { /* plan hint optional */ }
       try { picks = applyGamePlanOrder(picks, 'STOCK'); } catch (e) { /* plan hint optional */ }
+      // v225 AI MIND: rank equally-validated setups by survivability (ATR stop
+      // cushion, reward:risk, orderly momentum, intraday confirmation). Ranking
+      // only — never adds a candidate that failed a filter or changes its stop.
+      picks = picks.map((p, idx) => {
+        const f = p.fit || (typeof INTEL.assessCandidate === 'function' ? INTEL.assessCandidate(p) : null);
+        return { p, idx, score: (Number(f && f.bonus) || 0) + (idx === 0 ? 1.5 : 0) + (Number(p.intraday && p.intraday.score) || 0) * 0.25 };
+      }).sort((a, b) => b.score - a.score || a.idx - b.idx).map(x => x.p);
       let opened = 0, firstPick = null;
       // ROTATION: every closed trade frees one new entry slot, so capital keeps
       // moving from a finished / stopped / stalled trade into the next strong pick.
@@ -6627,6 +6641,20 @@ async function autoTick() {
         if (AUTO.basket && pick.sector && pick.sector.name) {
           const secOpen = (AUTO.positions || []).some(p => p.sector && String(p.sector).toLowerCase() === String(pick.sector.name).toLowerCase());
           if (secOpen) { autoLog('SKIP ' + pick.symbol + ' · sector ' + pick.sector.name + ' already open — diversifying into another sector.'); continue; }
+        }
+        // v225 AI MIND: skip noise-hit setups BEFORE entering. A stop tighter
+        // than 0.75 ATR sits inside normal candle noise and gets hit by chance;
+        // thin reward:risk (<1.35) means the target is not worth the stop.
+        // This only makes the entry filter STRICTER (never widens a stop, never
+        // relaxes confidence / daily cap / 7% auto-book / same-day cutoff).
+        const fitNow = pick.fit || (typeof INTEL.assessCandidate === 'function' ? INTEL.assessCandidate(pick) : null);
+        const tagsNow = (fitNow && Array.isArray(fitNow.tags)) ? fitNow.tags : [];
+        const noiseStop = fitNow && fitNow.stopAtr > 0 && fitNow.stopAtr < 0.75;
+        const thinRR = fitNow && fitNow.rewardRisk > 0 && fitNow.rewardRisk < 1.35;
+        if (noiseStop || thinRR) {
+          autoLog('AI MIND SKIP ' + pick.symbol + ' · ' + tagsNow.slice(0, 2).join(' / ') +
+            ' — avoiding a stop-loss hit from market noise (stop unchanged).');
+          continue;
         }
         if (!firstPick) firstPick = pick;
         // SHARED AI LIMIT: crypto open position also uses part of the same limit.
@@ -9167,8 +9195,14 @@ function selfQuantTune() {
   const al = Math.abs(Number(st.avgLoss) || 0);
   const why = [];
   if (wr < 45) { next.minConf = Math.min(80, Math.max(55, cur.minConf ? cur.minConf + 3 : 58)); why.push('win rate ' + wr + '% < 45% → stricter confidence'); next.maxAtr = Math.max(8, cur.maxAtr - 1); why.push('avoid wild stocks (max ATR ' + next.maxAtr + '%)'); }
-  else if (wr > 60) { if (cur.minConf > 55) { next.minConf = Math.max(55, cur.minConf - 2); why.push('win rate ' + wr + '% > 60% → slightly easier entry'); } if (cur.maxAtr < 15) { next.maxAtr = Math.min(15, cur.maxAtr + 1); why.push('allow slightly wilder movers (max ATR ' + next.maxAtr + '%)'); } }
-  if (al > aw && aw > 0) { next.trailGive = Math.max(0.25, +(cur.trailGive - 0.02).toFixed(2)); why.push('avg loss bigger than avg win → tighter trail'); if (cur.stallMin > 20) { next.stallMin = Math.max(20, cur.stallMin - 5); why.push('rotate stalled trades faster (' + next.stallMin + ' min)'); } }
+  // v225 AI MIND: a healthy win rate with idle capital means the confidence
+  // floor is starving clean entries. Ease it faster toward the safe lower bound
+  // (55), while the stricter noise-stop / reward:risk entry guard protects quality.
+  else if (wr > 60) { if (cur.minConf > 55) { const step = (AUTO.positions || []).length === 0 ? 4 : 2; next.minConf = Math.max(55, cur.minConf - step); why.push('win rate ' + wr + '% > 60% with ' + (AUTO.positions || []).length + ' open → ease confidence floor to ' + next.minConf + '%'); } if (cur.maxAtr < 15) { next.maxAtr = Math.min(15, cur.maxAtr + 1); why.push('allow slightly wilder movers (max ATR ' + next.maxAtr + '%)'); } }
+  // v225 AI MIND: when average loss > average win, protect capital by tightening
+  // the trail on actual peaks, but give winners MORE room before rotating a flat
+  // trade (short stallMin was dumping small winners at +0.1..+0.3%).
+  if (al > aw && aw > 0) { next.trailGive = Math.max(0.25, +(cur.trailGive - 0.02).toFixed(2)); why.push('avg loss bigger than avg win → tighter trail on peaks'); if (cur.stallMin < 40) { next.stallMin = Math.min(40, cur.stallMin + 5); why.push('give winners room before rotating dead trades (' + next.stallMin + ' min)'); } }
   else if (aw > al * 1.5 && cur.trailGive < 0.45) { next.trailGive = Math.min(0.45, +(cur.trailGive + 0.01).toFixed(2)); why.push('avg win much bigger → let winners run a bit more'); }
   if (!why.length) return null;
   return selfApplyTune(next, 'quant', why.join('; '));
