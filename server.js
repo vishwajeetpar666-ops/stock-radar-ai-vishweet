@@ -6586,6 +6586,31 @@ async function autoTick() {
       }
       return;
     }
+    // v225 AI MIND: autonomous entry-starvation guard. If the desk has idle
+    // capital, a healthy win rate and the confidence floor is repeatedly
+    // rejecting clean 60-71% setups, ease minConf by 2 (within the existing AI
+    // allowed 55-80 bounds, at most once per 20 min). Never touches stop-loss,
+    // daily loss cap, 7% auto-book, no-overnight or the stricter noise-stop /
+    // reward:risk entry guard.
+    if (!(AUTO.positions || []).length && !AUTO.halted) {
+      const nowS = Date.now();
+      if (!AUTO.lastStarveTune || nowS - AUTO.lastStarveTune > 20 * 60 * 1000) {
+        const recentSkips = (AUTO.log || []).filter(l =>
+          l && l.at && nowS - l.at < 10 * 60 * 1000 && /^TUNE SKIP /.test(String(l.text || ''))).length;
+        const wr = Number((LEARN.stats || {}).winRate) || 0;
+        const curConf = selfTune().minConf;
+        if (recentSkips >= 3 && wr >= 55 && curConf > 55) {
+          const next = Math.max(55, curConf - 2);
+          const applied = selfApplyTune(Object.assign({}, selfTune(), { minConf: next }), 'quant',
+            'entry starvation guard: ' + recentSkips + ' clean setup(s) rejected in 10 min with idle capital and ' + wr + '% win rate → minConf ' + curConf + '% → ' + next + '% (noise-stop and all safety rules unchanged)');
+          AUTO.lastStarveTune = nowS;
+          if (applied) {
+            try { selfSave(); } catch (e) { /* persistence best effort */ }
+            autoLog('AI MIND STARVATION GUARD: minConf ' + curConf + '% → ' + next + '% — capital was idle while clean setups were skipped.');
+          }
+        }
+      }
+    }
     // All-AI search: while AI TRADE is ON every configured AI re-checks today's
     // best stock / option / crypto idea automatically (at most once per 5 min).
     if (!LAST_AI_SEARCH || Date.now() - LAST_AI_SEARCH.at > 5 * 60 * 1000) {
