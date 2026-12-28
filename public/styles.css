@@ -1805,4 +1805,5 @@ body:not([data-tr-unlocked="1"]) #trBody > .tr-cols{display:none!important}
 .tv-rpane[data-r="chat"] .chat-body{min-width:0;max-width:100%;}
 
 /* v226 CONTAINMENT: chart panes — no child may overflow outside the chart container. */
-.chart-pane, #candles, .sp-chart{overflow:hidden;}
+.chart-pane, #candles, .chart-lg, .sp-chart{overflow:hidden;}
+.chart-pane > *, #candles > *, .chart-lg > *, .sp-chart > *{max-width:100%;}
