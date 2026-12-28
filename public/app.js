@@ -445,6 +445,37 @@ function stopStream() {
   S.streamOk = false;
 }
 
+function drawChatSpark(price) {
+  const c = $('chatSpark');
+  const pxEl = $('chatSparkPx');
+  if (pxEl && price != null) pxEl.textContent = '₹' + fmt(price);
+  if (!c) return;
+  if (!S._spark) S._spark = [];
+  if (price != null && Number.isFinite(Number(price))) {
+    const p = Number(price);
+    const last = S._spark[S._spark.length - 1];
+    if (last !== p) S._spark.push(p);
+    if (S._spark.length > 60) S._spark = S._spark.slice(-60);
+  }
+  const arr = S._spark;
+  const ctx = c.getContext && c.getContext('2d');
+  if (!ctx || !arr.length) return;
+  const w = c.width, h = c.height;
+  ctx.clearRect(0, 0, w, h);
+  let min = Math.min.apply(null, arr), max = Math.max.apply(null, arr);
+  if (max === min) { max = min + 1; min = min - 1; }
+  const pad = 2;
+  ctx.beginPath();
+  for (let i = 0; i < arr.length; i++) {
+    const x = pad + (i * (w - pad * 2) / Math.max(1, arr.length - 1));
+    const y = h - pad - ((arr[i] - min) * (h - pad * 2) / (max - min));
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.strokeStyle = '#00ff66';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
 function onLiveTick(d) {
   if (d.price == null) return;
   S.live = d;
@@ -452,6 +483,7 @@ function onLiveTick(d) {
   updateSymbarLive(d);
   renderLiveStats(d);
   applyTickCandle(d);
+  drawChatSpark(d.price);
 }
 
 function flash(el, dir) {

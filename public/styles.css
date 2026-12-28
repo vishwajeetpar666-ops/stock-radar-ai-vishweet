@@ -1808,6 +1808,13 @@ body:not([data-tr-unlocked="1"]) #trBody > .tr-cols{display:none!important}
 .chart-pane, #candles, .chart-lg, .sp-chart{overflow:hidden;}
 .chart-pane > *, #candles > *, .chart-lg > *, .sp-chart > *{max-width:100%;}
 
+/* v226 mini live chart inside chat head (contained) */
+.chat-spark-wrap{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0;max-width:170px;overflow:hidden;flex:0 0 auto;}
+.chat-spark{width:120px;height:28px;flex:0 0 auto;display:block;background:#001a66;border:1px solid #ffffff;}
+.chat-spark-px{font-size:10px;font-weight:700;color:#ffff00;white-space:nowrap;min-width:42px;text-align:right;}
+.chat-head{gap:8px;}
+.chat-head .on{margin-left:0!important;}
+
 /* v226 CLASSIC THEME — Norton Commander / Turbo C++ style (blue & white, high contrast) */
 body, body[data-theme="dark"], body[data-theme="light"]{
   --bg:#000080;
