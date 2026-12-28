@@ -30,7 +30,8 @@
     aiSearch: null, aiSearchBusy: false, aiDebateBusy: false, cryptoDebateBusy: false, aiEvolveBusy: false, aiWorkBusy: false,
     cx: null, cxAt: 0, cxMsg: '', cxMsgBad: false, cxEdit: false, cxBusy: false, cxLast: null, cxPick: '',
     upxSetup: false, upx2Setup: false,
-    cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0,
+    cxSide: 'BUY', cxType: 'MARKET', cxConfirm: 0, cxCoin: 'BTC',
+    refreshing: false, refreshAgain: false, selfRunBusy: false,
     tk: {
       seg: 'EQ', product: 'MIS', side: 'BUY', otype: 'MARKET', q: '', results: [], resultsKey: '',
       sel: null, qty: '1', price: '', trigger: '', ltp: null, ltpAt: 0, ltpFor: '', ltpErr: '', ltpBusy: false,
@@ -52,6 +53,112 @@
   const istTm = ms => { try { return new Date(ms).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }); } catch (e) { return ''; } };
   const E = s => (typeof esc === 'function' ? esc(s) : String(s == null ? '' : s));
   const apiGet = u => (typeof api === 'function' ? api(u) : Promise.reject(new Error('app not ready')));
+
+  /* v224: DOM-preserving morph renderer. Reuses existing nodes by data-key / id
+     (or same-tag order), keeps <details open>, focused/dirty inputs, <select>
+     dropdowns and scroll position intact while live prices update every second. */
+  const nodeKey = el => (el && el.dataset && el.dataset.key) || (el && el.id) || '';
+  const sameNodeType = (a, b) => a.nodeType === b.nodeType && (a.nodeType !== 1 || a.tagName === b.tagName);
+  function morphAttrs(from, to) {
+    const fa = from.attributes || [], ta = to.attributes || [];
+    for (let i = fa.length - 1; i >= 0; i--) {
+      const a = fa[i];
+      if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
+    }
+    const focused = document.activeElement === from;
+    const dirty = from.dataset && from.dataset.srDirty === '1';
+    for (let i = 0; i < ta.length; i++) {
+      const a = ta[i];
+      const isLiveField = (from.tagName === 'INPUT' || from.tagName === 'SELECT') && (a.name === 'value' || a.name === 'checked' || a.name === 'selected');
+      if (isLiveField && (focused || dirty)) continue;
+      if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+    }
+    if (from.tagName === 'INPUT' && !focused && !dirty && from.getAttribute('type') !== 'checkbox' && from.getAttribute('type') !== 'radio') {
+      const want = to.getAttribute('value');
+      if (want !== null && from.value !== want) from.value = want;
+    }
+    if (from.tagName === 'SELECT') {
+      const w = to.getAttribute('value');
+      if (w !== null && !focused && from.value !== w) from.value = w;
+    }
+    if (from.tagName === 'INPUT' && (from.getAttribute('type') === 'checkbox' || from.getAttribute('type') === 'radio')) {
+      const want = to.hasAttribute('checked');
+      if (from.checked !== want && !dirty) from.checked = want;
+    }
+  }
+  function morphChildren(from, to) {
+    const fc = Array.from(from.childNodes), tc = Array.from(to.childNodes);
+    const used = new Set();
+    for (let i = 0; i < tc.length; i++) {
+      const want = tc[i], key = nodeKey(want);
+      let got = null, idx = -1;
+      if (key) {
+        idx = fc.findIndex((c, j) => !used.has(j) && sameNodeType(c, want) && nodeKey(c) === key);
+      }
+      if (idx < 0) {
+        idx = fc.findIndex((c, j) => !used.has(j) && sameNodeType(c, want) && (!nodeKey(c) || !key));
+      }
+      if (idx >= 0) {
+        used.add(idx); got = fc[idx];
+        morphNode(got, want);
+        if (from.childNodes[i] !== got) from.insertBefore(got, from.childNodes[i] || null);
+      } else {
+        from.insertBefore(want.cloneNode(true), from.childNodes[i] || null);
+      }
+    }
+    for (let j = fc.length - 1; j >= 0; j--) if (!used.has(j) && fc[j].parentNode === from) from.removeChild(fc[j]);
+  }
+  function morphNode(from, to) {
+    if (from.nodeType !== to.nodeType) return to.cloneNode(true);
+    if (from.nodeType === 3 || from.nodeType === 8) {
+      if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
+      return from;
+    }
+    morphAttrs(from, to);
+    if (from.tagName === 'SELECT' && document.activeElement === from) return from;
+    if (from.tagName === 'INPUT' || from.tagName === 'TEXTAREA') return from;
+    if (from.tagName === 'DETAILS' && to.tagName === 'DETAILS' && from.open && !to.hasAttribute('open')) to.setAttribute('open', '');
+    morphChildren(from, to);
+    return from;
+  }
+  function paint(el, html) {
+    if (!el) return;
+    if (el.__srHtml === html) return;
+    const tpl = document.createElement('div');
+    tpl.innerHTML = html;
+    const snapshot = captureInputs(el);
+    const kids = Array.from(tpl.childNodes);
+    morphChildren(el, tpl);
+    restoreInputs(el, snapshot);
+    el.__srHtml = html;
+  }
+  function captureInputs(root) {
+    const vals = {};
+    root.querySelectorAll('input,select,textarea').forEach(el => { if (el.id) vals[el.id] = el.value; });
+    const a = document.activeElement;
+    const act = (a && root.contains(a) && a.id) ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
+    return { vals, act };
+  }
+  function restoreInputs(root, snap) {
+    if (!snap) return;
+    root.querySelectorAll('input,select,textarea').forEach(el => {
+      if (el.id && snap.vals[el.id] !== undefined && snap.vals[el.id] !== el.value && (el.dataset.srDirty === '1' || document.activeElement !== el)) el.value = snap.vals[el.id];
+    });
+    if (snap.act) {
+      const el = $(snap.act.id);
+      if (el && root.contains(el) && document.activeElement !== el) {
+        try { el.focus(); if (snap.act.s != null && el.setSelectionRange) el.setSelectionRange(snap.act.s, snap.act.e); } catch (e) { /* ignore */ }
+      }
+    }
+  }
+  document.addEventListener('input', e => {
+    const el = e.target;
+    if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) el.dataset.srDirty = '1';
+  }, true);
+  document.addEventListener('change', e => {
+    const el = e.target;
+    if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) el.dataset.srDirty = '1';
+  }, true);
 
   async function post(url, body) {
     let r;
@@ -235,9 +342,9 @@
     const a = T.auth || {};
     const line = $('trAuthLine');
     if (!line) return;
-    line.innerHTML = a.authenticated
+    paint(line, a.authenticated
       ? `<span class="tr-pill on">SIGNED IN</span> <button class="tr-mini" data-act="logout" type="button">Logout</button>`
-      : `<span class="tr-pill off">NOT SIGNED IN</span> <a class="tr-mini" href="/">LOGIN</a>`;
+      : `<span class="tr-pill off">NOT SIGNED IN</span> <a class="tr-mini" href="/">LOGIN</a>`);
   }
 
   function oauthBanner() {
@@ -273,16 +380,15 @@
     const authed = !!(T.auth && T.auth.authenticated);
     const locked = !authed || !T.reauthed;
     gate.style.display = locked ? '' : 'none';
-    // The autonomous desk status + daily game plan are visible read-only to
-    // every visitor, so the public page shows the real always-on AI state.
-    // Every trading control, account card and order API stays locked.
-    ['trCols', 'trMainCard', 'trDeskCard', 'trUpxCard', 'trUpx2Card', 'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard', 'trLogCard', 'trStmtBar'].forEach(id => {
+    // v224 PRIVACY: before login the page shows ONLY the login form — no desk
+    // status, no profit, no game plan, no AI brain, no technical text at all.
+    ['trCC', 'trCols', 'trMainCard', 'trDeskCard', 'trTicketCard', 'trUpxCard', 'trUpx2Card',
+      'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard',
+      'trLogCard', 'trStmtBar', 'trPicksCard', 'trCCControls'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
     });
-    // Mission Control read-only: keep P&L / mission / council / journal visible,
-    // but hide the control row (master switch, market toggles, exit buttons).
-    const ccCtl = $('trCCControls');
-    if (ccCtl) ccCtl.style.display = locked ? 'none' : '';
+    const trTitle = document.querySelector('#trade .sec-title');
+    if (trTitle) trTitle.style.display = locked ? 'none' : '';
     const body = $('trGateBody');
     if (!body || !locked) return;
     const titles = {
@@ -698,10 +804,10 @@
       const s = T.aiSearch;
       if (s && s.best) {
         const okN = (s.providers || []).filter(p => p.ok).length;
-        sn.innerHTML = 'Last AI search <b>' + tm(s.at) + '</b> · ' + (s.available ? okN + ' AI voter' + (okN > 1 ? 's' : '') : 'built-in quant engine only (no AI keys)') +
+        paint(sn, 'Last AI search <b>' + tm(s.at) + '</b> · ' + (s.available ? okN + ' AI voter' + (okN > 1 ? 's' : '') : 'built-in quant engine only (no AI keys)') +
           ' → BEST: <b>' + E(s.best.symbol) + ' ' + E(s.best.decision === 'LONG' ? 'LONG' : 'SHORT') + '</b> · ' + E(String(s.best.conf || 0)) + '% quant' +
           (s.best.consensus ? ' · AI says ' + E(s.best.consensus.view) + ' ' + E(String(s.best.consensus.confidence)) + '%' : '') +
-          ' — full list in AI BRAIN below.';
+          ' — full list in AI BRAIN below.');
       } else if (s) {
         sn.textContent = 'Last AI search ' + tm(s.at) + ': no clean candidate right now. ' + (s.note || '');
       } else {
@@ -709,7 +815,7 @@
       }
       const aiCfg = ((T.brain && T.brain.ai) || []).filter(x => x.configured);
       const noAi = (s && s.available === false) || (T.brain && Array.isArray(T.brain.ai) && T.brain.ai.length && !aiCfg.length);
-      if (noAi) sn.innerHTML += ' <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a>';
+      if (noAi) { sn.innerHTML += ' <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a>'; sn.__srHtml = sn.innerHTML; }
     }
     const optMode = a.opt === 'mix' ? 'mix' : a.opt ? '1' : '0';
     document.querySelectorAll('#trMode button[data-opt]').forEach(b => {
@@ -775,7 +881,7 @@
             <time>${tm(x.at)}</time>
           </div>`).join('') : '<div class="tr-note" style="margin-top:3px">No trade closed yet today. When a trade exits (target / stop / profit lock / rotation), its exact ₹ profit or loss appears here.</div>'}
         </div>`;
-      el.innerHTML = !authed
+      paint(el, !authed
         ? `<div class="tr-empty">Login to use the trading tab.</div>`
         : `${pnlBlock}
            <div class="tr-note" style="margin-top:8px">
@@ -842,7 +948,7 @@
              </div>
            </div>`;
            }).join('')}
-           <div class="tr-note" style="margin-top:7px">${E(s.note || '')}</div>`;
+           <div class="tr-note" style="margin-top:7px">${E(s.note || '')}</div>`);
     }
 
     $('trModeVal').textContent = mode;
@@ -857,13 +963,13 @@
   function renderLog() {
     const el = $('trLog');
     if (!el) return;
-    if (!T.log.length) { el.innerHTML = `<div class="tr-empty">No activity yet.</div>`; return; }
-    el.innerHTML = T.log.slice(0, 40).map(l => {
+    if (!T.log.length) { paint(el, `<div class="tr-empty">No activity yet.</div>`); return; }
+    paint(el, T.log.slice(0, 40).map(l => {
       const txt = l.text || '';
       const bad = /FAIL|HALT|BLOCK|NO ORDER|disabled/i.test(txt);
       const ok = /ENTRY|EXIT|SIGNAL|AUTO ON|ON\b/i.test(txt) && !bad;
       return `<div class="tr-log-row ${bad ? 'bad' : ok ? 'ok' : ''}"><time>${tm(l.at)}</time><span>${E(txt)}</span></div>`;
-    }).join('');
+    }).join(''));
   }
 
   function renderDesk() {
@@ -880,7 +986,7 @@
     const pick = $('trDeskPick');
     const sig = a.openSignal;
     if (pick) {
-      pick.innerHTML = sig ? `<div class="tr-pick" style="margin-top:8px">
+      paint(pick, sig ? `<div class="tr-pick" style="margin-top:8px">
           <div class="tr-pick-h"><b>${E(sig.symbol)}</b><span class="ex">${E(sig.exchange)}</span>
             <span class="side ${sig.side === 'LONG' ? 'long' : 'short'}">${E(sig.side)}</span></div>
           <div class="tr-pick-m"><span>entry <b>₹${num(sig.entry)}</b></span><span>stop <b>₹${num(sig.stop)}</b></span><span>target <b>₹${num(sig.t2 || sig.t1)}</b></span></div>
@@ -888,7 +994,7 @@
           <div class="tr-pick-m"><span>last <b>₹${num(sig.last || sig.entry)}</b></span><span>move <b style="color:${(sig.pnlPct || 0) >= 0 ? 'var(--grn)' : 'var(--red)'}">${pc(sig.pnlPct || 0)}</b></span><span>peak <b>${sig.peak ? '₹' + num(sig.peak) : '—'}</b></span>${sig.lockPct ? `<span>profit lock <b style="color:var(--grn)">+${num(sig.lockPct)}%</b></span>` : ''}</div>
           <div class="tr-pick-pnl ${(Number(sig.pnlRs) || 0) >= 0 ? 'up' : 'down'}"><em>${(Number(sig.pnlRs) || 0) >= 0 ? 'RUNNING PROFIT' : 'RUNNING LOSS'}</em><b>${rs(sig.pnlRs || 0)}</b><span>${pc(sig.pnlPct || 0)} on ₹${num(sig.invested || 0, 0)}</span></div>
           <div class="tr-note" style="margin-top:4px">Profit lock: ${sig.lockPct ? '<b style="color:var(--grn)">LOCKED +' + num(sig.lockPct) + '%</b>' : 'not active yet (starts at peak +7%)'} · Hard stop ₹${num(sig.stop)} · Target ₹${num(sig.t2 || sig.t1)} · Auto exit 15:08 IST</div>
-        </div>` : '';
+        </div>` : '');
     }
     const si = $('trScanInfo');
     if (si) {
@@ -901,9 +1007,9 @@
     const log = $('trDeskLog');
     if (log) {
       const rows = (a.log || []).slice(-6).reverse();
-      log.innerHTML = rows.length ? rows.map(l =>
+      paint(log, rows.length ? rows.map(l =>
         `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('')
-        : '<div class="tr-empty">Nothing yet.</div>';
+        : '<div class="tr-empty">Nothing yet.</div>');
     }
     const ai = $('trAutoInfo');
     if (ai) {
@@ -926,7 +1032,7 @@
             : (evo && evo.canRun ? `<div><b>AI EVOLUTION SABHA:</b> ready — full panel in AI BRAIN (ASK ALL AIs · SELF-UPDATE NOW).</div>` : ''));
         const wk = su.aiWork || null;
         const wkLine = wk && wk.configured ? `<div><b>AI at work:</b> ${wk.working}/${wk.configured} configured AI(s) have done a task (stock ${wk.stock} · crypto ${wk.crypto} · evolution ${wk.evolution})${wk.idle ? ' · idle: ' + E((wk.idleNames || []).join(', ')) : ''}</div>` : '';
-        ai.innerHTML = `<div><b>Auto-update:</b> checked ${tm(su.lastCheck)} · latest version ${E(su.lastSha || '—')} · next check ${su.nextCheckAt ? tm(su.nextCheckAt) : '—'}</div>
+        paint(ai, `<div><b>Auto-update:</b> checked ${tm(su.lastCheck)} · latest version ${E(su.lastSha || '—')} · next check ${su.nextCheckAt ? tm(su.nextCheckAt) : '—'}</div>
           <div>${E(tuneLine)}</div>
           ${up ? `<div><b>AI model auto-upgrade:</b> ${E(up)}</div>` : ''}
           ${lesLine}
@@ -935,7 +1041,7 @@
           ${wkLine}
           ${su.aiReview && su.aiReview.text ? `<div><b>AI review (${E(su.aiReview.provider || 'AI')}):</b> ${E(String(su.aiReview.text).slice(0, 220))}</div>` : ''}
           <div style="margin-top:5px"><button class="tr-mini" id="trSelfRun" type="button">RUN SELF-UPDATE NOW</button></div>
-          <div class="tr-note" style="margin-top:4px">Data, caches, instrument lists, scan universe, AI models, AI lessons and trading parameters update themselves every 6 h. AI EVOLUTION SABHA asks every configured AI for ideas, has them debate + vote, auto-applies the safe winner (tuning / lesson) and saves code-level ideas honestly to the roadmap (app cannot rewrite or push its own code — code updates come from GitHub).</div>`;
+          <div class="tr-note" style="margin-top:4px">Data, caches, instrument lists, scan universe, AI models, AI lessons and trading parameters update themselves every 6 h. AI EVOLUTION SABHA asks every configured AI for ideas, has them debate + vote, auto-applies the safe winner (tuning / lesson) and saves code-level ideas honestly to the roadmap (app cannot rewrite or push its own code — code updates come from GitHub).</div>`);
       } else {
         ai.textContent = 'Auto-update: data, caches, AI models, AI lessons and trading parameters refresh themselves automatically every 6 hours. AI EVOLUTION SABHA asks every configured AI for ideas, has them debate + vote, and auto-applies the safe winner (full panel in AI BRAIN).';
       }
@@ -953,16 +1059,16 @@
     const msg = T.upxMsg ? `<div class="tr-note" style="margin-top:6px">${E(T.upxMsg)}</div>` : '';
     if (!k.configured) {
       if (!T.upxSetup) {
-        body.innerHTML = `
+        paint(body, `
           <div class="tr-note"><b>Zerodha Kite</b> — click <b>CONNECT KITE</b> → Kite's own login page opens → log in there with your Zerodha ID / password / TOTP → you come straight back here connected. This app never sees or stores your password or TOTP.</div>
           <div class="tr-actions" style="margin-top:8px">
             <button class="tr-btn" id="trUpxConnect" type="button">CONNECT KITE</button>
           </div>
           <div class="tr-note" style="margin-top:5px">Redirect URL for this site (paste it in your Kite app): <code>${E((k.redirectUrl || (location.origin + '/api/kite/callback')))}</code> <button class="tr-mini" type="button" data-copy-redir="/api/kite/callback">COPY</button> · <a href="https://developers.kite.trade" target="_blank" rel="noopener">OPEN KITE APP CONSOLE ↗</a></div>
-          <div class="tr-note" style="margin-top:5px">First time only: Kite needs a one-time API key from <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> (Kite Connect subscription). CONNECT will ask for it once. No API can connect with only a login ID / password — the broker's API key is required.</div>${msg}`;
+          <div class="tr-note" style="margin-top:5px">First time only: Kite needs a one-time API key from <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> (Kite Connect subscription). CONNECT will ask for it once. No API can connect with only a login ID / password — the broker's API key is required.</div>${msg}`);
         return;
       }
-      body.innerHTML = `
+      paint(body, `
         <div class="tr-note">
           <b>One-time setup (2 min):</b> paste your own Zerodha Kite API key &amp; secret from <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> (Kite Connect subscription needed).
           Then press <b>SAVE &amp; CONNECT</b> — Kite's own login page opens, you log in there, and you come straight back here connected.
@@ -980,11 +1086,11 @@
         <div class="tr-actions" style="margin-top:8px">
           <button class="tr-btn" id="trUpxSave" type="button">SAVE &amp; CONNECT TO KITE</button>
           <button class="tr-btn ghost" id="trUpxBack" type="button">BACK</button>
-        </div>${msg}`;
+        </div>${msg}`);
       return;
     }
     if (!live) {
-      body.innerHTML = `
+      paint(body, `
         <div class="tr-note">
           <b>Kite is linked.</b> Press <b>CONNECT KITE</b> → Kite's own login page opens → enter your Zerodha user id / password / TOTP there → you come straight back here connected.
           This app never sees or stores your password or TOTP. A fresh login is needed once a day (Kite tokens expire every morning).
@@ -998,7 +1104,7 @@
             <label>Access token<input id="trUpxToken" type="password" autocomplete="off" placeholder="Kite access token"></label>
             <label>&nbsp;<button class="tr-btn ghost" id="trUpxTokenSave" type="button">SAVE TOKEN</button></label>
           </div>
-        </details>${msg}`;
+        </details>${msg}`);
       return;
     }
     const funds = f ? `<div class="tr-funds" style="margin-top:7px">
@@ -1016,7 +1122,7 @@
         ? `<div class="tr-note" style="margin-top:6px"><span class="tr-pill on">AI TRADING USES KITE</span></div>`
         : `<div class="tr-actions" style="margin-top:6px"><button class="tr-btn ghost" id="trUpxUse" type="button">USE KITE FOR AI TRADING</button></div>`)
       : '';
-    body.innerHTML = `
+    paint(body, `
       <div class="tr-note">Connected as <b>${E(k.userName || k.userId || 'Kite user')}</b>. Orders go to your own Zerodha account; money stays with Zerodha.</div>
       ${funds}
       <div class="tr-day-f" style="margin-top:7px">
@@ -1030,7 +1136,7 @@
       <div class="tr-actions" style="margin-top:8px">
         <button class="tr-btn ghost" id="trUpxRefresh" type="button">REFRESH FUNDS</button>
         <button class="tr-btn stop" id="trUpxLogout" type="button">DISCONNECT</button>
-      </div>${msg}`;
+      </div>${msg}`);
   }
 
   function renderUpx2() {
@@ -1044,16 +1150,16 @@
     const msg = T.upx2Msg ? `<div class="tr-note" style="margin-top:6px">${E(T.upx2Msg)}</div>` : '';
     if (!k.configured) {
       if (!T.upx2Setup) {
-        body.innerHTML = `
+        paint(body, `
           <div class="tr-note"><b>Upstox</b> — click <b>CONNECT UPSTOX</b> → Upstox's own login page opens → log in there with your Upstox mobile / user id, PIN and TOTP → you come straight back here connected. This app never sees or stores your password, PIN or TOTP.</div>
           <div class="tr-actions" style="margin-top:8px">
             <button class="tr-btn" id="trUpx2Connect" type="button">CONNECT UPSTOX</button>
           </div>
           <div class="tr-note" style="margin-top:5px">Redirect URL for this site (paste it in your Upstox app): <code>${E((k.redirectUrl || (location.origin + '/api/upstox/callback')))}</code> <button class="tr-mini" type="button" data-copy-redir="/api/upstox/callback">COPY</button> · <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">OPEN UPSTOX APP CONSOLE ↗</a></div>
-          <div class="tr-note" style="margin-top:5px">First time only: Upstox needs a one-time API key from <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> (free app). CONNECT will ask for it once. No API can connect with only a login ID / password — the broker's API key is required.</div>${msg}`;
+          <div class="tr-note" style="margin-top:5px">First time only: Upstox needs a one-time API key from <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> (free app). CONNECT will ask for it once. No API can connect with only a login ID / password — the broker's API key is required.</div>${msg}`);
         return;
       }
-      body.innerHTML = `
+      paint(body, `
         <div class="tr-note">
           <b>One-time setup (2 min):</b> paste your own Upstox API key &amp; secret from <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> (free app).
           Then press <b>SAVE &amp; CONNECT</b> — Upstox's own login page opens, you log in there, and you come straight back here connected.
@@ -1071,11 +1177,11 @@
         <div class="tr-actions" style="margin-top:8px">
           <button class="tr-btn" id="trUpx2Save" type="button">SAVE &amp; CONNECT TO UPSTOX</button>
           <button class="tr-btn ghost" id="trUpx2Back" type="button">BACK</button>
-        </div>${msg}`;
+        </div>${msg}`);
       return;
     }
     if (!live) {
-      body.innerHTML = `
+      paint(body, `
         <div class="tr-note">
           <b>Upstox is linked.</b> Press <b>CONNECT UPSTOX</b> → Upstox's own login page opens → enter your Upstox mobile / user id, PIN and TOTP there → you come straight back here connected.
           This app never sees or stores your password, PIN or TOTP. A fresh login is needed once a day (Upstox tokens expire every morning around 3:30 AM IST).
@@ -1089,7 +1195,7 @@
             <label>Access token<input id="trUpx2Token" type="password" autocomplete="off" placeholder="Upstox access token"></label>
             <label>&nbsp;<button class="tr-btn ghost" id="trUpx2TokenSave" type="button">SAVE TOKEN</button></label>
           </div>
-        </details>${msg}`;
+        </details>${msg}`);
       return;
     }
     const funds = f ? `<div class="tr-funds" style="margin-top:7px">
@@ -1107,7 +1213,7 @@
         ? `<div class="tr-note" style="margin-top:6px"><span class="tr-pill on">AI TRADING USES UPSTOX</span></div>`
         : `<div class="tr-actions" style="margin-top:6px"><button class="tr-btn ghost" id="trUpx2Use" type="button">USE UPSTOX FOR AI TRADING</button></div>`)
       : '';
-    body.innerHTML = `
+    paint(body, `
       <div class="tr-note">Connected as <b>${E(k.userName || k.userId || 'Upstox user')}</b>. Orders go to your own Upstox account; money stays with Upstox. Deposits and withdrawals happen inside Upstox / your bank — this app never holds funds.</div>
       ${funds}
       <div class="tr-day-f" style="margin-top:7px">
@@ -1121,7 +1227,7 @@
       <div class="tr-actions" style="margin-top:8px">
         <button class="tr-btn ghost" id="trUpx2Refresh" type="button">REFRESH FUNDS</button>
         <button class="tr-btn stop" id="trUpx2Logout" type="button">DISCONNECT</button>
-      </div>${msg}`;
+      </div>${msg}`);
   }
 
   const BROKER_DIR = [
@@ -1162,9 +1268,9 @@
       }
       return `<div class="tr-log-row"><time>NO API</time><span><b>${E(b.name)}</b> — not integrated (no public trading API for this app) · <a class="tr-mini" href="${E(b.url)}" target="_blank" rel="noopener">OFFICIAL SITE</a></span></div>`;
     }).join('');
-    body.innerHTML = `<div class="tr-note"><b>How connecting works:</b> 1) one-time API key from the broker's developer page (Kite: <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> — subscription needed; Upstox: <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> — free) → 2) press <b>CONNECT</b> → the broker's own login page opens → log in there with your password / PIN / TOTP → 3) you come straight back here connected; funds, positions and AI trading start showing automatically. This app never sees your broker password / PIN / TOTP.</div>
+    paint(body, `<div class="tr-note"><b>How connecting works:</b> 1) one-time API key from the broker's developer page (Kite: <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> — subscription needed; Upstox: <a href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener">account.upstox.com/developer/apps</a> — free) → 2) press <b>CONNECT</b> → the broker's own login page opens → log in there with your password / PIN / TOTP → 3) you come straight back here connected; funds, positions and AI trading start showing automatically. This app never sees your broker password / PIN / TOTP.</div>
       <div class="tr-note" style="margin-top:5px"><b>Only Zerodha Kite and Upstox are integrated right now.</b> Other brokers are listed for reference — they either have no public trading API or need a separate integration that is not built yet. No fake CONNECT button.</div>
-      <div class="tr-log" style="margin-top:7px">${rows}</div>`;
+      <div class="tr-log" style="margin-top:7px">${rows}</div>`);
   }
 
   /* AI TRADING FUNDS — the owner chooses how much of the broker cash the AI
@@ -1189,14 +1295,14 @@
     if (body.dataset.sig === sig) return;
     body.dataset.sig = sig;
     if (!broker) {
-      body.innerHTML = `<div class="tr-note"><b>No broker connected yet.</b> The AI is running in <b>SIGNAL mode</b> (analysis only, no real order). Connect Zerodha Kite or Upstox above — after connecting, your broker cash appears here and you can choose how much of it the AI may use (for example ₹10,000 / ₹20,000 / ₹30,000 out of ₹1,00,000).</div>
-        <div class="tr-funds" style="margin-top:7px"><div><span>Signal capital now</span><b>${money(cap)}</b></div><div><span>Mode</span><b>SIGNAL ONLY</b></div></div>`;
+      paint(body, `<div class="tr-note"><b>No broker connected yet.</b> The AI is running in <b>SIGNAL mode</b> (analysis only, no real order). Connect Zerodha Kite or Upstox above — after connecting, your broker cash appears here and you can choose how much of it the AI may use (for example ₹10,000 / ₹20,000 / ₹30,000 out of ₹1,00,000).</div>
+        <div class="tr-funds" style="margin-top:7px"><div><span>Signal capital now</span><b>${money(cap)}</b></div><div><span>Mode</span><b>SIGNAL ONLY</b></div></div>`);
       return;
     }
     const pct = cash && cash > 0 ? Math.round((cap / cash) * 1000) / 10 : null;
     const quick = [10000, 20000, 30000, 50000].map(v => `<button type="button" class="tr-mini${Math.abs(cap - v) < 1 ? ' on' : ''}" data-funds="${v}">₹${v.toLocaleString('en-IN')}</button>`).join('');
     const allBtn = cash ? `<button type="button" class="tr-mini${Math.abs(cap - cash) < 1 ? ' on' : ''}" data-funds="all">ALL (${money(cash)})</button>` : '';
-    body.innerHTML = `<div class="tr-funds">
+    paint(body, `<div class="tr-funds">
         <div><span>${E(label)} cash available</span><b>${cash != null ? money(cash) : '…'}</b></div>
         <div><span>AI limit now</span><b>${money(cap)}</b></div>
         <div><span>Share of cash</span><b>${pct != null ? pct + '%' : '—'}</b></div>
@@ -1208,7 +1314,7 @@
         <label>Custom amount (₹)<input id="trFundsAmt" type="number" min="500" step="500" inputmode="numeric" placeholder="e.g. 20000" value="${E(T.fundsAmt || '')}"></label>
         <label>&nbsp;<button class="tr-btn" id="trFundsSet" type="button">SET AI LIMIT</button></label>
       </div>
-      <div class="tr-note" id="trFundsMsg" style="margin-top:5px">${T.fundsMsg ? E(T.fundsMsg) : (a.on ? 'AI TRADE is ON — new entries will use this limit.' : 'Set the limit, then press AI TRADE ON.')}</div>`;
+      <div class="tr-note" id="trFundsMsg" style="margin-top:5px">${T.fundsMsg ? E(T.fundsMsg) : (a.on ? 'AI TRADE is ON — new entries will use this limit.' : 'Set the limit, then press AI TRADE ON.')}</div>`);
   }
 
   function cryptoSpark(arr, up, w, h) {
@@ -1246,9 +1352,9 @@
     const msg = T.cryptoMsg ? `<div class="tr-note" style="margin-top:6px">${E(T.cryptoMsg)}</div>` : '';
     if (!coins.length) {
       const na = (T.cryptoAuto && Array.isArray(T.cryptoAuto.ai) && T.cryptoAuto.ai.length) ? T.cryptoAuto.ai : ((T.brain && Array.isArray(T.brain.ai)) ? T.brain.ai : []);
-      body.innerHTML = `<div class="tr-empty">Loading crypto prices…</div>
+      paint(body, `<div class="tr-empty">Loading crypto prices…</div>
         <div class="br-sec">CRYPTO AI SABHA · EVERY AI BY NAME</div>
-        <div class="br-chips">${aiRosterChips(na)}</div>${msg}`;
+        <div class="br-chips">${aiRosterChips(na)}</div>${msg}`);
       return;
     }
     const sort = T.cryptoSort || 'cap';
@@ -1389,7 +1495,7 @@
       })()}
     </div>`;
     const log = (auto.log || []).slice(-3).reverse().map(l => `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('');
-    body.innerHTML = `
+    paint(body, `
       <div class="cr-top">
         <div class="cr-mood"><b>${coins.length}</b> coins · <span class="up">${upN} up</span> · <span class="down">${dnN} down</span>${top ? ` · top <b>${E(top.short)}</b> <span class="${(top.changePct || 0) >= 0 ? 'up' : 'down'}">${(top.changePct || 0) > 0 ? '+' : ''}${Number(top.changePct || 0).toFixed(2)}%</span>` : ''}</div>
         <button class="tr-btn ${auto.on ? 'stop' : ''}" id="trCryptoAuto" type="button">${auto.on ? 'CRYPTO AUTO ON ✓' : 'CRYPTO AUTO ON'}</button>
@@ -1426,7 +1532,7 @@
         <b>Honest limit:</b> crypto spot is legal in India via KYC exchanges (30% tax + 1% TDS).
         Crypto options/derivatives are <b>not permitted</b> for Indian residents under FEMA.
         This panel shows live prices + AI signals. To place <b>real spot orders</b>, connect your own exchange API key in <b>CRYPTO EXCHANGE · REAL SPOT</b> above.
-      </div>${msg}`;
+      </div>${msg}`);
   }
 
   /* Keep typed values and cursor position across live re-renders. */
@@ -1481,7 +1587,7 @@
       const psig = tk.seg + '|' + tk.product;
       if (pr.dataset.sig !== psig) {
         pr.dataset.sig = psig;
-        pr.innerHTML = prods.map(([v, l]) => `<button type="button" class="tr-mini${tk.product === v ? ' on' : ''}" data-tk-prod="${v}">${l}</button>`).join('');
+        paint(pr, prods.map(([v, l]) => `<button type="button" class="tr-mini${tk.product === v ? ' on' : ''}" data-tk-prod="${v}">${l}</button>`).join(''));
       }
     }
     document.querySelectorAll('#tkSideRow [data-tk-side]').forEach(b => {
@@ -1489,9 +1595,9 @@
       b.classList.toggle('sell', b.dataset.tkSide === 'SELL' && tk.side === 'SELL');
     });
     const bl = $('tkBrokerLine');
-    if (bl) bl.innerHTML = live
+    if (bl) paint(bl, live
       ? `Active broker: <b>${E(s.brokerLabel || s.broker)}</b> · market <b style="color:${s.marketOpen ? 'var(--grn)' : 'var(--org)'}">${s.marketOpen ? 'OPEN' : 'CLOSED'}</b>${(s.marketInfo && s.marketInfo.reason) ? ` <span style="color:var(--mut)">(${E(s.marketInfo.reason)})</span>` : ''}`
-      : 'Connect Kite or Upstox below to send real orders.';
+      : 'Connect Kite or Upstox below to send real orders.');
     const si = $('tkSearch');
     if (si) si.placeholder = tk.seg === 'OPT' ? 'Search option — RELIANCE 2500 CE, NIFTY 26000 PE…' : 'Search stock — RELIANCE, TCS, INFY, BSE…';
     const res = $('tkResults');
@@ -1499,8 +1605,8 @@
       const rsig = tk.resultsKey || '';
       if (res.dataset.sig !== rsig) {
         res.dataset.sig = rsig;
-        res.innerHTML = !tk.results.length ? '' : tk.results.map((r, i) =>
-          `<div class="tk-res" data-tk-i="${i}" role="button" tabindex="0"><b>${E(r.symbol)}</b><span class="ex">${E(r.exchange)}</span><span>${E(r.type === 'EQ' ? 'EQ' : r.type + ' ' + r.strike + ' · ' + r.expiry + ' · lot ' + r.lot)}</span></div>`).join('');
+        paint(res, !tk.results.length ? '' : tk.results.map((r, i) =>
+          `<div class="tk-res" data-tk-i="${i}" role="button" tabindex="0"><b>${E(r.symbol)}</b><span class="ex">${E(r.exchange)}</span><span>${E(r.type === 'EQ' ? 'EQ' : r.type + ' ' + r.strike + ' · ' + r.expiry + ' · lot ' + r.lot)}</span></div>`).join(''));
       }
     }
     const sel = $('tkSel');
@@ -1508,9 +1614,9 @@
       const ssig = tk.sel ? JSON.stringify(tk.sel) : '';
       if (sel.dataset.sig !== ssig) {
         sel.dataset.sig = ssig;
-        sel.innerHTML = tk.sel
+        paint(sel, tk.sel
           ? `<div class="tk-sel"><b>${E(tk.sel.symbol)}</b> <span class="ex">${E(tk.sel.exchange)}</span> <span class="tr-pill">${E(tk.sel.type === 'EQ' ? 'EQUITY' : tk.sel.type + ' · ' + tk.sel.strike + ' · ' + tk.sel.expiry + ' · lot ' + tk.sel.lot)}</span> <button class="tr-mini" type="button" id="tkClearSel">CHANGE</button></div>`
-          : `<div class="tr-note" style="margin-top:5px">Search and pick a ${tk.seg === 'OPT' ? 'CE / PE option contract' : 'stock (NSE or BSE)'} above.</div>`;
+          : `<div class="tr-note" style="margin-top:5px">Search and pick a ${tk.seg === 'OPT' ? 'CE / PE option contract' : 'stock (NSE or BSE)'} above.</div>`);
       }
     }
     const ql = $('tkQtyLbl');
@@ -1529,9 +1635,9 @@
         : tk.otype === 'SL-M' ? (Number(tk.trigger) || 0) : (Number(tk.ltp) || 0);
       const est = qty > 0 && px > 0 ? qty * px : 0;
       const cap = Number(s.maxOrderValue) || 100000;
-      ll.innerHTML = tk.sel
+      paint(ll, tk.sel
         ? `<span>LTP <b>${tk.ltp != null ? '₹' + num(tk.ltp) : (tk.ltpErr ? '—' : '…')}</b></span><span>Qty <b>${qty > 0 ? qty : '—'}</b></span><span>Est. value <b style="color:${est > cap ? 'var(--red)' : 'var(--tx)'}">${est > 0 ? money(est) : '—'}</b></span>${tk.ltpErr && tk.ltp == null ? `<span style="color:var(--org)">${E(tk.ltpErr)}</span>` : ''}`
-        : `<span>Pick a contract to see live LTP and order value.</span>`;
+        : `<span>Pick a contract to see live LTP and order value.</span>`);
     }
     const capEl = $('tkCap');
     if (capEl) capEl.textContent = money(Number(s.maxOrderValue) || 100000);
@@ -1553,13 +1659,13 @@
       const rs = tk.err ? 'E:' + tk.err : (tk.result ? JSON.stringify(tk.result) : '');
       if (rr.dataset.sig !== rs) {
         rr.dataset.sig = rs;
-        if (tk.err) rr.innerHTML = `<div class="tr-note" style="margin-top:7px;color:var(--red)"><b>Order not sent:</b> ${E(tk.err)}</div>`;
+        if (tk.err) paint(rr, `<div class="tr-note" style="margin-top:7px;color:var(--red)"><b>Order not sent:</b> ${E(tk.err)}</div>`);
         else if (tk.result) {
           const r = tk.result, f = r.fill || {};
           const stt = f.status || 'SENT';
           const ok = !/REJECTED|CANCELLED/i.test(stt);
-          rr.innerHTML = `<div class="tr-note" style="margin-top:7px;color:${ok ? 'var(--grn)' : 'var(--red)'}"><b>${E(r.brokerLabel || r.broker || 'Broker')} order ${E((r.order && r.order.orderId) || '')} → ${E(stt)}</b>${f.filled ? ' · filled ' + f.filled : ''}${f.average ? ' @ ₹' + num(f.average) : ''}${f.message ? ' · ' + E(f.message) : ''}</div>`;
-        } else rr.innerHTML = '';
+          paint(rr, `<div class="tr-note" style="margin-top:7px;color:${ok ? 'var(--grn)' : 'var(--red)'}"><b>${E(r.brokerLabel || r.broker || 'Broker')} order ${E((r.order && r.order.orderId) || '')} → ${E(stt)}</b>${f.filled ? ' · filled ' + f.filled : ''}${f.average ? ' @ ₹' + num(f.average) : ''}${f.message ? ' · ' + E(f.message) : ''}</div>`);
+        } else paint(rr, '');
       }
     }
   }
@@ -1672,7 +1778,7 @@
     const el = $('cxLivePx');
     if (!el) return;
     const lp = cxLivePrice();
-    el.innerHTML = lp.price != null ? `Live ${E(lp.coin)} ≈ <b>${cryptoPx(lp.price)}</b>` : '';
+    paint(el, lp.price != null ? `Live ${E(lp.coin)} ≈ <b>${cryptoPx(lp.price)}</b>` : '');
   }
 
   function renderCryptoEx() {
@@ -1748,7 +1854,7 @@
         <div class="tr-note" style="margin-top:5px">When ON, each AI BUY signal on the top 120 coins places a real spot market buy of ${E(st.quoteLabel)}${E(st.tradeQuote)} on ${E(st.label)}, and sells automatically on target / stop / trail. SELL signals without a holding stay analysis-only (spot cannot short).</div>
         <div class="tr-h" style="margin-top:10px">MANUAL SPOT ORDER <span class="sp"></span><em>real order on ${E(st.label)}</em></div>
         <div class="tr-auto-grid" style="margin-top:6px">
-          <label>Coin (e.g. BTC, ETH, SOL)<input id="cxCoin" autocomplete="off" placeholder="BTC" value="BTC"></label>
+          <label>Coin (e.g. BTC, ETH, SOL)<input id="cxCoin" autocomplete="off" placeholder="BTC" value="${E(T.cxCoin || 'BTC')}"></label>
           <label>Order type<select id="cxType"><option value="MARKET"${T.cxType === 'MARKET' ? ' selected' : ''}>MARKET</option><option value="LIMIT"${T.cxType === 'LIMIT' ? ' selected' : ''}>LIMIT</option></select></label>
         </div>
         <div class="tk-row" style="margin-top:6px">
@@ -1778,7 +1884,7 @@
     html += `${recent.length ? `<div class="tr-log" style="margin-top:7px">${recent.map(r => `<div class="tr-log-row"><time>${tm(r.at)}</time><span>${E(r.side)} ${E(r.coin)} · ${E(r.status)} · ${E(r.filledQty || 0)} ${E(r.coin)}${r.avgPrice ? ' @ ' + num(r.avgPrice, 6) : ''} · ${E(r.label || '')}</span></div>`).join('')}</div>` : ''}
       ${log.length ? `<div class="tr-log" style="margin-top:6px">${log.map(l => `<div class="tr-log-row"><time>${tm(l.at)}</time><span>${E(l.text)}</span></div>`).join('')}</div>` : ''}
       <div class="tr-note" style="margin-top:8px"><b>Honest limit:</b> ${E(st.note || 'Your own exchange account, SPOT only. No futures, options or leverage. Money stays on the exchange — this app never holds funds. Crypto gains: 30% tax + 1% TDS.')}</div>`;
-    body.innerHTML = html;
+    paint(body, html);
     restoreInputs(body, snap);
     updateCxLivePx();
   }
@@ -1933,7 +2039,7 @@
         const pill = p.configured ? '<span class="tr-pill on">READY</span>' : '<span class="tr-pill off">NO KEY</span>';
         return `<div class="br-vote"><b>${E(p.label || p.name)}</b>${pill}<em>${p.configured ? E(p.model || '') : 'no key — add one on /aisetup (free: Gemini, Groq, OpenRouter)'}</em></div>`;
       }).join('');
-      body.innerHTML = `<div class="tr-empty">The AI is waiting for the first market scan. It scans NSE + BSE automatically every 45 seconds during market hours (pre-market from 8:00 IST).</div>
+      paint(body, `<div class="tr-empty">The AI is waiting for the first market scan. It scans NSE + BSE automatically every 45 seconds during market hours (pre-market from 8:00 IST).</div>
         <div class="br-sec">AI SABHA — EVERY AI BY NAME <small>${noAiCfg ? noAiCfg + ' AI connected' : 'no AI keys'}</small></div>
         <div class="br-chips" style="margin-bottom:5px">${aiRosterChips(noAiList)}</div>
         <div class="br-votes">${noRoster || '<div class="tr-empty">AI list loading…</div>'}</div>
@@ -1941,7 +2047,7 @@
         <div class="tr-actions" style="margin-bottom:6px"><button class="tr-btn ghost" id="trAiDebate" type="button"${noCan && !T.aiDebateBusy ? '' : ' disabled'}>${T.aiDebateBusy ? 'AI SABHA DEBATING…' : 'ASK ALL AIs NOW · STOCK DEBATE'}</button></div>
         ${noDb ? aiDebateBody(noDb) : `<div class="tr-note">${noAiCfg ? 'Waiting for the market scan - the AI SABHA debate will start soon.' : 'First add an AI key on /aisetup (free: Gemini, Groq, OpenRouter).'}</div>`}
         ${aiEvolutionBlock(noAiList, T.selfUpd, noCan)}
-        <div class="tr-note" style="margin-top:7px">Engine: EMA 9/20/50/200 · Supertrend · MACD · RSI · Stochastic · Bollinger · ADX · ATR · OBV · volume surge · 20-bar breakout · 52-week high/low · relative strength vs NIFTY · candlestick patterns (hammer, engulfing, marubozu, stars) · news sentiment · sector strength · market regime · Vishwajeet model · backtest · learning from closed trades.</div>`;
+        <div class="tr-note" style="margin-top:7px">Engine: EMA 9/20/50/200 · Supertrend · MACD · RSI · Stochastic · Bollinger · ADX · ATR · OBV · volume surge · 20-bar breakout · 52-week high/low · relative strength vs NIFTY · candlestick patterns (hammer, engulfing, marubozu, stars) · news sentiment · sector strength · market regime · Vishwajeet model · backtest · learning from closed trades.</div>`);
       return;
     }
     const ai = top.ai || {};
@@ -2052,7 +2158,7 @@
       </div>
       ${db ? aiDebateBody(db) : `<div class="tr-note">No AI SABHA debate saved yet. ${aiCfg.length ? aiCfg.length + ' AI(s) connected - press the button or turn AI TRADE ON.' : 'First add an AI key on /aisetup (free: Gemini, Groq, OpenRouter).'}</div>`}`;
     const noAiBanner = aiCfg.length ? '' : `<div class="tr-warn" style="margin-bottom:7px"><b>NO AI KEYS:</b> no AI (GPT / Claude / Gemini / Grok / Llama) is voting right now - only the built-in quant engine is running. <a class="tr-mini" href="/aisetup" target="_blank" rel="noopener">ADD AI KEY (FREE) →</a></div>`;
-    body.innerHTML = `
+    paint(body, `
       ${noAiBanner}
       <div class="br-top">
         <div class="br-pick">
@@ -2085,7 +2191,7 @@
       <div class="br-sec">AI VOTES ON THIS PICK</div>
       ${voteBlock}
       <div class="tr-note" style="margin-top:8px">${E(aiLine)}</div>
-      <div class="tr-note" style="margin-top:5px"><b>Honest limit:</b> this is analysis, not a guarantee. Even a perfect-looking setup can fail — the stop-loss and the daily loss cap protect the capital.</div>`;
+      <div class="tr-note" style="margin-top:5px"><b>Honest limit:</b> this is analysis, not a guarantee. Even a perfect-looking setup can fail — the stop-loss and the daily loss cap protect the capital.</div>`);
   }
 
   /* ====================================================================
@@ -2135,20 +2241,20 @@
     if (!panel) return;
     const openBtn = $('trStmtOpen');
     if (openBtn) openBtn.textContent = T.stmtOpen ? '▤ STATEMENT ▲' : '▤ STATEMENT ▼';
-    if (!T.auth || !T.auth.authenticated || !T.reauthed) { panel.innerHTML = ''; panel.dataset.sig = ''; panel.style.display = 'none'; return; }
+    if (!T.auth || !T.auth.authenticated || !T.reauthed) { paint(panel, ''); panel.dataset.sig = ''; panel.style.display = 'none'; return; }
     if (!T.stmtOpen) { panel.style.display = 'none'; panel.dataset.sig = ''; return; }
     panel.style.display = '';
     if (!T.stmtKind) {
       if (panel.dataset.sig === 'chooser') return;
       panel.dataset.sig = 'chooser';
-      panel.innerHTML = `<div class="tr-stmt-choose">
+      paint(panel, `<div class="tr-stmt-choose">
           <div class="tr-stmt-choose-h">WHICH STATEMENT DO YOU WANT? · 6-YEAR RECORD</div>
           <div class="tr-stmt-choose-btns">
             <button class="tr-stmt-choice" type="button" data-stmt-kind="stock"><b>STOCK MARKET STATEMENT</b><span>Stock + option · 6 years · buy/sell price, qty, lots, P&amp;L, holding</span></button>
             <button class="tr-stmt-choice crypto" type="button" data-stmt-kind="crypto"><b>CRYPTO CURRENCY STATEMENT</b><span>Crypto spot · 6 years · coin qty, $ and ₹ P&amp;L, holding</span></button>
           </div>
           <div class="tr-note" style="margin-top:6px">Click one → choose period (1 day / 7 days / 30 days / 1 year / 6 years or custom dates) → download PDF or Excel.</div>
-        </div>`;
+        </div>`);
       return;
     }
     const kind = T.stmtKind;
@@ -2180,8 +2286,8 @@
         </div>
         <div class="tr-note" style="margin-top:3px">PDF: the print window opens → choose <b>Save as PDF</b> as destination. Excel: a CSV file downloads that opens in Excel.</div>
       </div>`;
-    if (s.err) { panel.innerHTML = controls + `<div class="tr-note" style="margin-top:6px;color:var(--red)">Statement: ${E(s.err)}</div>`; return; }
-    if (!d) { panel.innerHTML = controls + `<div class="tr-empty" style="margin-top:6px">Loading statement…</div>`; return; }
+    if (s.err) { paint(panel, controls + `<div class="tr-note" style="margin-top:6px;color:var(--red)">Statement: ${E(s.err)}</div>`); return; }
+    if (!d) { paint(panel, controls + `<div class="tr-empty" style="margin-top:6px">Loading statement…</div>`); return; }
     const sum = d.summary || {};
     const badge = m => m === 'CRYPTO' ? '<span class="tr-mk cr">CRYPTO</span>' : m === 'OPTION' ? '<span class="tr-mk op">OPTION</span>' : '<span class="tr-mk st">STOCK</span>';
     const pxTxt = (v, m) => v == null || !isFinite(v) ? '—' : (m === 'CRYPTO' ? '$' : '₹') + num(v, m === 'CRYPTO' ? 4 : 2);
@@ -2248,8 +2354,8 @@
     const note = isCrypto
       ? `<b>Saved record:</b> ${E(d.note || '')}<br><b>Honest limit:</b> this is the separate CRYPTO statement (stock trades are in the Stock Market Statement). The permanent record starts from today onward — no old history is invented. Crypto ₹ = USD × 88. SIGNAL = analysis only (no real coin bought); REAL = spot order placed on your own exchange. Not a bank statement or exchange contract note.`
       : `<b>Saved record:</b> ${E(d.note || '')}<br><b>Honest limit:</b> this is the separate STOCK MARKET statement (stock + option; crypto trades are in the Crypto Currency Statement). The permanent record starts from today onward — no old history is invented. SIGNAL = analysis only (no order sent); REAL = order placed in your own broker account. Not a bank statement or broker contract note.`;
-    panel.innerHTML = `${controls}${sumCards}${openSec}${fundsSec}${daySec}
-      <div class="tr-note" style="margin-top:7px">${note}</div>`;
+    paint(panel, `${controls}${sumCards}${openSec}${fundsSec}${daySec}
+      <div class="tr-note" style="margin-top:7px">${note}</div>`);
   }
 
   function render() { renderAuth(); renderGate(); renderCC(); renderPicks(); renderMain(); renderDesk(); renderUpx(); renderUpx2(); renderBrokers(); renderFunds(); renderTicket(); renderCryptoEx(); renderBrain(); renderCrypto(); renderLog(); renderStmt(); }
@@ -2352,7 +2458,7 @@
       const sp = Number(cb.stocksInr) || 0;
       const cp = Number(cb.cryptoInr) || 0;
       const cls = v => v >= 0 ? 'up' : 'down';
-      pnl.innerHTML = `
+      paint(pnl, `
         <div class="tr-cc-cell main ${cls(tot)}"><em>TODAY · ALL MARKETS</em><b>${rs(tot)}</b><span>stock+option ${rs(sp)} · crypto ${rs(cp)}</span></div>
         <div class="tr-cc-cell"><em>OPEN POSITIONS</em><b>${(cb.openStocks || 0) + (cb.openCrypto || 0)}</b><span>${cb.openStocks || 0} stock · ${cb.openCrypto || 0} crypto</span></div>
         <div class="tr-cc-cell"><em>STOCK MODE</em><b>${c.stocks && c.stocks.liveEnabled ? String(c.stocks.broker || 'LIVE').toUpperCase() : 'SIGNAL'}</b><span>${(() => {
@@ -2361,7 +2467,7 @@
           if (mi && mi.reason) return 'market closed — ' + E(mi.reason.split('—')[0].trim());
           return 'market closed';
         })()}</span></div>
-        <div class="tr-cc-cell"><em>CRYPTO MODE</em><b>${c.crypto && c.crypto.real && c.crypto.real.enabled ? String(c.crypto.exchange || 'REAL').toUpperCase() : 'SIGNAL'}</b><span>${c.crypto && c.crypto.real && c.crypto.real.connected ? 'exchange connected' : 'exchange not connected'}</span></div>`;
+        <div class="tr-cc-cell"><em>CRYPTO MODE</em><b>${c.crypto && c.crypto.real && c.crypto.real.enabled ? String(c.crypto.exchange || 'REAL').toUpperCase() : 'SIGNAL'}</b><span>${c.crypto && c.crypto.real && c.crypto.real.connected ? 'exchange connected' : 'exchange not connected'}</span></div>`);
     }
     const pos = $('trCCPos');
     if (pos) {
@@ -2383,33 +2489,33 @@
           <span class="${(Number(o.pnlPct) || 0) >= 0 ? 'up' : 'down'}">${pc(o.pnlPct)}</span>
           <button class="tr-mini" type="button" data-cc-exit="crypto:">EXIT</button></div>`);
       }
-      pos.innerHTML = chips.length
+      paint(pos, chips.length
         ? '<div class="tr-cc-rows">' + chips.join('') + '</div>'
-        : '<div class="tr-note" style="margin:4px 0 0">No open position right now — the AI opens the next one when a clean setup passes every check.</div>';
+        : '<div class="tr-note" style="margin:4px 0 0">No open position right now — the AI opens the next one when a clean setup passes every check.</div>');
     }
     const missionEl = $('trCCMission');
     if (missionEl) {
       const m = c.mission;
       if (!m || !Array.isArray(m.steps)) {
-        missionEl.innerHTML = '<div class="tr-note" style="margin:4px 0 0">Mission timeline loads with the autonomous desk status — read-only on this screen until you unlock trading.</div>';
+        paint(missionEl, '<div class="tr-note" style="margin:4px 0 0">Mission timeline loads with the autonomous desk status — read-only on this screen until you unlock trading.</div>');
       } else {
         const stTxt = { done: 'DONE', active: 'ACTIVE', wait: 'WAIT' };
         const steps = m.steps.map((s, i) => `<div class="tr-mstep ${E(s.status || 'wait')}">
           <span class="tr-mstep-no">${i + 1}</span><em>${E(s.label || '')}</em><b>${E(stTxt[s.status] || String(s.status || '').toUpperCase())}</b>
           <p>${E(s.detail || '')}</p></div>`).join('');
-        missionEl.innerHTML = `<div class="tr-mission-head">
+        paint(missionEl, `<div class="tr-mission-head">
             <span class="tr-mission-phase">AI DESK NOW</span>
             <b>${E(m.phaseLabel || m.phase || '')}</b>
             <time>${E(m.timeIst || '')} IST</time>
             ${m.paused ? '<span class="tr-mission-warn">MASTER OFF — no new entries</span>' : '<span class="tr-mission-ok">AUTONOMOUS · ALWAYS ON</span>'}
           </div>
           <div class="tr-mission-steps">${steps}</div>
-          <div class="tr-mission-next"><em>NEXT</em><span>${E(m.next || '')}</span></div>`;
+          <div class="tr-mission-next"><em>NEXT</em><span>${E(m.next || '')}</span></div>`);
       }
     }
     const co = $('trCCCouncil');
     if (co && !(c.center || c.council)) {
-      co.innerHTML = '<div class="tr-cc-crow"><span class="tr-cc-clabel">AI COUNCIL</span><span>Unlock the trading tab to load the live AI council, brain health, market pulse and closed-trade edge.</span></div>';
+      paint(co, '<div class="tr-cc-crow"><span class="tr-cc-clabel">AI COUNCIL</span><span>Unlock the trading tab to load the live AI council, brain health, market pulse and closed-trade edge.</span></div>');
     } else if (co) {
       const council = c.council || {};
       const live = council.live || [];
@@ -2430,7 +2536,7 @@
       }).join('') : (live.length ? live.map(x => `<span class="tr-ai-chip idle">${E(x.label)}<em>WAIT</em></span>`).join('') : '');
       const liveN = health ? health.live : (council.liveCount || 0);
       const coolN = health ? health.cooling : 0;
-      co.innerHTML = `
+      paint(co, `
         <div class="tr-cc-crow">
           <span class="tr-cc-clabel">AI COUNCIL</span>
           <b>${liveN} answering${coolN ? ' · ' + coolN + ' cooling' : ''}</b>
@@ -2441,7 +2547,7 @@
         ${e && e.n ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">EDGE · CLOSED</span><span><b>${e.winRate}% win rate</b> (${e.wins}W/${e.losses}L)</span><span>profit factor <b>${e.profitFactor != null ? e.profitFactor : '—'}</b></span><span>expectancy <b class="${e.expectancyPct >= 0 ? 'up' : 'down'}">${e.expectancyPct >= 0 ? '+' : ''}${e.expectancyPct}%</b>/trade</span><span>net <b class="${e.netPnl >= 0 ? 'up' : 'down'}">${rs(e.netPnl)}</b></span><span>avg win <b class="up">+${e.avgWinPct}%</b> · avg loss <b class="down">${e.avgLossPct}%</b>${e.maxLossStreak ? ' · max loss streak ' + e.maxLossStreak : ''}</span></div>` : '<div class="tr-cc-crow"><span class="tr-cc-clabel">EDGE · CLOSED</span><span>no closed trade yet — win rate, profit factor and expectancy appear after the first real exits (booked results only)</span></div>'}
         ${ls ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">LAST FULL SEARCH</span><span>${tm(ls.at)} · ${ls.best ? 'best: ' + E(ls.best.symbol) + ' ' + E(ls.best.decision === 'LONG' ? 'LONG' : 'SHORT') + (ls.best.conf != null ? ' (' + ls.best.conf + '%)' : '') : 'no clean candidate'}${(ls.bestSource === 'quant' || ls.available === false) ? ' · quant engine only (no AI vote on that search)' : ''}</span></div>` : ''}
         ${statNames.length ? `<div class="tr-cc-crow"><span class="tr-cc-clabel">ACCURACY</span>${statNames.map(s => `<span>${E((live.find(x => x.id === s.id) || {}).label || s.id)} <b class="${s.wr >= 50 ? 'up' : 'down'}">${s.wr}%</b> (${s.n})</span>`).join('')}</div>` : ''}
-        <div class="tr-note" style="margin-top:4px">Opinions only — no system guarantees profit. The stop-loss, daily loss cap and no-overnight rule always win. This app never holds your money.</div>`;
+        <div class="tr-note" style="margin-top:4px">Opinions only — no system guarantees profit. The stop-loss, daily loss cap and no-overnight rule always win. This app never holds your money.</div>`);
     }
     const jr = $('trCCJournal');
     if (jr) {
@@ -2457,7 +2563,7 @@
         const pctTxt = j.pct != null ? ` <span class="${Number(j.pct) >= 0 ? 'up' : 'down'}">${pc(j.pct)}</span>` : '';
         return `<div class="tr-jr-row"><span class="tr-jr-kind ${kcls}">${E(kl)}</span><time>${tm(j.at)}</time>${j.symbol ? `<b>${E(j.symbol)}</b>` : ''}${j.action ? `<span class="tr-jr-act">${E(j.action)}</span>` : ''}<span class="tr-jr-txt">${E(j.text || j.title || '')}${pctTxt}${pnlTxt}</span></div>`;
       }).join('');
-      jr.innerHTML = head + (rows ? `<div class="tr-jr-list">${rows}</div>` : '');
+      paint(jr, head + (rows ? `<div class="tr-jr-list">${rows}</div>` : ''));
     }
     const fl = $('trCCFlash');
     if (fl) fl.textContent = T.ccMsg || (!authed
@@ -2519,16 +2625,18 @@
         <div>${E(plan.brief || '')}</div>
         <div class="tr-note" style="margin-top:5px">${E(plan.disclaimer || 'AI opinions + quant rules only — no guarantee of profit. Safety rules always win.')}</div>
       </details>` : '';
-    body.innerHTML = `${meta}<div class="tr-pk-grid">
+    paint(body, `${meta}<div class="tr-pk-grid">
       <div class="tr-pk-col"><div class="tr-pk-h">STOCKS + OPTIONS · TOP 5 ${plan && plan.dataAt ? '<time>' + istTm(plan.dataAt) + ' IST</time>' : (p.scanAt ? '<time>' + istTm(p.scanAt) + ' IST</time>' : '')}</div>${stockRows}</div>
       <div class="tr-pk-col"><div class="tr-pk-h">CRYPTO SPOT · TOP 5 · 24x7 ${plan && plan.boardAt ? '<time>live ' + istTm(plan.boardAt) + ' IST</time>' : (p.boardAt ? '<time>live ' + istTm(p.boardAt) + ' IST</time>' : '')}</div>${cyRows}</div>
-    </div>${brief}`;
+    </div>${brief}`);
   }
 
 
 
   async function refresh(force) {
     if (!force && document.body.dataset.view !== 'trade') return;
+    if (T.refreshing) { T.refreshAgain = true; return; }
+    T.refreshing = true; T.refreshAgain = false;
     try { T.auth = await apiGet('/api/auth/status'); }
     catch (e) { T.auth = T.auth || { authenticated: false }; }
     const unlocked = !!(T.auth && T.auth.authenticated && T.reauthed);
@@ -2632,6 +2740,8 @@
       T.stmtOpen = false; T.stmtKind = '';
       T.tk.sel = null; T.tk.results = []; T.tk.resultsKey = ''; T.tk.result = null; T.tk.err = ''; T.tk.ltp = null; T.tk.ltpFor = '';
     }
+    T.refreshing = false;
+    if (T.refreshAgain) { T.refreshAgain = false; refresh(true); }
     render();
   }
 
@@ -3346,12 +3456,16 @@
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-view]');
     if (!el) return;
-    if ((el.dataset.view || '') !== 'trade') {
+    const view = el.dataset.view || '';
+    const inGateFlow = T.gateStep && T.gateStep !== 'trade';
+    if (view !== 'trade' && !inGateFlow) {
       T.reauthed = false; T.gateStep = 'login'; T.challenge = ''; T.gateChannels = null; T.gateNote = ''; T.oauth = null;
-    } else setTimeout(() => refresh(true), 150);
+    } else if (view === 'trade') setTimeout(() => refresh(true), 150);
   }, true);
   window.addEventListener('hashchange', () => {
-    if ((location.hash || '').replace('#', '') !== 'trade') {
+    const h = (location.hash || '').replace('#', '');
+    const inGateFlow = T.gateStep && T.gateStep !== 'trade';
+    if (h !== 'trade' && !inGateFlow) {
       T.reauthed = false; T.gateStep = 'login'; T.challenge = ''; T.gateChannels = null; T.gateNote = ''; T.oauth = null;
     }
   });

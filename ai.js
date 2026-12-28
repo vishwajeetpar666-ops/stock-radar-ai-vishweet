@@ -944,6 +944,8 @@ function evolvePrompt(ctx) {
     recent ? '- recent closed trades: ' + recent.slice(0, 220) : '- recent closed trades: none',
     lessons ? '- current lessons: ' + lessons.slice(0, 260) : '- current lessons: none yet',
     '- crypto auto: ' + (c.cryptoAutoOn ? 'ON' : 'OFF') + (c.cryptoOpen ? ' (a coin is open)' : '') + '; scan universe saved movers: ' + (Number(c.scanUniverse) || 0),
+    '- stock desk: ' + (Number(c.openStocks) || 0) + ' open position(s); last scan best: ' + String(c.lastScanBest || 'none') + '; recent scan: ' + String(c.scanNote || 'normal'),
+    '- if the desk has been sitting with 0 open positions and a win rate above 55%, a minConf near 80 is starving clean entries — consider lowering minConf toward 55-62 within the allowed bounds (never remove stop-loss, daily cap or other safety rules).',
     roadmap ? '- roadmap already saved (needs next code deploy — do not repeat these): ' + roadmap.slice(0, 240) : '',
     'Before answering, compare this app with world-class trading terminals and apps (TradingView, Zerodha Kite, Upstox, CoinDCX, Robinhood, Thinkorswim) and think about what the OTHER AIs in this council would each propose — pick the idea that would make the biggest real difference to UI/UX clarity or decision intelligence, not a cosmetic tweak.',
     'TASK: propose ONE concrete, useful improvement for the app. It can be:',

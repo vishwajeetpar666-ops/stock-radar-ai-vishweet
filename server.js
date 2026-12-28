@@ -6616,15 +6616,19 @@ async function autoTick() {
           if (secOpen) { autoLog('SKIP ' + pick.symbol + ' · sector ' + pick.sector.name + ' already open — diversifying into another sector.'); continue; }
         }
         if (!firstPick) firstPick = pick;
-        AUTO.recentPicks.push({ symbol: pick.symbol, at: Date.now() });
-        openSet.add(pick.symbol);
         // SHARED AI LIMIT: crypto open position also uses part of the same limit.
         const cryptoUsedInr = CRYPTO_AUTO.open ? (CRYPTO_AUTO.open.notionalCcy === 'INR' ? (Number(CRYPTO_AUTO.open.notional) || 0) : (Number(CRYPTO_AUTO.open.notional) || 0) * CRYPTO_USD_INR) : 0;
         const stockBudget = Math.max(0, (Number(AUTO.capital) || 0) - cryptoUsedInr);
         const slotCap = AUTO.basket ? Math.max(100, stockBudget / maxOpen) : stockBudget;
         const beforeN = (AUTO.positions || []).length;
         await autoOpenSignal(pick, slotCap);
+        // v224 FIX: only mark a symbol as "recently traded" when a position was
+        // actually opened. Previously every rejected/skipped candidate was pushed
+        // into the 24h no-repeat list, burning the whole scan universe without a
+        // single order — the real cause of "market open but no trades".
         if ((AUTO.positions || []).length > beforeN) {
+          AUTO.recentPicks.push({ symbol: pick.symbol, at: Date.now() });
+          openSet.add(pick.symbol);
           opened++;
           if (AUTO.tradesClosed > 0) {
             autoLog('ROTATION ENTRY: freed slot → ' + pick.symbol + ' ' + pick.decision + ' (entry #' + AUTO.signalsToday + ' today, ' + AUTO.tradesClosed + ' trade(s) already closed).');
@@ -9364,6 +9368,9 @@ async function selfEvolve() {
       cryptoAutoOn: !!CRYPTO_AUTO.on,
       cryptoOpen: !!(CRYPTO_AUTO.open && CRYPTO_AUTO.open.short),
       scanUniverse: (SCAN_UNI.symbols || []).length,
+      openStocks: (AUTO.positions || []).length,
+      lastScanBest: (AUTO.lastScan && AUTO.lastScan.best) || (LAST_AI_SEARCH && LAST_AI_SEARCH.best ? LAST_AI_SEARCH.best.symbol : 'none'),
+      scanNote: (AUTO.log || []).slice(-3).map(l => String(l.text || '').slice(0, 120)).join(' | '),
       lastVersion: SELF.lastSha || '',
       roadmap: (EVOLVE.roadmap || []).slice(-5).map(r => String(r.title || '')).filter(Boolean),
       aiCount: AI.available().filter(p => p.configured).reduce((a, p) => a + (Number(p.voters) || 1), 0)
