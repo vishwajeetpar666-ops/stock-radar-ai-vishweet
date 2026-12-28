@@ -9403,7 +9403,7 @@ async function selfEvolve() {
     }
     let applied = { runtime: false, kind: 'roadmap', changed: [], text: '' };
     const unsafe = !!w.unsafe;
-    const CODE_AREAS = ['ui', 'speed', 'data', 'other', 'architecture', 'code', 'frontend', 'backend'];
+    const CODE_AREAS = ['ui', 'ux', 'uiux', 'speed', 'data', 'other', 'architecture', 'code', 'frontend', 'backend'];
     const codeish = CODE_AREAS.includes(String(w.area || '').toLowerCase()) ||
       /\b(button|header|top bar|ui|screen|page|layout|css|html|cache|database|api endpoint|code|deploy|refactor|library|package|websocket|latency)\b/i.test(String(w.change || '') + ' ' + String(w.title || ''));
     if (!unsafe && w.risk !== 'high' && !codeish) {
@@ -9749,7 +9749,7 @@ function selfStatus() {
       roadmap: (EVOLVE.roadmap || []).slice(-15), last: EVOLVE.last,
       history: (EVOLVE.history || []).slice(-6), lastError: EVOLVE.lastError,
       canRun: AI.available().some(p => p.configured),
-      note: 'AI EVOLUTION SABHA: every configured AI proposes one improvement idea, all AIs debate + vote (accuracy-weighted), the winner auto-applies at runtime when safe (tuning parameters within hard bounds and/or a lesson injected into every AI prompt). Code-level ideas are saved to the roadmap for the next code deploy — the app cannot rewrite or push its own code by itself. Safety rules (stop-loss, daily loss cap, no leverage/derivatives/options selling, no guaranteed profit) are never applied even if an AI proposes breaking them.'
+      note: 'AI EVOLUTION SABHA: every configured AI proposes one improvement idea (after comparing the app with world-class trading apps and what the other AIs would suggest), all AIs debate + vote (accuracy-weighted), the winner auto-applies at runtime when safe (tuning parameters within hard bounds and/or a lesson injected into every AI prompt). Code/UI/UX ideas are saved to the roadmap and picked up by the scheduled release agent, which implements + tests + deploys them — the server process itself cannot rewrite or push its own code. Safety rules (stop-loss, daily loss cap, no leverage/derivatives/options selling, no guaranteed profit) are never applied even if an AI proposes breaking them.'
     },
     aiWork: aiWorkStatus(),
     aiWorkScheduler: {

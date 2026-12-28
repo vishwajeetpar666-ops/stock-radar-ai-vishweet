@@ -3845,6 +3845,7 @@ function closeStockDetail() {
   document.body.style.top = '';
   if (wasOpen) window.scrollTo({ top: S.spLockY || 0, behavior: 'auto' });
   S.spSym = '';
+  try { sessionStorage.removeItem('srSp'); } catch (e) { /* ignore */ }
   destroySpChart();
 }
 /* Next / previous stock inside the same sector. */
@@ -3888,6 +3889,8 @@ async function openStockDetail(sym, ex, from) {
   const bk = $('spBack');
   if (bk) bk.hidden = !S.spFrom;
   S.spSym = sym; S.spEx = ex === 'BSE' ? 'BSE' : 'NSE';
+  // Remember the open stock so a refresh / update reload never closes it.
+  try { sessionStorage.setItem('srSp', JSON.stringify({ sym, ex: S.spEx })); } catch (e) { /* ignore */ }
   if (!document.body.classList.contains('sp-open')) {
     S.spLockY = window.scrollY;
     document.body.style.top = '-' + S.spLockY + 'px';
@@ -5004,8 +5007,24 @@ function netBanner(on, text) {
     el.style.display = 'none';
   }
 }
+/* True while the visitor has something open / is typing / is inside the
+   Trading view. An automatic update reload must never yank that away. */
+function srUiBusy() {
+  try {
+    const open = id => { const p = document.getElementById(id); return !!p && !p.hidden; };
+    if (open('stockPanel') || open('idxPanel') || open('newsPanel')) return true;
+    const dr = document.getElementById('drawer'); if (dr && dr.classList.contains('open')) return true;
+    const ss = document.getElementById('spShareSheet'); if (ss && !ss.hidden) return true;
+    const sr = document.getElementById('spReport'); if (sr && !sr.hidden) return true;
+    const ae = document.activeElement;
+    if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && !ae.disabled) return true;
+    // Trading view: never auto-reload (gate OTP step / unlocked desk state would be lost).
+    if (document.body.dataset.view === 'trade') return true;
+  } catch (e) { /* ignore */ }
+  return false;
+}
 function startHealthWatch() {
-  let fails = 0, bootAt = 0;
+  let fails = 0, bootAt = 0, pendingReload = false;
   setInterval(async () => {
     if (document.hidden) return;
     try {
@@ -5016,10 +5035,11 @@ function startHealthWatch() {
       fails = 0;
       netBanner(false);
       if (S.stale) srMarkLive();
-      // server restarted (new code/update) -> reload once so the page runs the new version
+      // server restarted (new code/update) -> reload once the visitor is idle
       if (!bootAt) bootAt = j.bootAt;
-      else if (j.bootAt !== bootAt) {
-        bootAt = j.bootAt;
+      else if (j.bootAt !== bootAt) { bootAt = j.bootAt; pendingReload = true; }
+      if (pendingReload && !srUiBusy()) {
+        pendingReload = false;
         let last = 0;
         try { last = Number(sessionStorage.getItem('srLastReload') || 0); } catch (e) { /* ignore */ }
         if (Date.now() - last > 5 * 60 * 1000) {
@@ -5072,6 +5092,14 @@ async function init() {
     restartTimer();
     startLiveTick();
     netBanner(false);
+    // Re-open the stock panel that was open before a refresh/update reload.
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('srSp') || 'null');
+      const spEl = document.getElementById('stockPanel');
+      if (saved && saved.sym && spEl && spEl.hidden) {
+        setTimeout(() => { openStockDetail(saved.sym, saved.ex === 'BSE' ? 'BSE' : 'NSE').catch(() => {}); }, 500);
+      }
+    } catch (e) { /* ignore */ }
   } catch (e) {
     console.error('init failed', e);
     netBanner(true, 'Could not load data — retrying automatically…');

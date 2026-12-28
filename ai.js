@@ -945,13 +945,15 @@ function evolvePrompt(ctx) {
     lessons ? '- current lessons: ' + lessons.slice(0, 260) : '- current lessons: none yet',
     '- crypto auto: ' + (c.cryptoAutoOn ? 'ON' : 'OFF') + (c.cryptoOpen ? ' (a coin is open)' : '') + '; scan universe saved movers: ' + (Number(c.scanUniverse) || 0),
     roadmap ? '- roadmap already saved (needs next code deploy — do not repeat these): ' + roadmap.slice(0, 240) : '',
+    'Before answering, compare this app with world-class trading terminals and apps (TradingView, Zerodha Kite, Upstox, CoinDCX, Robinhood, Thinkorswim) and think about what the OTHER AIs in this council would each propose — pick the idea that would make the biggest real difference to UI/UX clarity or decision intelligence, not a cosmetic tweak.',
     'TASK: propose ONE concrete, useful improvement for the app. It can be:',
     '(a) a runtime-safe parameter change in "params" using any of minConf, trailGive, atrMin, stallMin, maxAtr within the allowed bounds,',
-    '(b) a short lesson/rule all AIs should follow (in "lesson"), or',
-    '(c) a code-level/UI/data/speed idea that needs the next code deploy (saved as roadmap, not self-applied).',
+    '(b) a short lesson/rule all AIs should follow (in "lesson"),',
+    '(c) a UI/UX improvement that makes the screens simpler, faster and clearer (layout, panels, labels, mobile ergonomics, accessibility) and needs the next code deploy, or',
+    '(d) a code-level data/speed/AI-intelligence idea that needs the next code deploy (saved as roadmap, not self-applied; the scheduled release agent implements the winning roadmap items and deploys after tests).',
     'SAFETY RULES — never propose: removing/reducing stop-loss or daily loss cap, leverage/margin/futures/derivatives/options selling for crypto, holding overnight, guaranteeing profits or fixed daily returns, holding client funds, bypassing login or broker safety, trading with login ID/password only.',
     'Answer with ONE JSON object only, no markdown:',
-    '{"title":"max 70 chars","area":"confidence|trailing|risk|scan|crypto|ai|ui|speed|data|other","change":"max 200 chars — exact change","why":"max 160 chars","impact":"max 100 chars","risk":"low|medium|high","params":{},"lesson":"max 160 chars optional"}'
+    '{"title":"max 70 chars","area":"confidence|trailing|risk|scan|crypto|ai|ui|ux|speed|data|other","change":"max 200 chars — exact change","why":"max 160 chars","impact":"max 100 chars","risk":"low|medium|high","params":{},"lesson":"max 160 chars optional"}'
   ].join('\n');
 }
 function evolveRound2Prompt(ctx, proposals) {
@@ -959,7 +961,7 @@ function evolveRound2Prompt(ctx, proposals) {
   return [
     'ROUND 2 — AI EVOLUTION COMMITTEE. You and the other AIs each proposed one improvement idea for the Stock Radar app. Read every proposal below.',
     lines,
-    'Talk to the other AIs directly (agree, disagree, warn about a risk they missed). Then vote for the ONE best proposal to adopt now. You may add a short "amend" to improve the winner.',
+    'Talk to the other AIs directly (agree, disagree, warn about a risk they missed). Compare the proposals against each other and against what world-class trading apps do for UI/UX and decision intelligence. Then vote for the ONE best proposal to adopt now. You may add a short "amend" to improve the winner.',
     'SAFETY: never vote for an idea that removes stop-loss / daily loss cap, adds leverage/futures/derivatives/options selling for crypto, holds overnight, guarantees profit, or bypasses login/safety.',
     'Answer with ONE JSON object only, no markdown:',
     '{"vote":"P#","confidence":0-100,"reply":"max 140 chars — message to the other AIs about the proposals","reason":"max 140 chars","amend":"max 120 chars optional"}'
