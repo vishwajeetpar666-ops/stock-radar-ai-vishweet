@@ -382,7 +382,7 @@
     gate.style.display = locked ? '' : 'none';
     // v224 PRIVACY: before login the page shows ONLY the login form — no desk
     // status, no profit, no game plan, no AI brain, no technical text at all.
-    ['trCC', 'trCols', 'trMainCard', 'trDeskCard', 'trTicketCard', 'trUpxCard', 'trUpx2Card',
+    ['trCC', 'trPicks', 'trCols', 'trMainCard', 'trDeskCard', 'trTicketCard', 'trUpxCard', 'trUpx2Card',
       'trBrokersCard', 'trFundsCard', 'trCryptoCard', 'trCryptoExCard', 'trBrainCard',
       'trLogCard', 'trStmtBar', 'trPicksCard', 'trCCControls'].forEach(id => {
       const el = $(id); if (el) el.style.display = locked ? 'none' : '';
