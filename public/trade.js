@@ -379,6 +379,7 @@
     if (!gate) return;
     const authed = !!(T.auth && T.auth.authenticated);
     const locked = !authed || !T.reauthed;
+    document.body.dataset.trUnlocked = locked ? '0' : '1';
     gate.style.display = locked ? '' : 'none';
     // v224 PRIVACY: before login the page shows ONLY the login form — no desk
     // status, no profit, no game plan, no AI brain, no technical text at all.
