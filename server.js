@@ -221,22 +221,48 @@ async function sendSmsNow(otp, text) {
       else out.error = r.ok ? 'SMS gateway replied: ' + String(r.body || '').slice(0, 120) : 'SMS gateway HTTP ' + r.status;
     } catch (e) { out.error = 'SMS gateway: ' + e.message; }
   }
-  /* Fast2SMS (India) - quick transactional/OTP route over HTTPS. */
+  /* Fast2SMS (India) over HTTPS. Two documented modes:
+     - OTP API (/dev/otp/send) when a template id (FAST2SMS_OTP_ID) is set;
+     - Quick SMS (route=q) otherwise.
+     Account-level blocks are reported honestly (₹100 recharge / website
+     verification) and never bypassed. */
   const f2s = String(c.fast2smsKey || '').trim();
+  const f2sOtpId = String(c.fast2smsOtpId || '').trim();
   if (!out.ok && f2s) {
-    try {
-      const num = String(mobile).replace(/\D/g, '').slice(-10);
-      const u = 'https://www.fast2sms.com/dev/bulkV2?authorization=' + encodeURIComponent(f2s) +
-        '&route=q&message=' + encodeURIComponent(text) + '&numbers=' + encodeURIComponent(num) + '&flash=0';
-      const r = await fetch(u, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
-      const t = await r.text();
-      let j = {}; try { j = JSON.parse(t); } catch (e) { /* text */ }
-      if (r.ok && j.return !== false && !/^(error|invalid|unauthor)/i.test(String(j.message || ''))) {
-        out.ok = true; out.via.push('Fast2SMS');
-      } else {
-        out.error = 'Fast2SMS: ' + String(j.message || t.slice(0, 140) || ('HTTP ' + r.status));
-      }
-    } catch (e) { out.error = 'Fast2SMS: ' + e.message; }
+    const num = String(mobile).replace(/\D/g, '').slice(-10);
+    let f2sErr = '';
+    if (f2sOtpId) {
+      try {
+        const r = await fetch('https://www.fast2sms.com/dev/otp/send', {
+          method: 'POST',
+          headers: { authorization: f2s, 'Content-Type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ mobile: num, otp_id: f2sOtpId, otp: String(otp || ''), otp_expiry: 10, otp_length: String(otp || '').length || 6 }),
+          signal: AbortSignal.timeout(20000)
+        });
+        const t = await r.text();
+        let j = {}; try { j = JSON.parse(t); } catch (e) { /* text */ }
+        if (r.ok && j.return === true) { out.ok = true; out.via.push('Fast2SMS OTP'); }
+        else f2sErr = 'Fast2SMS OTP: ' + String(j.message || t.slice(0, 140) || ('HTTP ' + r.status));
+      } catch (e) { f2sErr = 'Fast2SMS OTP: ' + e.message; }
+    }
+    if (!out.ok) {
+      try {
+        const u = 'https://www.fast2sms.com/dev/bulkV2?route=q&message=' + encodeURIComponent(text) +
+          '&numbers=' + encodeURIComponent(num) + '&flash=0';
+        const r = await fetch(u, { headers: { authorization: f2s, accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+        const t = await r.text();
+        let j = {}; try { j = JSON.parse(t); } catch (e) { /* text */ }
+        if (r.ok && j.return === true) {
+          out.ok = true; out.via.push('Fast2SMS');
+        } else {
+          const code = Number(j.status_code || 0);
+          const hint = code === 999 ? ' (Fast2SMS account needs a one-time ₹100+ recharge before the API route unlocks)'
+            : code === 996 ? ' (complete Website Verification in Fast2SMS → OTP Message menu, or use a DLT sender)'
+            : code === 401 ? ' (Fast2SMS API key rejected)' : '';
+          out.error = (f2sErr ? f2sErr + ' | ' : '') + 'Fast2SMS: ' + String(j.message || t.slice(0, 140) || ('HTTP ' + r.status)) + hint;
+        }
+      } catch (e) { out.error = (f2sErr ? f2sErr + ' | ' : '') + 'Fast2SMS: ' + e.message; }
+    }
   }
   /* Twilio SMS API over HTTPS. */
   const tsid = String(c.twilioSid || '').trim(), ttok = String(c.twilioToken || '').trim(), tfrom = String(c.twilioFrom || '').trim();
@@ -295,6 +321,11 @@ async function sendOtp(ch, subject) {
 }
 function briefMailErr(msg) {
   const s = String(msg || '');
+  if (/Fast2SMS/i.test(s)) {
+    if (/100|recharge|transaction/i.test(s)) return 'Fast2SMS account needs a one-time ₹100+ recharge to unlock its API route';
+    if (/Website Verification|DLT sender|OTP Message/i.test(s)) return 'Fast2SMS needs Website Verification in its OTP Message menu (or a DLT sender)';
+    return s.slice(0, 140);
+  }
   if (/relay/i.test(s)) return s.slice(0, 140);
   if (/ETIMEDOUT|ECONN|ENETUNREACH|EHOSTUNREACH|blocked|timeout/i.test(s)) return 'the server host blocks outbound SMTP ports (465/587)';
   if (/auth|login|535|password|credential/i.test(s)) return 'SMTP login was rejected (check the app password)';
@@ -313,7 +344,7 @@ function otpNote(sent, ch) {
     if (MAILER.configured()) {
       parts.push('Email OTP delivery failed: ' + briefMailErr(sent.emailError) + '.' +
         (showEmailFallback ? ' The OTP is shown on this screen so you can still log in.' : ''));
-      parts.push('Add RESEND_API_KEY (or BREVO_API_KEY) on the server for real email delivery.');
+      parts.push('Add RESEND_API_KEY, BREVO_API_KEY, WEB3FORMS_ACCESS_KEY or FORMSUBMIT_TO on the server for real email delivery.');
     } else {
       parts.push('No email/SMS channel is configured.' +
         (showEmailFallback ? ' The OTP is shown on this screen so you can log in.' : '') +
@@ -767,11 +798,17 @@ app.post('/api/mail/setup', (req, res) => {
       if (!/^https?:\/\//i.test(url)) throw new Error('SMS gateway URL must start with http(s)://');
       if (!/\{otp\}|\{message\}/.test(url)) throw new Error('SMS URL needs an {otp} or {message} placeholder');
       out = Object.assign({}, cur, { smsUrl: url.slice(0, 600), smsKey: String(b.key || '').trim().slice(0, 300) });
+    } else if (mode === 'fast2sms') {
+      const key = String(b.key || '').trim();
+      if (!/^[A-Za-z0-9_\-]{10,128}$/.test(key)) throw new Error('Fast2SMS key looks too short');
+      out = Object.assign({}, cur, { fast2smsKey: key });
     } else {
       const keep = {};
       if (cur.smsUrl) keep.smsUrl = cur.smsUrl;
       if (cur.smsKey) keep.smsKey = cur.smsKey;
       if (cur.fast2smsKey) keep.fast2smsKey = cur.fast2smsKey;
+      if (cur.relayUrl) keep.relayUrl = cur.relayUrl;
+      if (cur.relaySecret) keep.relaySecret = cur.relaySecret;
       let emailCfg;
       if (mode === 'gmail') {
         const email = AUTH.identEmail(b.email);
@@ -788,17 +825,21 @@ app.post('/api/mail/setup', (req, res) => {
         const key = String(b.key || '').trim();
         if (key.length < 20) throw new Error('Brevo key looks too short');
         emailCfg = { brevoKey: key, from: AUTH.OWNER.email };
-      } else if (mode === 'fast2sms') {
+      } else if (mode === 'web3forms') {
         const key = String(b.key || '').trim();
-        if (!/^[A-Za-z0-9_\-]{10,128}$/.test(key)) throw new Error('Fast2SMS key looks too short');
-        emailCfg = { fast2smsKey: key };
+        if (!/^[A-Za-z0-9_\-]{16,128}$/.test(key)) throw new Error('Web3Forms access key looks too short');
+        emailCfg = { web3formsKey: key };
+      } else if (mode === 'formsubmit') {
+        const email = AUTH.identEmail(b.email || '');
+        if (email !== AUTH.OWNER.email) throw new Error('Use the owner email ' + AUTH.OWNER.email);
+        emailCfg = { formsubmitTo: email };
       } else throw new Error('Unknown setup mode');
       out = Object.assign(keep, emailCfg);
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(out, null, 2), { mode: 0o600 });
     try { fs.chmodSync(file, 0o600); } catch (e) { /* windows */ }
-    res.json({ ok: true, provider: MAILER.provider(), smsConfigured: !!out.smsUrl });
+    res.json({ ok: true, provider: MAILER.provider(), smsConfigured: !!(out.smsUrl || out.fast2smsKey || (out.twilioSid && out.twilioToken && out.twilioFrom)) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -861,18 +902,23 @@ app.post('/api/mail/relay', async (req, res) => {
     if (!rateLimit('relay:' + clientIp(req), 30, 10 * 60 * 1000)) {
       return res.status(429).json({ ok: false, error: 'Too many relay requests' });
     }
-    if (MAILER.provider() === 'relay') {
-      return res.status(503).json({ ok: false, error: 'Relay server has no direct email channel' });
-    }
     const bd = req.body || {};
+    // Secret-authenticated diagnostics (never exposes keys, only channel names).
+    if (bd.diag) {
+      return res.json({ ok: true, provider: MAILER.provider(), direct: MAILER.directProviders ? MAILER.directProviders() : [], selfRelay: MAILER.isSelfRelay ? MAILER.isSelfRelay() : null });
+    }
     const to = AUTH.identEmail(bd.to || '');
     if (to !== AUTH.OWNER.email) return res.status(400).json({ ok: false, error: 'Recipient must be the owner email' });
     const subject = String(bd.subject || 'Stock Radar OTP').slice(0, 160);
     const text = String(bd.text || '').slice(0, 6000);
     if (!text) return res.status(400).json({ ok: false, error: 'Message text required' });
-    if (!MAILER.configured()) return res.status(503).json({ ok: false, error: 'Email is not configured on the relay server' });
-    const r = await MAILER.sendMail({ to, subject, text });
-    res.json({ ok: true, provider: (r && r.provider) || MAILER.provider() });
+    // Use direct channels only - never call sendMail() here, otherwise a
+    // self-referencing relayUrl would bounce the request into itself.
+    if (!MAILER.directConfigured || !MAILER.directConfigured()) {
+      return res.status(503).json({ ok: false, error: 'Relay server has no direct email channel - add a Resend/Brevo/Web3Forms/FormSubmit key or SMTP credentials' });
+    }
+    const r = await MAILER.sendDirect({ to, subject, text });
+    res.json({ ok: true, provider: (r && r.provider) || 'direct' });
   } catch (e) {
     res.status(502).json({ ok: false, error: MAILER.errText ? MAILER.errText(e) : String((e && e.message) || e) });
   }

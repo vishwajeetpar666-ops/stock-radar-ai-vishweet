@@ -68,9 +68,12 @@ function cfg() {
     mailjetSecret: env.MAILJET_SECRET || f.mailjetSecret || '',
     relayUrl: env.MAIL_RELAY_URL || f.relayUrl || '',
     relaySecret: env.MAIL_RELAY_SECRET || f.relaySecret || '',
+    web3formsKey: env.WEB3FORMS_ACCESS_KEY || env.WEB3FORMS_KEY || f.web3formsKey || '',
+    formsubmitTo: env.FORMSUBMIT_TO || f.formsubmitTo || '',
     smsUrl: env.SMS_URL || f.smsUrl || '',
     smsKey: env.SMS_KEY || f.smsKey || '',
     fast2smsKey: env.FAST2SMS_API_KEY || f.fast2smsKey || '',
+    fast2smsOtpId: env.FAST2SMS_OTP_ID || f.fast2smsOtpId || '',
     twilioSid: env.TWILIO_ACCOUNT_SID || f.twilioSid || '',
     twilioToken: env.TWILIO_AUTH_TOKEN || f.twilioToken || '',
     twilioFrom: env.TWILIO_FROM || f.twilioFrom || ''
@@ -112,13 +115,45 @@ function errText(e) {
   return (out || 'unknown error') + (extra.length ? ' (' + extra.join('; ') + ')' : '');
 }
 
-function provider() {
+/* The public host's own /api/mail/relay URL (when env MAIL_RELAY_URL points at
+   this same server) must never be called from inside itself - that would just
+   loop back into the same process. */
+function isSelfRelay(c) {
+  const url = String((c || cfg()).relayUrl || '').trim().replace(/\/+$/, '');
+  if (!url) return false;
+  const pub = String(process.env.SR_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (pub && url === pub + '/api/mail/relay') return true;
+  try {
+    const p = String(fs.readFileSync(path.join(__dirname, 'public-url.txt'), 'utf8')).trim().replace(/\/+$/, '');
+    if (/^https?:\/\//.test(p) && url === p + '/api/mail/relay') return true;
+  } catch (e) { /* no file */ }
+  return false;
+}
+
+/* Direct channels in the order we try them. HTTPS APIs come first because
+   cloud hosts (Railway, Render, Fly) block outbound SMTP ports 465/587. */
+function directProviders() {
   const c = cfg();
-  if (c.resendKey) return 'resend';
-  if (c.brevoKey) return 'brevo';
-  if (c.mailjetKey && c.mailjetSecret) return 'mailjet';
+  const list = [];
+  if (c.resendKey) list.push('resend');
+  if (c.brevoKey) list.push('brevo');
+  if (c.mailjetKey && c.mailjetSecret) list.push('mailjet');
+  if (c.web3formsKey) list.push('web3forms');
+  if (c.formsubmitTo) list.push('formsubmit');
+  if (c.host && c.user && c.pass) list.push('smtp');
+  return list;
+}
+
+function directConfigured() {
+  return directProviders().length > 0;
+}
+
+function provider() {
+  const d = directProviders();
+  if (d.length) return d[0];
+  const c = cfg();
+  if (c.relayUrl && c.relaySecret && !isSelfRelay(c)) return 'relay';
   if (c.relayUrl && c.relaySecret) return 'relay';
-  if (c.host && c.user && c.pass) return 'smtp';
   return '';
 }
 
@@ -180,6 +215,69 @@ async function sendMailjet(opts) {
     }]
   });
   return { ok: true, provider: 'mailjet' };
+}
+
+/* Web3Forms (free HTTPS form-to-email API, 250 mails/month). Sends to the
+   email address the access key was issued for - the owner's own inbox. */
+async function sendWeb3Forms(opts) {
+  const c = cfg();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const r = await fetch('https://api.web3forms.com/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        access_key: c.web3formsKey,
+        subject: opts.subject || 'Stock Radar OTP',
+        from_name: 'Stock Radar',
+        email: opts.from || opts.to || '',
+        message: opts.text || '',
+        botcheck: ''
+      }),
+      signal: ctrl.signal
+    });
+    const t = await r.text();
+    let j = {};
+    try { j = JSON.parse(t); } catch (e) { /* not json */ }
+    if (!r.ok || j.success === false || !(j.success === true || r.ok)) {
+      throw new Error('Web3Forms ' + r.status + ': ' + String(j.message || t.slice(0, 160) || 'no response'));
+    }
+    return { ok: true, provider: 'web3forms' };
+  } finally { clearTimeout(timer); }
+}
+
+/* FormSubmit (free HTTPS form-to-email relay). The recipient has to click the
+   one-time activation link FormSubmit emails on its first submission. The
+   recipient is always the owner email (or FORMSUBMIT_TO). */
+async function sendFormSubmit(opts) {
+  const c = cfg();
+  const to = c.formsubmitTo || opts.to || '';
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) throw new Error('FormSubmit: no recipient email configured');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const r = await fetch('https://formsubmit.co/ajax/' + encodeURIComponent(to), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        _subject: opts.subject || 'Stock Radar OTP',
+        _template: 'basic',
+        _captcha: 'false',
+        name: 'Stock Radar',
+        email: to,
+        message: opts.text || ''
+      }),
+      signal: ctrl.signal
+    });
+    const t = await r.text();
+    let j = {};
+    try { j = JSON.parse(t); } catch (e) { /* not json */ }
+    if (!r.ok || String(j.success) !== 'true') {
+      throw new Error('FormSubmit ' + r.status + ': ' + String(j.message || t.slice(0, 160) || 'no response'));
+    }
+    return { ok: true, provider: 'formsubmit' };
+  } finally { clearTimeout(timer); }
 }
 
 /* ---------------- SMTP (Gmail app password etc.) ---------------- */
@@ -356,24 +454,46 @@ async function sendViaSmtp(opts) {
   }
 }
 
+/* Try every direct channel in order (no relay recursion). Used by sendMail
+   and by the /api/mail/relay endpoint on this server. */
+async function sendDirect(opts) {
+  const c = cfg();
+  const list = directProviders();
+  if (!list.length) throw new Error('No direct email channel configured');
+  const errs = [];
+  for (const name of list) {
+    try {
+      if (name === 'resend') return await sendResend(opts);
+      if (name === 'brevo') return await sendBrevo(opts);
+      if (name === 'mailjet') return await sendMailjet(opts);
+      if (name === 'web3forms') return await sendWeb3Forms(opts);
+      if (name === 'formsubmit') return await sendFormSubmit(opts);
+      if (name === 'smtp') return await sendViaSmtp(opts);
+    } catch (e) {
+      errs.push(name + ': ' + errText(e));
+    }
+  }
+  const err = new Error(errs.join(' | '));
+  throw err;
+}
+
 async function sendMail(opts) {
   const c = cfg();
-  const relayReady = !!(c.relayUrl && c.relaySecret);
-  const smtpReady = !!(c.host && c.user && c.pass);
-  if (relayReady) {
-    try { return await sendRelay(opts); }
+  const relayReady = !!(c.relayUrl && c.relaySecret) && !isSelfRelay(c);
+  const directReady = directConfigured();
+  if (directReady) {
+    try { return await sendDirect(opts); }
     catch (e1) {
-      if (!smtpReady) throw e1;
-      try { const r = await sendViaSmtp(opts); r.relayError = errText(e1); return r; }
+      if (!relayReady) throw e1;
+      try { const r = await sendRelay(opts); r.directError = errText(e1); return r; }
       catch (e2) {
-        const err = new Error('relay: ' + errText(e1) + ' | smtp: ' + errText(e2));
-        err.code = e2 && e2.code;
+        const err = new Error(errText(e1) + ' | relay: ' + errText(e2));
         throw err;
       }
     }
   }
-  if (smtpReady) return sendViaSmtp(opts);
+  if (relayReady) return sendRelay(opts);
   return Promise.reject(new Error('Email is not configured'));
 }
 
-module.exports = { configured, provider, sendMail, cfg, errText, smsConfigured };
+module.exports = { configured, provider, sendMail, sendDirect, directConfigured, directProviders, isSelfRelay, cfg, errText, smsConfigured };
