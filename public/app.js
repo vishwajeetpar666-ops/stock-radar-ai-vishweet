@@ -2,7 +2,7 @@
 
 const S = {
   sym: '', tf: '1d', news: [], selectedNews: null, analysis: null,
-  theme: 'dark', minutes: 1, running: true, timer: null, fastTimer: null, marketAt: 0, stocks: [],
+  theme: 'light', minutes: 1, running: true, timer: null, fastTimer: null, marketAt: 0, stocks: [],
   charts: [], chartSeries: {}, newsFilter: 'ALL', newsDay: 'all', newsCache: {}, sectors: [], search: '', loadedIpo: false, exchange: null,
   fir: [], firSeen: new Set(), np: [], npTargets: {},
   secTf: 'd1', secPerf: null, secPerfTime: 0, secBaseMeta: '', secOpen: new Set(),
@@ -836,7 +836,13 @@ function drawSparkCanvas(cv, arr, color, opts) {
   return true;
 }
 window.SRSparkDraw = function (cv, arr, color, base) { return drawSparkCanvas(cv, arr, color, { base }); };
-function paintCardSparks() {
+let _lastSparkPaint = 0;
+function paintCardSparks(force) {
+  // Throttle: the 1-second price tick must never redraw all spark canvases.
+  // (loadSparks / rates.js pass force=true when new series data arrived.)
+  const now = Date.now();
+  if (!force && now - _lastSparkPaint < 4000) return;
+  _lastSparkPaint = now;
   // Pulse hero cards (NIFTY 50 / BANK NIFTY / SENSEX / NIFTY IT)
   document.querySelectorAll('.pulse-card').forEach(card => {
     const cv = card.querySelector('.pc-spark'); if (!cv) return;
@@ -875,7 +881,7 @@ async function loadSparks(force) {
     }
   } catch (e) { /* keep previous real series */ }
   finally { SPARK.busy = false; }
-  paintCardSparks();
+  paintCardSparks(true);
 }
 window.SRSparkRedraw = paintCardSparks;
 /* Breadth bar from market-report (NSE + BSE combined). */
