@@ -1851,6 +1851,7 @@ header.top,.rail,.tape,.tape-sticky,.tv-topbar,.sp-bar,.sp-head{background:var(-
 header.top a,header.top .brand,header.top .clock,header.top .brand-txt span,.tape,.tape *{color:var(--bar-ink)!important;}
 .rail .rail-btn{background:var(--btn)!important;color:#1c1c1a!important;border:1px solid #0e1830!important;}
 .rail .rail-btn .lb,.rail .rail-btn .ic{color:inherit!important;}
+.rail .rail-btn,.rail .rail-btn .lb,.rail .rail-btn .ic{transition:none!important;}
 .rail .rail-btn:hover,.rail .rail-btn.on{background:#2e4a86!important;color:#f0e3ad!important;border-color:var(--gold)!important;}
 header.top a.cta{background:var(--btn)!important;color:#1c1c1a!important;border:2px outset var(--btn-edge)!important;}
 header.top a.cta:hover{background:#2e4a86!important;color:#f0e3ad!important;border-color:var(--gold)!important;}
