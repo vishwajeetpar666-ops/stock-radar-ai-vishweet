@@ -1823,13 +1823,14 @@ body, body[data-theme="dark"], body[data-theme="light"]{
   --line:#000000;
   --line2:#404040;
   --tx:#000000;
-  --mut:#202020;
-  --acc:#ffff00;
-  --acc-ink:#000080;
+  --mut:#1a1a1a;
+  --acc:#0000aa;
+  --acc-ink:#ffffff;
   --blue:#0000aa;
-  --grn:#008000;
-  --red:#c00000;
-  --org:#ff8000;
+  --grn:#006400;
+  --red:#b00000;
+  --org:#a04000;
+  --yellow:#ffff00;
   --chat:#ffffff;
   --chat2:#f0f0f0;
   --hl:#ffffcc;
@@ -1837,9 +1838,21 @@ body, body[data-theme="dark"], body[data-theme="light"]{
 }
 body{font:13px/1.45 "Consolas","Lucida Console","Courier New",monospace;background:var(--bg)!important;color:#fff;}
 /* Chrome / frame */
-.top,.rail,.tape,.tape-sticky,.tv-topbar,.sp-bar,.sp-head{background:#000080!important;color:#ffffff!important;border-color:#ffffff!important;}
-.top a,.top button,.top span,.top .brand,.top .clock,.rail a,.rail button,.rail .lb,.rail .ic,.tape,.tape *{color:#ffffff!important;}
+header.top,.rail,.tape,.tape-sticky,.tv-topbar,.sp-bar,.sp-head{background:#000080!important;color:#ffffff!important;border-color:#ffffff!important;}
+header.top a,header.top .brand,header.top .clock,header.top .brand-txt span,.tape,.tape *{color:#ffffff!important;}
+.rail .rail-btn{color:#000000!important;}
+.rail .rail-btn .lb,.rail .rail-btn .ic{color:inherit!important;}
+.rail .rail-btn:hover,.rail .rail-btn.on{background:#000080!important;color:#ffff00!important;border-color:#ffff00!important;}
+header.top a.cta{background:#c0c0c0!important;color:#000000!important;border:2px outset #ffffff!important;}
+header.top a.cta:hover{background:#000080!important;color:#ffff00!important;border-color:#ffff00!important;}
+header.top .search span{color:#000000!important;}
+header.top button{color:#000000!important;}
 .brand em,.brand-by{color:#ffff00!important;}
+.tape-pin{background:#000080!important;color:#ffffff!important;border-color:#ffffff!important;}
+.tape-pin *{color:#ffffff!important;background:transparent!important;border-color:#ffffff!important;}
+.tape-pin b{color:#ffff00!important;}
+.tape-track{background:transparent!important;}
+.np-card .top{background:transparent!important;color:var(--tx)!important;border:0!important;position:static!important;height:auto!important;padding:0!important;}
 .status{background:#008000!important;color:#ffffff!important;border:1px solid #ffffff!important;}
 .status.closed{background:#c00000!important;color:#ffffff!important;}
 /* Panels / content */
@@ -1847,7 +1860,7 @@ body{font:13px/1.45 "Consolas","Lucida Console","Courier New",monospace;backgrou
 .tv-rpane[data-r="chat"],.chat-body,.chat-head,.chat-input,.desk-chips{background:#ffffff!important;color:#000000!important;}
 .chat-head .cn,.chat-head .cs,.chat-head .on{color:#000080!important;}
 /* Borders - classic hard edge */
-.rail,.top,.tape,.tv-topbar,.tv-rpane,.tv-pane,.sp-card,.tr-card,.pane,.sec,.card,.chat-head,.chat-input,.desk-chips,.sub,.tv-subs,.sp-tw{border-color:#000000!important;border-style:solid!important;}
+.rail,header.top,.tape,.tv-topbar,.tv-rpane,.tv-pane,.sp-card,.tr-card,.pane,.sec,.card,.chat-head,.chat-input,.desk-chips,.sub,.tv-subs,.sp-tw{border-color:#000000!important;border-style:solid!important;}
 /* Inputs */
 input,select,textarea,.search input{background:#ffffff!important;color:#000000!important;border:2px inset #808080!important;}
 .search{background:#ffffff!important;border:2px inset #808080!important;}
@@ -1878,10 +1891,10 @@ a{color:#0000aa;}
 .ch-err button{background:#c0c0c0!important;color:#000000!important;border:2px outset #ffffff!important;border-radius:0!important;box-shadow:none!important;}
 .ch-err{background:#ffffcc!important;color:#000000!important;border:2px solid #000000!important;border-radius:0!important;}
 /* v226 classic: hide fancy rounded/glow gradients on key panels to keep hard edges */
-.top,.rail,.tape,.tape-sticky,.tv-topbar,.sp-bar,.sp-head,.tr-card,.sp-sheet,.tv-rpane,.tv-pane{border-radius:0!important;box-shadow:none!important;}
+header.top,.rail,.tape,.tape-sticky,.tv-topbar,.sp-bar,.sp-head,.tr-card,.sp-sheet,.tv-rpane,.tv-pane{border-radius:0!important;box-shadow:none!important;}
 .tv-rpane[data-r="chat"] .msg{border-radius:0!important;}
 /* v226 classic: .tv-view (Chart/Terminal section) declares its own dark scope — override it too */
-.tv-view{--bg:#ffffff!important;--pnl:#ffffff!important;--pnl2:#e6e6e6!important;--line:#000000!important;--line2:#404040!important;--tx:#000000!important;--mut:#202020!important;--acc:#0000cc!important;--acc-ink:#ffffff!important;--blue:#0000cc!important;--grn:#008000!important;--red:#c00000!important;--org:#ff8000!important;--hover:#d4d4d4!important;--hl:#ffffcc!important;--chat:#ffffff!important;--chat2:#f0f0f0!important;background:#ffffff!important;color:#000000!important;border-radius:0!important;}
+.tv-view{--bg:#ffffff!important;--pnl:#ffffff!important;--pnl2:#e6e6e6!important;--line:#000000!important;--line2:#404040!important;--tx:#000000!important;--mut:#1a1a1a!important;--acc:#0000aa!important;--acc-ink:#ffffff!important;--blue:#0000aa!important;--grn:#006400!important;--red:#b00000!important;--org:#a04000!important;--hover:#d4d4d4!important;--hl:#ffffcc!important;--chat:#ffffff!important;--chat2:#f0f0f0!important;background:#ffffff!important;color:#000000!important;border-radius:0!important;}
 .tv-view .tv-topbar{background:#e6e6e6!important;border-color:#000000!important;border-radius:0!important;color:#000000!important;}
 .tv-view .tv-tfs button.on,.tv-view .tv-tabs button.on,.tv-view .ind-toggles button.on,.tv-view .tv-rtabs button.on{background:#000080!important;color:#ffff00!important;border-color:#000000!important;}
 .tv-view .filters button.on{background:#000080!important;color:#ffff00!important;border-color:#000000!important;}
@@ -1899,3 +1912,7 @@ a{color:#0000aa;}
 .tv-tool-sep{background:#000000!important;}
 .tv-text-input{background:#ffffff!important;color:#000000!important;border:2px solid #000000!important;border-radius:0!important;font-family:"Consolas","Lucida Console","Courier New",monospace!important;}
 .sp-toast{background:#000080!important;color:#ffffff!important;border:2px solid #ffffff!important;border-radius:0!important;}
+.ex-tag.nse{background:#e6e6ff!important;color:#0000aa!important;border-color:#000080!important;}
+.chat-spark-px{color:#000080!important;}
+.chat-head .cn,.chat-head .cs{color:#000080!important;}
+.chat-head .on{color:#006400!important;}
