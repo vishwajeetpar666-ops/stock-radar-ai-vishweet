@@ -5,7 +5,7 @@
      waking up, last saved copy is shown immediately and refreshed by itself
      as soon as the server answers.
    - Live prices, login, trading and streaming endpoints are NEVER cached. */
-const VERSION = 'stockradar-v225';
+const VERSION = 'stockradar-v226';
 const SHELL_CACHE = VERSION;
 const DATA_CACHE = 'stockradar-data-v1';
 const SHELL = ['/', '/index.html', '/login.html', '/login.js', '/styles.css', '/app.js',
@@ -212,28 +212,18 @@ async function navRespond(event, req, url) {
 
 async function staticRespond(event, req) {
   const cache = await caches.open(SHELL_CACHE);
-  // releases.json changes with every installer upload — always try network first.
-  try {
-    const u = new URL(req.url);
-    if (u.pathname === '/releases.json') {
-      try {
-        const res = await fetch(req, { cache: 'no-store' });
-        if (res && res.ok) { cache.put(req, res.clone()).catch(() => {}); return res; }
-      } catch (e) { /* offline: fall through to cache */ }
-    }
-  } catch (e) { /* ignore */ }
   const cached = await cache.match(req, { ignoreSearch: true });
-  if (cached) return cached;
+  // v226: CSS / JS / assets are NETWORK-FIRST so a theme, chart or code update
+  // lands on the very next load. The saved copy is only used offline / server down.
   try {
-    const res = await fetch(req);
+    const res = await fetch(req, { cache: 'reload' });
     if (res && res.ok) {
-      const cp = res.clone();
-      cache.put(req, cp).catch(() => {});
+      cache.put(req, res.clone()).catch(() => {});
+      return res;
     }
-    return res;
-  } catch (err) {
-    return new Response('', { status: 504, statusText: 'Offline' });
-  }
+  } catch (e) { /* offline: fall through to saved copy */ }
+  if (cached) return cached;
+  return new Response('', { status: 504, statusText: 'Offline' });
 }
 
 /* ---------------- install: save the whole shell file by file ---------------- */

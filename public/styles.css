@@ -1871,3 +1871,12 @@ a{color:#0000aa;}
 ::-webkit-scrollbar-track{background:#c0c0c0!important;}
 /* Keep chart/candles readable on white */
 #candles,.sp-chart,.chart-lg{background:#ffffff!important;}
+/* v226 classic extras: banners, avatars, chart error / loading banners */
+.instant-banner{background:#000080!important;color:#ffffff!important;border:2px solid #ffffff!important;border-left:4px solid #ffff00!important;border-radius:0!important;box-shadow:none!important;font-family:"Consolas","Lucida Console","Courier New",monospace!important;}
+.instant-banner b{color:#ffff00!important;}
+.avatar{background:#000080!important;color:#ffff00!important;border-radius:0!important;border:1px solid #000000!important;background-image:none!important;}
+.ch-err button{background:#c0c0c0!important;color:#000000!important;border:2px outset #ffffff!important;border-radius:0!important;box-shadow:none!important;}
+.ch-err{background:#ffffcc!important;color:#000000!important;border:2px solid #000000!important;border-radius:0!important;}
+/* v226 classic: hide fancy rounded/glow gradients on key panels to keep hard edges */
+.top,.rail,.tape,.tape-sticky,.tv-topbar,.sp-bar,.sp-head,.tr-card,.sp-sheet,.tv-rpane,.tv-pane{border-radius:0!important;box-shadow:none!important;}
+.tv-rpane[data-r="chat"] .msg{border-radius:0!important;}

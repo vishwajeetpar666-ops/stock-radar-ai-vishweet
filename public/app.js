@@ -1364,16 +1364,16 @@ function chartBase(tf = S.tf) {
       : p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + (secs ? ':' + p2(d.getUTCSeconds()) : '');
   };
   return {
-    layout: { background: { type: 'solid', color: dark ? '#1E2329' : '#ffffff' }, textColor: dark ? '#848E9C' : '#707A8A', fontSize: 10 },
+    layout: { background: { type: 'solid', color: '#ffffff' }, textColor: '#000000', fontSize: 10 },
     localization: { timeFormatter: t => fmtT(t) + (big ? '' : ' IST') },
-    grid: { vertLines: { color: dark ? '#2B3139' : '#F0F2F5' }, horzLines: { color: dark ? '#2B3139' : '#F0F2F5' } },
+    grid: { vertLines: { color: '#c8c8ff' }, horzLines: { color: '#c8c8ff' } },
     timeScale: {
-      borderColor: dark ? '#2B3139' : '#EAECEF',
+      borderColor: '#000000',
       timeVisible: !big,
       secondsVisible: secs,
       tickMarkFormatter: fmtT
     },
-    rightPriceScale: { borderColor: dark ? '#2B3139' : '#EAECEF' }, crosshair: { mode: 0 }
+    rightPriceScale: { borderColor: '#000000' }, crosshair: { mode: 0 }
   };
 }
 function resizeSubCharts() {
@@ -1413,7 +1413,7 @@ function renderChart() {
     const candles = cleanCandles(d.candles);
     clearCharts(); S.chartSeries = {};
     const c1 = LC.createChart(ce, { ...base, autoSize: true, height: 290 });
-    const cs = c1.addCandlestickSeries({ upColor: '#26A69A', downColor: '#EF5350', borderUpColor: '#26A69A', borderDownColor: '#EF5350', wickUpColor: '#26A69A', wickDownColor: '#EF5350' });
+    const cs = c1.addCandlestickSeries({ upColor: '#008000', downColor: '#c00000', borderUpColor: '#008000', borderDownColor: '#c00000', wickUpColor: '#008000', wickDownColor: '#c00000' });
     if (candles.length) cs.setData(candles);
     // Vishwajeet buy/sell markers
     S.candleSeries = cs;
@@ -1426,7 +1426,7 @@ function renderChart() {
     // live price line
     S.priceLine = null;
     try {
-      if (isFinite(Number(a.price))) S.priceLine = cs.createPriceLine({ price: Number(a.price), color: '#FCD535', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'LIVE' });
+      if (isFinite(Number(a.price))) S.priceLine = cs.createPriceLine({ price: Number(a.price), color: '#0000cc', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'LIVE' });
     } catch (e) { /* older lib */ }
     // signal badge above the chart
     const host = $('candles');
@@ -1456,7 +1456,7 @@ function renderChart() {
       } catch (e) { console.warn('chart series failed:', key, e && e.message); }
     };
     main('ema20', '#4A9EFF', d.ema20);
-    main('ema50', '#FCD535', d.ema50);
+    main('ema50', '#0000cc', d.ema50);
     main('ema200', '#D24DFF', d.ema200);
     main('bbUpper', '#5E6673', d.bbUpper, 2);
     main('bbLower', '#5E6673', d.bbLower, 2);
@@ -1485,12 +1485,12 @@ function renderChart() {
               { price: 30, color: '#0ECB81', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'OS' }] }]);
     makeSub('subMacd', [
       { key: 'macdHist', type: 'hist', opts: { color: '#4A9EFF', lineWidth: 1 }, data: d.macdHist },
-      { key: 'macd', type: 'line', opts: { color: '#FCD535', lineWidth: 1 }, data: d.macd },
+      { key: 'macd', type: 'line', opts: { color: '#0000cc', lineWidth: 1 }, data: d.macd },
       { key: 'macdSignal', type: 'line', opts: { color: '#D24DFF', lineWidth: 1 }, data: d.macdSignal }
     ]);
     makeSub('subStoch', [
       { key: 'stochK', type: 'line', opts: { color: '#4A9EFF', lineWidth: 1 }, data: d.stochK },
-      { key: 'stochD', type: 'line', opts: { color: '#FCD535', lineWidth: 1, lineStyle: 2 }, data: d.stochD }
+      { key: 'stochD', type: 'line', opts: { color: '#0000cc', lineWidth: 1, lineStyle: 2 }, data: d.stochD }
     ]);
     makeSub('subObv', [{ key: 'obv', type: 'line', opts: { color: '#0ECB81', lineWidth: 1 }, data: d.obv }]);
     makeSub('subAdx', [{ key: 'adx', type: 'line', opts: { color: '#FFB74D', lineWidth: 1 }, data: d.adx,
@@ -1705,8 +1705,8 @@ function renderDetailChart(a) {
     if (!candles.length) return;
     const LC = window.LightweightCharts, base = chartBase();
     const c1 = LC.createChart(ce, { ...base, width: ce.clientWidth || 400, height: 210 });
-    const cs = c1.addCandlestickSeries({ upColor: '#0ECB81', downColor: '#F6465D', borderUpColor: '#0ECB81', borderDownColor: '#F6465D', wickUpColor: '#0ECB81', wickDownColor: '#F6465D' });
-    const e1 = c1.addLineSeries({ color: '#4A9EFF', lineWidth: 1 }), e2 = c1.addLineSeries({ color: '#FCD535', lineWidth: 1 });
+    const cs = c1.addCandlestickSeries({ upColor: '#008000', downColor: '#c00000', borderUpColor: '#008000', borderDownColor: '#c00000', wickUpColor: '#008000', wickDownColor: '#c00000' });
+    const e1 = c1.addLineSeries({ color: '#4A9EFF', lineWidth: 1 }), e2 = c1.addLineSeries({ color: '#0000cc', lineWidth: 1 });
     const c2 = LC.createChart(re, { ...base, width: re.clientWidth || 400, height: 90 });
     const rs = c2.addLineSeries({ color: '#4A9EFF', lineWidth: 1 });
     cs.setData(candles);
@@ -4101,8 +4101,8 @@ function renderSpChart(a) {
     const d = (a && a.chart) || {};
     const chart = LC.createChart(box, { ...base, autoSize: true });
     const series = chart.addCandlestickSeries({
-      upColor: '#0ecb81', downColor: '#f6465d', borderVisible: false,
-      wickUpColor: '#0ecb81', wickDownColor: '#f6465d'
+      upColor: '#008000', downColor: '#c00000', borderVisible: false,
+      wickUpColor: '#008000', wickDownColor: '#c00000'
     });
     series.setData(candles);
     S.spChart = chart;
@@ -4120,7 +4120,7 @@ function renderSpChart(a) {
       } catch (e) { /* series not supported */ }
     };
     main('ema20', '#4A9EFF', d.ema20);
-    main('ema50', '#FCD535', d.ema50);
+    main('ema50', '#0000cc', d.ema50);
     main('ema200', '#D24DFF', d.ema200);
     main('bbUpper', '#5E6673', d.bbUpper, 2);
     main('bbLower', '#5E6673', d.bbLower, 2);
@@ -4148,7 +4148,7 @@ function renderSpChart(a) {
         const hist = c.addHistogramSeries({ color: '#4A9EFF' });
         const hp = cleanPoints(d.macdHist, true);
         if (hp.length) hist.setData(hp);
-        const ml = c.addLineSeries({ color: '#FCD535' });
+        const ml = c.addLineSeries({ color: '#0000cc' });
         const mp = cleanPoints(d.macd);
         if (mp.length) ml.setData(mp);
         const sl = c.addLineSeries({ color: '#D24DFF' });

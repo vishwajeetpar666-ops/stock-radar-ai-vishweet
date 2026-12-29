@@ -601,25 +601,26 @@ const MAILSETUP_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-
 <meta name="robots" content="noindex,nofollow">
 <title>OTP delivery setup · Stock Radar</title>
 <style>
-:root{--bg:#070b0a;--pan:#0d1412;--line:#1e2b27;--txt:#e8f5ef;--dim:#8aa79c;--grn:#22d18a;--red:#ff5b6e;--amb:#ffc247}
+:root{--bg:#000080;--pan:#ffffff;--line:#000000;--txt:#000000;--dim:#202020;--grn:#008000;--red:#c00000;--amb:#ffff00}
 *{box-sizing:border-box}
-body{margin:0;background:radial-gradient(1200px 700px at 50% -10%,#0e2a20 0%,var(--bg) 55%);color:var(--txt);font:15px/1.55 system-ui,Segoe UI,Roboto,sans-serif;min-height:100vh;padding:28px 16px}
-.wrap{max-width:640px;margin:0 auto}
-h1{font-size:20px;letter-spacing:.14em;margin:0 0 6px}
-.sub{color:var(--dim);margin:0 0 18px;font-size:13.5px}
-.card{background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 14px}
-.card h2{font-size:14px;letter-spacing:.1em;margin:0 0 10px;color:var(--grn)}
-label{display:block;font-size:12px;color:var(--dim);margin:10px 0 5px;letter-spacing:.06em;text-transform:uppercase}
-input{width:100%;background:#08100e;border:1px solid var(--line);border-radius:9px;color:var(--txt);padding:11px 12px;font:inherit;outline:none}
-input:focus{border-color:var(--grn)}
-.btn{width:100%;margin-top:14px;background:var(--grn);color:#04110b;border:0;border-radius:10px;padding:13px;font:700 14px/1 system-ui;letter-spacing:.08em;cursor:pointer}
-.btn:active{transform:translateY(1px)}
-.btn.alt{background:#13251f;color:var(--txt);border:1px solid var(--line)}
-.note{font-size:12.5px;color:var(--dim);margin-top:10px}
-a{color:var(--grn)}
-#msg{min-height:22px;margin-top:14px;font-size:13.5px;font-weight:600}
-#msg.ok{color:var(--grn)} #msg.err{color:var(--red)} #msg.note{color:var(--amb)}
-.tag{display:inline-block;font-size:11px;padding:2px 8px;border:1px solid var(--line);border-radius:99px;color:var(--dim);margin-left:6px;vertical-align:2px}
+body{margin:0;background:var(--bg);color:#ffffff;font:14px/1.55 "Consolas","Lucida Console","Courier New",monospace;min-height:100vh;padding:28px 16px}
+.wrap{max-width:660px;margin:0 auto}
+h1{font-size:20px;letter-spacing:.14em;margin:0 0 6px;color:#ffff00}
+.sub{color:#d0d0ff;margin:0 0 18px;font-size:13px}
+.card{background:var(--pan);color:var(--txt);border:2px solid #000000;border-radius:0;padding:16px;margin:0 0 14px;box-shadow:4px 4px 0 #000000}
+.card h2{font-size:14px;letter-spacing:.1em;margin:0 0 10px;color:#000080}
+label{display:block;font-size:11px;color:#000080;margin:10px 0 5px;letter-spacing:.06em;text-transform:uppercase;font-weight:700}
+input{width:100%;background:#ffffff;border:2px inset #808080;border-radius:0;color:#000000;padding:10px 12px;font:inherit;outline:none}
+input:focus{border-color:#0000cc;background:#ffffe0}
+.btn{width:100%;margin-top:14px;background:#c0c0c0;color:#000000;border:2px outset #ffffff;border-radius:0;padding:12px;font:700 13px/1 "Consolas","Lucida Console","Courier New",monospace;letter-spacing:.06em;cursor:pointer}
+.btn:hover{background:#000080;color:#ffff00;border-color:#ffff00}
+.btn:active{transform:none;border-style:inset}
+.btn.alt{background:#c0c0c0;color:#000000;border:2px outset #ffffff}
+.note{font-size:12px;color:#202020;margin-top:10px}
+a{color:#0000cc}
+#msg{min-height:22px;margin-top:14px;font-size:13px;font-weight:600}
+#msg.ok{color:#006000} #msg.err{color:#c00000} #msg.note{color:#806000}
+.tag{display:inline-block;font-size:10px;padding:2px 8px;border:1px solid #000080;border-radius:0;color:#000080;margin-left:6px;vertical-align:2px;background:#ffffcc}
 </style></head><body><div class="wrap">
 <h1>OTP DELIVERY SETUP</h1>
 <p class="sub">Stock Radar · owner only. Email + phone. This page opens only on the server PC (localhost) or after login.</p>
@@ -8365,30 +8366,31 @@ function stmtHtml(q) {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Stock Radar ${stmtTitle} · ${stmtEsc(mktName)} · ${stmtEsc(f.from)} to ${stmtEsc(f.to)}</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#111;font:12px/1.45 "Segoe UI",Arial,sans-serif}
-.wrap{max-width:1400px;margin:0 auto;padding:18px}
-.head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;border-bottom:3px solid #111;padding-bottom:10px}
-.brand{font-size:22px;font-weight:900;letter-spacing:.5px}.brand span{color:#b8860b}
-.sub{color:#555;font-size:11px;margin-top:2px}.meta{text-align:right;font-size:11px;color:#333}
-.btn{background:#111;color:#fff;border:0;border-radius:7px;padding:8px 14px;font-weight:800;cursor:pointer;margin-top:6px}
+*{box-sizing:border-box}body{margin:0;background:#000080;color:#000000;font:12px/1.45 "Consolas","Lucida Console","Courier New",monospace}
+.wrap{max-width:1400px;margin:0 auto;padding:18px;background:#ffffff;border:2px solid #000000}
+.head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;border-bottom:3px solid #000000;padding-bottom:10px}
+.brand{font-size:22px;font-weight:900;letter-spacing:.5px;color:#000080}.brand span{color:#000000}
+.sub{color:#202020;font-size:11px;margin-top:2px}.meta{text-align:right;font-size:11px;color:#202020}
+.btn{background:#c0c0c0;color:#000000;border:2px outset #ffffff;border-radius:0;padding:8px 14px;font-weight:800;cursor:pointer;margin-top:6px;font-family:inherit}
+.btn:hover{background:#000080;color:#ffff00;border-color:#ffff00}
 .cards{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
-.card{border:1px solid #ccd3dc;border-radius:9px;padding:8px 10px;background:#fff}
-.card em{display:block;font-style:normal;font-size:9px;letter-spacing:.4px;color:#5b6572;font-weight:800;text-transform:uppercase}
-.card b{display:block;font-size:17px;font-weight:900;margin-top:2px}.card span{display:block;font-size:10px;color:#5b6572}
-.up{color:#0a8f5b}.dn{color:#c62839}
-h2{font-size:13px;margin:16px 0 6px;padding-bottom:4px;border-bottom:1px solid #c9d1db;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
-h2.dayh b{font-size:15px}h2.dayh small{font-weight:500;color:#5b6572;font-size:10px}
-table{width:100%;border-collapse:collapse;background:#fff;font-size:10.5px;table-layout:auto}
-th,td{border:1px solid #d5dce4;padding:4px 5px;text-align:left;vertical-align:top}
-th{background:#eef1f5;font-size:9px;text-transform:uppercase;letter-spacing:.3px;color:#3d4652}
-td.r,th.r{text-align:right;white-space:nowrap}td small{color:#5b6572;font-size:9px}
-.mk{font-size:8px;font-weight:800;border-radius:4px;padding:1px 4px;white-space:nowrap}
-.mk.st{background:#e7f4ec;color:#0a7a4d}.mk.op{background:#fdf1d6;color:#8a6500}.mk.cr{background:#ece9ff;color:#4b3bbd}
-.hold{background:#ffe9c7;color:#8a4b00;font-size:8px;font-weight:800;border-radius:4px;padding:1px 4px}
-.real{background:#dff5ea;color:#0a7a4d;font-size:8px;font-weight:800;border-radius:4px;padding:1px 4px}
-.sig{background:#eef1f5;color:#4a5563;font-size:8px;font-weight:800;border-radius:4px;padding:1px 4px}
-.note{color:#5b6572;font-size:10px;margin-top:10px;line-height:1.5}.empty{padding:14px;background:#fff;border:1px dashed #b8c2ce;border-radius:8px;color:#5b6572}
-@media print{body{background:#fff}.wrap{padding:0;max-width:none}.noprint{display:none!important}.card,table{break-inside:auto}tr{break-inside:avoid}@page{size:A4 landscape;margin:8mm}}
+.card{border:2px solid #000000;border-radius:0;padding:8px 10px;background:#f0f0ff}
+.card em{display:block;font-style:normal;font-size:9px;letter-spacing:.4px;color:#000080;font-weight:800;text-transform:uppercase}
+.card b{display:block;font-size:17px;font-weight:900;margin-top:2px}.card span{display:block;font-size:10px;color:#202020}
+.up{color:#008000}.dn{color:#c00000}
+h2{font-size:13px;margin:16px 0 6px;padding-bottom:4px;border-bottom:2px solid #000000;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;color:#000080}
+h2.dayh b{font-size:15px}h2.dayh small{font-weight:500;color:#202020;font-size:10px}
+table{width:100%;border-collapse:collapse;background:#ffffff;font-size:10.5px;table-layout:auto}
+th,td{border:1px solid #000000;padding:4px 5px;text-align:left;vertical-align:top}
+th{background:#000080;font-size:9px;text-transform:uppercase;letter-spacing:.3px;color:#ffffff}
+td.r,th.r{text-align:right;white-space:nowrap}td small{color:#202020;font-size:9px}
+.mk{font-size:8px;font-weight:800;border-radius:0;padding:1px 4px;white-space:nowrap;border:1px solid #000000}
+.mk.st{background:#d8ffd8;color:#006000}.mk.op{background:#ffffcc;color:#806000}.mk.cr{background:#e0e0ff;color:#000080}
+.hold{background:#ffe9c7;color:#8a4b00;font-size:8px;font-weight:800;border-radius:0;padding:1px 4px}
+.real{background:#dff5ea;color:#006000;font-size:8px;font-weight:800;border-radius:0;padding:1px 4px}
+.sig{background:#e6e6e6;color:#202020;font-size:8px;font-weight:800;border-radius:0;padding:1px 4px}
+.note{color:#202020;font-size:10px;margin-top:10px;line-height:1.5}.empty{padding:14px;background:#ffffff;border:2px dashed #000000;border-radius:0;color:#202020}
+@media print{body{background:#fff}.wrap{padding:0;max-width:none;border:0}.noprint{display:none!important}.card,table{break-inside:auto}tr{break-inside:avoid}@page{size:A4 landscape;margin:8mm}}
 @media (max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}}
 </style></head><body><div class="wrap">
 <div class="head"><div><div class="brand">STOCK RADAR <span>· ${stmtTitle}</span></div>
