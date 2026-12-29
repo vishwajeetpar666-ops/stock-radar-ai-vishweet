@@ -1808,12 +1808,13 @@ body:not([data-tr-unlocked="1"]) #trBody > .tr-cols{display:none!important}
 .chart-pane, #candles, .chart-lg, .sp-chart{overflow:hidden;}
 .chart-pane > *, #candles > *, .chart-lg > *, .sp-chart > *{max-width:100%;}
 
-/* v226 mini live chart inside chat head (contained) */
-.chat-spark-wrap{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0;max-width:170px;overflow:hidden;flex:0 0 auto;}
-.chat-spark{width:120px;height:28px;flex:0 0 auto;display:block;background:#001a66;border:1px solid #ffffff;}
-.chat-spark-px{font-size:10px;font-weight:700;color:#ffff00;white-space:nowrap;min-width:42px;text-align:right;}
-.chat-head{gap:8px;}
-.chat-head .on{margin-left:0!important;}
+/* v228 mini live chart inside chat head (contained, soft theme) */
+.chat-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:8px 10px;min-width:0;max-width:100%;}
+.chat-head .cn{flex:0 0 auto;}
+.chat-head .cs{flex:1 1 110px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.chat-spark-wrap{flex:1 1 100%;min-width:0;max-width:100%;margin-left:0;gap:6px;overflow:hidden;}
+.chat-spark{flex:1 1 auto;min-width:0;height:24px;display:block;background:var(--field);border:1px solid var(--line);touch-action:none;}
+.chat-spark-px{font-size:10px;font-weight:700;color:var(--acc);white-space:nowrap;min-width:0;text-align:right;overflow:hidden;text-overflow:ellipsis;}
 
 /* v227 SOFT RETRO THEME — Norton Commander / Turbo C++ look, warm low-glare paper + deep navy (no pure white / neon yellow) */
 body, body[data-theme="dark"], body[data-theme="light"]{
@@ -1930,3 +1931,41 @@ header.top,.rail,.tape,.tape-sticky,.tv-topbar,.sp-bar,.sp-head,.tr-card,.sp-she
 .sp-toast{background:var(--bar)!important;color:var(--bar-ink)!important;border:2px solid #8a93ad!important;border-radius:0!important;}
 .ex-tag.nse{background:#d3d6e0!important;color:#1f3c7a!important;border-color:#1f3c7a!important;}
 .chat-spark-px{color:#1f3c7a!important;}
+
+/* v228 SOFT RETRO CONTAINMENT + IN-CARD SPARKLINES (chat pane, cards, chips) */
+/* chat head: title / sub truncate, live spark goes to its own row */
+.chat-head .cs{max-width:100%;}
+/* live strip inside the chat pane (always inside, no overflow) */
+.desk-live-strip{display:flex;align-items:center;gap:8px;padding:4px 10px;background:var(--hl);border-bottom:1px solid var(--line);flex:0 0 auto;min-width:0;max-width:100%;overflow:hidden;}
+.desk-live-strip .dls-dot{width:6px;height:6px;border-radius:50%;background:var(--mut);flex:0 0 auto;}
+.desk-live-strip .dls-dot.on{background:var(--grn);box-shadow:0 0 0 2px rgba(30,107,60,.18);}
+.desk-live-strip .dls-txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9.5px;color:var(--tx);}
+.desk-live-strip .dls-t{flex:0 0 auto;font-size:9px;color:var(--mut);font-variant-numeric:tabular-nums;}
+/* chat messages: stay inside the message box (no spill) */
+.chat-body .msg,.chat-body .msg.ai,.chat-body .msg.desk,.chat-body .msg.me,.chat-body .msg.sys{max-width:100%;}
+.chat-body .msg{overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box;}
+.chat-body .msg *{max-width:100%;}
+.chat-body .msg img,.chat-body .msg canvas,.chat-body .msg svg,.chat-body .msg video,.chat-body .msg table{max-width:100%;}
+.chat-body .msg table{display:block;overflow-x:auto;}
+.desk-kv{grid-template-columns:minmax(0,auto) minmax(0,1fr);}
+.desk-kv span{white-space:normal;overflow-wrap:anywhere;}
+.desk-kv b{overflow-wrap:anywhere;word-break:break-word;min-width:0;}
+.desk-row{min-width:0;max-width:100%;}
+.desk-row b,.desk-row em{min-width:0;overflow-wrap:anywhere;}
+.chat-input input{min-width:0;max-width:100%;}
+.chat-input{max-width:100%;}
+.desk-chips{max-width:100%;overflow:hidden;}
+/* in-card sparklines: absolute, inside the card; card sizes unchanged */
+.pulse-card{position:relative;}
+.rate-card{position:relative;overflow:hidden;}
+.pulse-card .pc-lbl{max-width:calc(100% - 52px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.pulse-card .pc-val,.pulse-card .pc-chg{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.pulse-card .pc-spark{position:absolute;top:9px;right:9px;width:46px;height:18px;pointer-events:none;z-index:1;}
+.bcard .lbl{max-width:calc(100% - 54px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.bcard .val,.bcard .chg{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.bcard .bc-spark{position:absolute;top:8px;right:8px;width:48px;height:18px;pointer-events:none;z-index:1;}
+.rate-card .rc-spark{position:absolute;top:8px;right:8px;width:42px;height:16px;pointer-events:none;z-index:1;}
+.rate-card.has-spark>span{max-width:calc(100% - 46px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.rate-card b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.rate-card em{overflow-wrap:anywhere;}
+.pulse-grid>*,.board>*,.rates-grid>*{min-width:0;}

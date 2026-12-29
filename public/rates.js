@@ -36,6 +36,8 @@
     return r.json();
   }
   const grab = async u => { try { return await get(u); } catch (e) { return null; } };
+  /* real intraday spark symbols available from /api/sparks (Yahoo 5m closes) */
+  const SPARK_SYM = { gold24: 'GC=F', gold22: 'GC=F', gold18: 'GC=F', silver: 'SI=F', copper: 'HG=F' };
 
   /* ---------- live loop: commodities + USDINR + converter pair (2 s) ---------- */
   async function loadLive() {
@@ -97,11 +99,13 @@
     const usdPct = c.usdInrDayPct != null ? Number(c.usdInrDayPct) : 0;
     const usdDir = usdPct > 0.0001 ? 'up' : usdPct < -0.0001 ? 'down' : 'flat';
     const usdArrow = usdDir === 'up' ? '▲' : usdDir === 'down' ? '▼' : '•';
-    const dollarCard = usdVal != null ? `<div class="rate-card ${usdDir}">
+    const dollarSpark = usdVal != null ? `<canvas class="rc-spark" data-spark="USDINR=X" data-px="${usdVal}" aria-hidden="true"></canvas>` : '';
+    const dollarCard = usdVal != null ? `<div class="rate-card ${usdDir} has-spark">
         <span>Dollar (USD)</span>
         <b>${money(usdVal, 2)}</b>
         <em class="rate-chg ${usdDir}">${usdArrow} ${usdPct > 0 ? '+' : ''}${usdPct.toFixed(2)}% today</em>
         <em>1 USD in INR · ${usdLive ? 'live FX' : 'FX'}${usdLive ? ' · ' + clock(usdLive.at) : ''}</em>
+        ${dollarSpark}
       </div>` : '';
     const cards = c.items.map(it => {
       if (it.value == null) {
@@ -111,14 +115,17 @@
       const prev = R.lastVals[it.id];
       const flash = prev != null && Math.abs(prev - it.value) > 0.0001 ? (it.value > prev ? ' flash-up' : ' flash-down') : '';
       R.lastVals[it.id] = it.value;
-      return `<div class="rate-card ${ch.dir}${flash}" data-rid="${E(it.id)}">
+      const sp = SPARK_SYM[it.id] || null;
+      return `<div class="rate-card ${ch.dir}${flash}${sp ? ' has-spark' : ''}" data-rid="${E(it.id)}">
         <span>${E(it.name)}</span>
+        ${sp ? `<canvas class="rc-spark" data-spark="${sp}" aria-hidden="true"></canvas>` : ''}
         <b>${money(it.value, 2)}</b>
         <em class="rate-chg ${ch.dir}">${ch.arrow} ${ch.pct > 0 ? '+' : ''}${ch.pct.toFixed(2)}%</em>
         <em>${E(it.unit)}${it.source ? ' · ' + E(it.source) : ''}</em>
       </div>`;
     }).join('');
     g.innerHTML = cards + dollarCard;
+    if (typeof window.SRSparkRedraw === 'function') window.SRSparkRedraw();
     const m = $('ratesMeta');
     if (m) m.textContent = 'live · ' + clock(c.at) + ' IST · auto-refresh every 2s';
   }

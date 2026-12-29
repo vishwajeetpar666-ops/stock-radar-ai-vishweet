@@ -458,22 +458,43 @@ function drawChatSpark(price) {
     if (S._spark.length > 60) S._spark = S._spark.slice(-60);
   }
   const arr = S._spark;
+  if (!arr.length) return;
+  // draw at device pixels so the canvas stays crisp and inside its CSS box
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cssW = c.clientWidth || 120, cssH = c.clientHeight || 26;
+  const W = Math.max(8, Math.round(cssW * dpr)), H = Math.max(6, Math.round(cssH * dpr));
+  if (c.width !== W) c.width = W;
+  if (c.height !== H) c.height = H;
   const ctx = c.getContext && c.getContext('2d');
-  if (!ctx || !arr.length) return;
-  const w = c.width, h = c.height;
-  ctx.clearRect(0, 0, w, h);
-  let min = Math.min.apply(null, arr), max = Math.max.apply(null, arr);
+  if (!ctx) return;
+  ctx.clearRect(0, 0, W, H);
+  let min = Infinity, max = -Infinity;
+  for (let i = 0; i < arr.length; i++) {
+    const n = Number(arr[i]);
+    if (isFinite(n)) { if (n < min) min = n; if (n > max) max = n; }
+  }
+  if (!isFinite(min) || !isFinite(max)) return;
   if (max === min) { max = min + 1; min = min - 1; }
-  const pad = 2;
+  const pad = 2 * dpr;
+  const up = arr[arr.length - 1] >= arr[0];
+  const color = up ? '#1e6b3c' : '#9e2626';
   ctx.beginPath();
   for (let i = 0; i < arr.length; i++) {
-    const x = pad + (i * (w - pad * 2) / Math.max(1, arr.length - 1));
-    const y = h - pad - ((arr[i] - min) * (h - pad * 2) / (max - min));
+    const x = pad + (i * (W - pad * 2) / Math.max(1, arr.length - 1));
+    const y = H - pad - ((arr[i] - min) * (H - pad * 2) / (max - min));
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
-  ctx.strokeStyle = '#00ff66';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1, 1.2 * dpr);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   ctx.stroke();
+  // last price dot
+  const lx = pad + (((arr.length - 1) * (W - pad * 2)) / Math.max(1, arr.length - 1));
+  const ly = H - pad - ((arr[arr.length - 1] - min) * (H - pad * 2) / (max - min));
+  ctx.beginPath();
+  ctx.arc(lx, ly, Math.max(1.2, 1.5 * dpr), 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
 }
 
 function onLiveTick(d) {
@@ -484,6 +505,8 @@ function onLiveTick(d) {
   renderLiveStats(d);
   applyTickCandle(d);
   drawChatSpark(d.price);
+  // chat head / strip / spark: update instantly on every tick (zero lag)
+  if (typeof deskStripRefresh === 'function') deskStripRefresh();
 }
 
 function flash(el, dir) {
@@ -726,12 +749,16 @@ function paintPulse(idx) {
       ch.className = 'pc-chg ' + cl(x.changePercent);
     }
     card.classList.toggle('down', Number(x.changePercent) < 0);
+    card.dataset.dir = cl(x.changePercent);
+    const cv = card.querySelector('.pc-spark');
+    if (cv && x.price != null && isFinite(x.price)) cv.dataset.px = x.price;
     if (bar && Number.isFinite(x.price) && Number.isFinite(x.low) && Number.isFinite(x.high) && x.high > x.low) {
       const pos = Math.max(4, Math.min(100, ((x.price - x.low) / (x.high - x.low)) * 100));
       bar.style.width = pos.toFixed(1) + '%';
     }
     if (Number.isFinite(x.changePercent)) { sum += x.changePercent; n++; }
   });
+  paintCardSparks();
   // Mood from average of the 4 headline indices
   const mood = $('pulseMood');
   if (mood && n) {
@@ -743,6 +770,114 @@ function paintPulse(idx) {
     if (b) b.textContent = up ? 'BULLISH' : down ? 'BEARISH' : 'SIDEWAYS';
   }
 }
+/* ==================================================================
+   v228: CONTAINED CARD SPARKLINES — real Yahoo 5-minute intraday closes
+   (server /api/sparks, cached 25 s). No feed = no line, never fake.
+   ================================================================== */
+const SPARK = { items: {}, at: 0, busy: false, triedAt: 0 };
+window.SRSparkFor = function (sym) {
+  const arr = sym && SPARK.items ? SPARK.items[sym] : null;
+  return Array.isArray(arr) && arr.length >= 2 ? arr : null;
+};
+function sparkSeries(sym, livePx) {
+  const base = window.SRSparkFor(sym);
+  if (!base) return null;
+  const out = base.slice(-60);
+  const p = Number(livePx);
+  if (livePx !== undefined && livePx !== null && isFinite(p) && p > 0) {
+    if (Math.abs(out[out.length - 1] - p) > 1e-9) out.push(p);
+    else out[out.length - 1] = p;
+  }
+  return out;
+}
+function sCol(dir) { return dir === 'down' ? '#9e2626' : dir === 'up' ? '#1e6b3c' : '#1f3c7a'; }
+function drawSparkCanvas(cv, arr, color, opts) {
+  if (!cv || !Array.isArray(arr) || arr.length < 2) return false;
+  const o = opts || {};
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cssW = cv.clientWidth || o.w || 50;
+  const cssH = cv.clientHeight || o.h || 20;
+  const W = Math.max(8, Math.round(cssW * dpr)), H = Math.max(6, Math.round(cssH * dpr));
+  if (cv.width !== W) cv.width = W;
+  if (cv.height !== H) cv.height = H;
+  const ctx = cv.getContext && cv.getContext('2d');
+  if (!ctx) return false;
+  ctx.clearRect(0, 0, W, H);
+  let min = Infinity, max = -Infinity;
+  for (const v of arr) {
+    const n = Number(v);
+    if (isFinite(n)) { if (n < min) min = n; if (n > max) max = n; }
+  }
+  if (!isFinite(min) || !isFinite(max)) return false;
+  const base = Number(o.base);
+  if (isFinite(base) && base > 0) { min = Math.min(min, base); max = Math.max(max, base); }
+  if (max === min) { max = min + 1; min = min - 1; }
+  const padX = 1.5 * dpr, padY = 2 * dpr;
+  const xAt = i => padX + i * (W - padX * 2) / Math.max(1, arr.length - 1);
+  const yAt = v => H - padY - (v - min) * (H - padY * 2) / (max - min);
+  if (isFinite(base) && base > 0) {
+    const by = yAt(base);
+    ctx.strokeStyle = 'rgba(36,36,36,.32)';
+    ctx.lineWidth = Math.max(1, dpr);
+    ctx.setLineDash([2 * dpr, 2 * dpr]);
+    ctx.beginPath(); ctx.moveTo(padX, by); ctx.lineTo(W - padX, by); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.beginPath();
+  ctx.moveTo(xAt(0), yAt(arr[0]));
+  for (let i = 1; i < arr.length; i++) ctx.lineTo(xAt(i), yAt(arr[i]));
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.2, 1.5 * dpr);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.stroke();
+  const lx = xAt(arr.length - 1), ly = yAt(arr[arr.length - 1]);
+  ctx.beginPath(); ctx.arc(lx, ly, Math.max(1.4, 1.8 * dpr), 0, Math.PI * 2);
+  ctx.fillStyle = color; ctx.fill();
+  return true;
+}
+window.SRSparkDraw = function (cv, arr, color, base) { return drawSparkCanvas(cv, arr, color, { base }); };
+function paintCardSparks() {
+  // Pulse hero cards (NIFTY 50 / BANK NIFTY / SENSEX / NIFTY IT)
+  document.querySelectorAll('.pulse-card').forEach(card => {
+    const cv = card.querySelector('.pc-spark'); if (!cv) return;
+    const sym = cv.dataset.spark || card.dataset.sym;
+    const arr = sparkSeries(sym, cv.dataset.px);
+    const dir = card.dataset.dir || (card.classList.contains('down') ? 'down' : 'up');
+    cv.style.visibility = arr ? 'visible' : 'hidden';
+    if (arr) drawSparkCanvas(cv, arr, sCol(dir), { w: 50, h: 22 });
+  });
+  // Market board index cards
+  document.querySelectorAll('#marketBoard .bcard[data-sym]').forEach(card => {
+    const cv = card.querySelector('.bc-spark'); if (!cv) return;
+    const arr = sparkSeries(card.dataset.sym, cv.dataset.px);
+    const dir = card.dataset.dir || 'flat';
+    cv.style.visibility = arr ? 'visible' : 'hidden';
+    if (arr) drawSparkCanvas(cv, arr, sCol(dir), { w: 56, h: 24 });
+  });
+  // Commodity / currency cards (built by rates.js)
+  document.querySelectorAll('.rate-card .rc-spark').forEach(cv => {
+    const arr = sparkSeries(cv.dataset.spark, cv.dataset.px);
+    const card = cv.closest('.rate-card');
+    const dir = card ? (card.classList.contains('down') ? 'down' : card.classList.contains('up') ? 'up' : 'flat') : 'flat';
+    cv.style.visibility = arr ? 'visible' : 'hidden';
+    if (arr) drawSparkCanvas(cv, arr, sCol(dir), { w: 40, h: 16 });
+  });
+}
+async function loadSparks(force) {
+  if (document.hidden || SPARK.busy) return;
+  const now = Date.now();
+  if (!force && SPARK.at && now - SPARK.triedAt < 20000) return;
+  SPARK.busy = true; SPARK.triedAt = now;
+  try {
+    const d = await api('/api/sparks', { timeout: 7000 });
+    if (d && d.items && typeof d.items === 'object') {
+      SPARK.items = d.items; SPARK.at = d.at || now;
+    }
+  } catch (e) { /* keep previous real series */ }
+  finally { SPARK.busy = false; }
+  paintCardSparks();
+}
+window.SRSparkRedraw = paintCardSparks;
 /* Breadth bar from market-report (NSE + BSE combined). */
 function paintBreadth(d) {
   const up = ((d.nse && d.nse.up) || 0) + ((d.bse && d.bse.up) || 0);
@@ -768,12 +903,14 @@ async function loadMarket(fast) {
     try { idx = (await api('/api/market')).indices || []; } catch (e) { /* offline */ }
     const bt = $('boardTime'); if (bt) bt.textContent = new Date().toLocaleTimeString('en-IN');
     paintPulse(idx);
+    // in-card sparklines (server cached /api/sparks; throttled in loadSparks)
+    loadSparks();
 
     const key = x => ({ 'NIFTY 50': 'nifty50', 'BANK NIFTY': 'banknifty', 'SENSEX': 'sensex', 'NIFTY IT': 'niftyit' })[x.label];
-    const cardFor = x => `<div class="bcard${key(x) ? ' clickable' : ''}" data-lb="${esc(x.label)}"${key(x) ? ` data-idx="${key(x)}"` : ''}><div class="lbl">${esc(x.label)}</div>
+    const cardFor = x => `<div class="bcard${key(x) ? ' clickable' : ''}" data-lb="${esc(x.label)}" data-sym="${esc(x.symbol || '')}" data-dir="${cl(x.changePercent)}"${key(x) ? ` data-idx="${key(x)}"` : ''}><div class="lbl">${esc(x.label)}</div>
       <div class="val">${x.error ? '—' : fmt(x.price)}</div>
       <div class="chg ${cl(x.changePercent)}">${x.error ? '' : sg(x.change) + ' · ' + sg(x.changePercent) + '%'}</div>
-      ${key(x) ? '<div class="idx-hint">tap for stocks ▸</div>' : ''}</div>`;
+      ${key(x) ? '<div class="idx-hint">tap for stocks ▸</div>' : ''}<canvas class="bc-spark" data-spark="${esc(x.symbol || '')}" aria-hidden="true"></canvas></div>`;
     const mb = $('marketBoard');
     const mbSig = idx.map(x => x.label).join('|');
     if (mb) {
@@ -787,6 +924,9 @@ async function loadMarket(fast) {
           const ct = x.error ? '' : sg(x.change) + ' · ' + sg(x.changePercent) + '%';
           if (v && v.textContent !== vt) v.textContent = vt;
           if (c && c.textContent !== ct) { c.textContent = ct; c.className = 'chg ' + cl(x.changePercent); }
+          card.dataset.dir = cl(x.changePercent);
+          const cv = card.querySelector('.bc-spark');
+          if (cv && x.price != null && isFinite(x.price)) cv.dataset.px = x.price;
         });
       } else {
         mb.innerHTML = idx.map(cardFor).join('') +
@@ -794,7 +934,12 @@ async function loadMarket(fast) {
           '<div class="bcard" id="mktRepBse"><div class="lbl">BSE</div><div class="val">…</div></div>';
         mb.dataset.sig = mbSig;
         S.repAt = 0;
+        idx.forEach(x => {
+          const card = mb.querySelector('[data-lb="' + x.label.replace(/"/g, '') + '"] .bc-spark');
+          if (card && x.price != null && isFinite(x.price)) card.dataset.px = x.price;
+        });
       }
+      paintCardSparks();
     }
     // Market report in the background (60s cache) - does not block the board.
     loadMarketReport();
@@ -1763,7 +1908,7 @@ function pushChat(n) {
    the next 10 minutes. Everything comes from real numbers already on
    this device. It is a study, not a guarantee.
    ================================================================== */
-const DESK = { sym: '', sig: '', postedSig: '', lastMsg: 0, timer: null, tf5: new Map() };
+const DESK = { sym: '', sig: '', postedSig: '', lastMsg: 0, timer: null, tf5: new Map(), postedPx: 0, lastDir: '' };
 const DESK_COUNTRIES = [
   { c: 'India', f: '🇮🇳', focus: 'NSE/BSE structure', w: { vw: 0.5, news: 0.3, level: 0.2 } },
   { c: 'United States', f: '🇺🇸', focus: 'flows + momentum', w: { trend: 0.45, momentum: 0.35, ret: 0.2 } },
@@ -1931,6 +2076,47 @@ function deskLive(a) {
   if (!a) return;
   const sub = $('deskHeadSub');
   if (sub) sub.textContent = `${a.symbol} · ₹${fmt(a.price)} · ${(a.vishwajeet || {}).signal || a.direction || '—'}`;
+  if (typeof deskStripRefresh === 'function') deskStripRefresh();
+}
+
+/* freshest analysis state for the open desk symbol (live tick preferred) */
+function deskLiveState() {
+  const a = S.analysis;
+  if (!a || !DESK.sym || DESK.sym !== a.symbol) return null;
+  if (S.live && S.live.symbol === DESK.sym && S.live.ex === (a.exchange || 'NSE')) {
+    return {
+      symbol: a.symbol, exchange: a.exchange || 'NSE', name: a.name,
+      price: S.live.price,
+      changePercent: (S.live.changePercent != null && isFinite(S.live.changePercent)) ? S.live.changePercent : a.changePercent,
+      rsi: a.rsi,
+      v: a.vishwajeet || {},
+      open: S.live.open, high: S.live.high, low: S.live.low,
+      hasLive: true
+    };
+  }
+  return a;
+}
+/* refresh the strip under the chat head on every market tick - zero lag */
+function deskStripRefresh() {
+  const el = $('deskLiveStrip');
+  if (!el) return;
+  const a = deskLiveState();
+  if (!a) {
+    const d = el.querySelector('.dls-dot');
+    if (d) d.classList.add('off');
+    const t = $('deskLiveTxt');
+    if (t) t.textContent = 'AI desk: open a stock on the chart';
+    return;
+  }
+  const px = (a.price != null && isFinite(Number(a.price))) ? Number(a.price) : null;
+  let txt = a.symbol + ' · ';
+  if (px != null) txt += '₹' + fmt(px) + (Number.isFinite(a.changePercent) ? ' (' + sg(a.changePercent) + ' ' + fmt(a.changePercent) + '%)' : '');
+  const t = $('deskLiveTxt');
+  if (t) t.textContent = txt;
+  const tm = $('deskLiveTime');
+  if (tm) tm.textContent = new Date().toLocaleTimeString('en-IN', { hour12: false });
+  const d = el.querySelector('.dls-dot');
+  if (d) d.classList.remove('off');
 }
 function deskOnAnalysis(a) {
   try {
@@ -1942,20 +2128,34 @@ function deskOnAnalysis(a) {
 function deskOpenSymbol(sym) {
   if (!sym || DESK.sym === sym) return;
   DESK.sym = ''; DESK.sig = ''; DESK.postedSig = ''; DESK.lastMsg = 0;
+  DESK.postedPx = 0; DESK.lastDir = '';
   const box = $('chatMessages'); if (box) box.innerHTML = '';
   deskMsg('AI DESK', `<div class="mt">Reading <b>${esc(sym)}</b> with 8 country analysts + the Vishwajeet indicator…</div>`, 'ai');
   if (document.body.dataset.view === 'chart') openDeskTab();
 }
 function deskHeartbeat() {
-  if (document.hidden || document.body.dataset.view !== 'chart') return;
-  const a = S.analysis;
+  /* zero-lag strip refresh on every tick */
+  deskStripRefresh();
+  if (document.body.dataset.view !== 'chart') return;
+  const a = deskLiveState();
   if (!a || !DESK.sym || DESK.sym !== a.symbol) return;
-  if (Date.now() - DESK.lastMsg < 45000) return;
-  const sig = deskSig(a);
-  if (sig === DESK.postedSig) return;
-  DESK.postedSig = sig; DESK.lastMsg = Date.now();
-  const v = a.vishwajeet || {};
-  deskMsg('LIVE UPDATE', `<div class="mt"><b>${esc(a.symbol)}</b> ₹${fmt(a.price)} <span class="${cl(a.changePercent)}">${sg(a.changePercent)}%</span> · RSI ${fmt(a.rsi, 1)} · Vishwajeet <b>${esc(v.signal || a.direction || '—')}</b> · target ₹${fmt(v.target != null ? v.target : a.target)} · stop ₹${fmt(v.stop != null ? v.stop : a.stop)}. Still watching with you.</div>`, 'ai');
+  const px = (a.price != null && isFinite(Number(a.price))) ? Number(a.price) : 0;
+  const pct = Number.isFinite(a.changePercent) ? a.changePercent : 0;
+  const sig = [a.symbol, +px.toFixed(1), +pct.toFixed(1), (a.rsi || 0).toFixed(1), (a.vishwajeet || {}).signal || ''];
+  const sigKey = sig.join('|');
+  const lastPx = DESK.postedPx || px;
+  const stepPct = lastPx ? (Math.abs(px - lastPx) / Math.max(1, Math.abs(lastPx))) * 100 : Infinity;
+  const dir = pct > 0.05 ? 'up' : pct < -0.05 ? 'down' : 'flat';
+  const dirChanged = dir !== DESK.lastDir;
+  if (stepPct >= 0.5 || dirChanged || sigKey !== DESK.postedSig) {
+    DESK.postedSig = sigKey; DESK.postedPx = px; DESK.lastDir = dir;
+  }
+  // push a chat message only on a meaningful change (price step or flip), min gap 1.2 s
+  if ((stepPct >= 0.5 || dirChanged || sigKey !== DESK.postedSig) && Date.now() - DESK.lastMsg > 1200) {
+    DESK.lastMsg = Date.now();
+    const v = a.vishwajeet || {};
+    deskMsg('LIVE UPDATE', `<div class="mt"><b>${esc(a.symbol)}</b> ₹${fmt(px)} <span class="${cl(pct)}">${sg(pct)} ${fmt(pct)}%</span> · RSI ${fmt(a.rsi, 1)} · Vishwajeet <b>${esc(v.signal || a.direction || '—')}</b>. Still watching with you.</div>`, 'ai');
+  }
 }
 function openDeskTab() {
   const tab = document.querySelector('#tvRTabs button[data-r="chat"]');
@@ -2124,7 +2324,7 @@ function initChat() {
   box.innerHTML = '';
   deskMsg('AI DESK', `<div class="mt">Eight AI desks from <b>India, USA, China, Japan, Australia, Canada, Israel and South Korea</b> read every <b>NSE / BSE</b> stock together with the <b>Vishwajeet</b> indicator. Open or search a stock and I brief you instantly: today, tomorrow, news, balance sheet and the next 10 minutes.</div>
     <div class="mt desk-note">This is an indicator-based study, not a guarantee and not investment advice.</div>`, 'ai');
-  if (!DESK.timer) DESK.timer = setInterval(deskHeartbeat, 45000);
+  if (!DESK.timer) DESK.timer = setInterval(deskHeartbeat, 1000);
 }
 async function sendChat() {
   const inp = $('chatInput'); if (!inp) return;

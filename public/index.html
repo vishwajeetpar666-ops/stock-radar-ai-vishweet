@@ -89,10 +89,10 @@
   <!-- MARKET PULSE HERO — top summary, big numbers (right below the tapes) -->
   <section id="pulse" class="pulse-hero">
     <div class="pulse-grid" id="pulseGrid">
-      <div class="pulse-card" data-pulse="nifty50"><div class="pc-lbl">NIFTY 50</div><div class="pc-val">—</div><div class="pc-chg">—</div><div class="pc-bar"><i></i></div></div>
-      <div class="pulse-card" data-pulse="banknifty"><div class="pc-lbl">BANK NIFTY</div><div class="pc-val">—</div><div class="pc-chg">—</div><div class="pc-bar"><i></i></div></div>
-      <div class="pulse-card" data-pulse="sensex"><div class="pc-lbl">BSE SENSEX</div><div class="pc-val">—</div><div class="pc-chg">—</div><div class="pc-bar"><i></i></div></div>
-      <div class="pulse-card" data-pulse="niftyit"><div class="pc-lbl">NIFTY IT</div><div class="pc-val">—</div><div class="pc-chg">—</div><div class="pc-bar"><i></i></div></div>
+      <div class="pulse-card" data-pulse="nifty50" data-sym="^NSEI"><div class="pc-lbl">NIFTY 50</div><div class="pc-val">—</div><div class="pc-chg">—</div><div class="pc-bar"><i></i></div><canvas class="pc-spark" data-spark="^NSEI" aria-hidden="true"></canvas></div>
+      <div class="pulse-card" data-pulse="banknifty" data-sym="^NSEBANK"><div class="pc-lbl">BANK NIFTY</div><div class="pc-val">—</div><div class="pc-chg">—</div><div class="pc-bar"><i></i></div><canvas class="pc-spark" data-spark="^NSEBANK" aria-hidden="true"></canvas></div>
+      <div class="pulse-card" data-pulse="sensex" data-sym="^BSESN"><div class="pc-lbl">BSE SENSEX</div><div class="pc-val">—</div><div class="pc-chg">—</div><div class="pc-bar"><i></i></div><canvas class="pc-spark" data-spark="^BSESN" aria-hidden="true"></canvas></div>
+      <div class="pulse-card" data-pulse="niftyit" data-sym="^CNXIT"><div class="pc-lbl">NIFTY IT</div><div class="pc-val">—</div><div class="pc-chg">—</div><div class="pc-bar"><i></i></div><canvas class="pc-spark" data-spark="^CNXIT" aria-hidden="true"></canvas></div>
     </div>
     <div class="pulse-side">
       <div class="pulse-breadth">
@@ -266,7 +266,8 @@
             </div>
             <div class="tv-rpane" data-r="info"><div id="tvInfo"><div class="mut">Loading…</div></div></div>
             <div class="tv-rpane" data-r="chat">
-              <div class="chat-head"><div class="cn">AI DESK</div><div class="cs" id="deskHeadSub">8 country analysts · Vishwajeet</div><div class="chat-spark-wrap"><canvas id="chatSpark" class="chat-spark" width="120" height="28"></canvas><span id="chatSparkPx" class="chat-spark-px">--</span></div><div class="on" id="deskHeadLive">● live</div></div>
+              <div class="chat-head"><div class="cn">AI DESK</div><div class="cs" id="deskHeadSub">8 country analysts · Vishwajeet</div><div class="on" id="deskHeadLive">● live</div><div class="chat-spark-wrap"><canvas id="chatSpark" class="chat-spark" width="120" height="28"></canvas><span id="chatSparkPx" class="chat-spark-px">--</span></div></div>
+              <div class="desk-live-strip" id="deskLiveStrip"><span class="dls-dot" id="deskLiveDot"></span><span class="dls-txt" id="deskLiveTxt">LIVE — open a stock to stream ticks</span><span class="dls-t" id="deskLiveTime"></span></div>
               <div class="chat-body" id="chatMessages"></div>
               <div class="desk-chips" id="deskChips">
                 <button type="button" data-desk="today">Today</button>

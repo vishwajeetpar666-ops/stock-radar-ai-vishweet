@@ -3618,6 +3618,52 @@ app.get('/api/market', async (req, res) => {
   }
 });
 
+/* v228: real intraday sparklines for home/board/commodity cards.
+   Cached 25 s (Yahoo 5-minute candles) so /api/market called every second stays tiny. */
+const SPARK_SYMS = ['^NSEI', '^NSEBANK', '^BSESN', '^CNXIT', '^CNXFIN', '^NSEMDCP50', '^NSMIDCP',
+  '^CNX100', '^CRSLDX', '^CNXPSUBANK', '^CNXAUTO', '^CNXPHARMA', '^CNXFMCG', '^CNXMETAL', '^CNXENERGY',
+  '^CNXREALTY', '^CNXMEDIA', '^CNXPSE', '^CNXSERVICE', '^CNXINFRA', '^CNXCONSUM',
+  'GC=F', 'SI=F', 'HG=F', 'USDINR=X'];
+function sparkSeriesFromYahoo(json, max = 36) {
+  const r = json && json.chart && json.chart.result && json.chart.result[0];
+  const q = r && r.indicators && r.indicators.quote && r.indicators.quote[0];
+  const closes = ((q && q.close) || []).filter(v => typeof v === 'number' && isFinite(v));
+  if (closes.length < 2) return null;
+  if (closes.length <= max) return closes.map(v => +v.toFixed(4));
+  const out = [];
+  for (let i = 0; i < max; i++) {
+    out.push(+closes[Math.round(i * (closes.length - 1) / (max - 1))].toFixed(4));
+  }
+  return out;
+}
+async function loadSparkFor(sym) {
+  try {
+    return await cached('spark:v228:' + sym, 25 * 1000, async () => {
+      const json = await yahooFor(sym, '1d', '5m', { world: true });
+      return sparkSeriesFromYahoo(json);
+    });
+  } catch (e) { return null; }
+}
+app.get('/api/sparks', async (req, res) => {
+  try {
+    const payload = await cached('sparks:v228:all', 25 * 1000, async () => {
+      const items = {};
+      await Promise.all(SPARK_SYMS.map(async s => {
+        const v = await Promise.race([
+          loadSparkFor(s),
+          new Promise(r => setTimeout(() => r(null), 3200))
+        ]);
+        if (v && v.length >= 2) items[s] = v;
+      }));
+      return { at: Date.now(), items };
+    });
+    res.set('Cache-Control', 'no-store');
+    res.json(payload);
+  } catch (e) {
+    res.json({ at: Date.now(), items: {}, error: e.message });
+  }
+});
+
 app.get('/api/quotes', async (req, res) => {
   try {
     const symbols = String(req.query.symbols || '')
