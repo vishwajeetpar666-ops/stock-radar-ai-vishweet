@@ -4949,19 +4949,20 @@ function wire() {
     const nt = a.querySelector('.nt');
     openNewsReader(href, (nt ? nt.textContent : a.textContent).trim().slice(0, 120), (a.querySelector('.nm') || {}).textContent || '');
   }, true);
-  /* Auto-update: news check every 20 seconds (the server checks in the background
-     refreshes it). Index/stock prices' 1-second tick is handled by fastTimer
+  /* Auto-update: news signature check every 5 seconds (server refreshes real
+     news feeds in the background; the full list reloads only when the signature
+     changes). Index/stock prices' 1-second tick is handled by fastTimer
      and the live price engine above - no market fetch repeated here. */
   let lastNewsSig = '';
   setInterval(async () => {
     if (document.hidden) return;
     try {
-      // Only the ~100 B signature - not the full 30 KB news every 20s.
+      // Only the ~100 B signature - not the full 30 KB news every poll.
       const s = await api('/api/news-sig');
       if (lastNewsSig && s.sig !== lastNewsSig) loadNews();
       lastNewsSig = s.sig;
     } catch (e) { /* offline */ }
-  }, 20000);
+  }, 5000);
   const spBackBtn = $('spBack');
   if (spBackBtn) spBackBtn.addEventListener('click', () => {
     const f = S.spFrom;

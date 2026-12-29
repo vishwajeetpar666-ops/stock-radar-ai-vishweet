@@ -244,13 +244,16 @@ async function newsQuery(query, limit = 15, lang = 'en') {
   const hl = lang === 'hi' ? 'hi-IN' : 'en-IN';
   const ceid = lang === 'hi' ? 'IN:hi' : 'IN:en';
   const url = 'https://news.google.com/rss/search?q=' + encodeURIComponent(query) + '&hl=' + hl + '&gl=IN&ceid=' + ceid;
+  // Google News RSS is fresher - try it first, Bing only as fallback.
+  try {
+    const list = parseRss(await getText(url, 15000), limit);
+    if (list.length) return list;
+  } catch (e) { /* try fallback sources */ }
+
   try {
     const list = await bingQuery(query, limit, lang);
     if (list.length) return list;
   } catch (e) { /* try next */ }
-  try {
-    return parseRss(await getText(url, 15000), limit);
-  } catch (e) { /* try fallback sources */ }
 
   try {
     const j = JSON.parse(await getText('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(url), 15000));
@@ -426,13 +429,19 @@ async function newsScan() {
 }
 
 async function newsLive() {
-  return cached('news-live', 60 * 1000, async () => {
+  return cached('news-live', 10 * 1000, async () => {
     const queries = [
       'share market news today India stocks results profit loss',
       'NSE BSE stock news today good bad',
       'SEBI fraud penalty probe stock India today',
       'IPO listing allotment news India today',
-      'stock price surge falls news India today'
+      'stock price surge falls news India today',
+      'global markets news today world stocks',
+      'bitcoin crypto news today',
+      'why stock market falling today reason',
+      'India Pakistan tension war news today',
+      'world breaking news war attack today',
+      'ethereum solana crypto crash news today'
     ];
     const batches = await Promise.all(queries.map(q => newsQuery(q, 15).catch(() => [])));
     const all = [].concat(...batches);
@@ -507,16 +516,18 @@ async function newsLive() {
 
     const seen = new Set();
     return enriched.filter(n => {
-      const k = n.title.toLowerCase();
+      // dedupe on the cleaned title (source suffix " - Publisher" is not part of the headline)
+      const raw = String(n.title || '');
+      const k = (raw.replace(/\s[-–—|]\s[^-–—|]{1,48}$/, '').trim() || raw).toLowerCase();
       if (seen.has(k)) return false;
       seen.add(k);
       return true;
-    }).sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0)).slice(0, 50);
+    }).sort((a, b) => (Date.parse(b.pubDate || '') || 0) - (Date.parse(a.pubDate || '') || 0) || String(a.title || '').localeCompare(String(b.title || ''))).slice(0, 50);
   });
 }
 
 async function exchangeNews() {
-  return cached('exchange-news', 10 * 60 * 1000, async () => {
+  return cached('exchange-news', 2 * 60 * 1000, async () => {
     const [nseRaw, bseRaw] = await Promise.all([
       Promise.all([
         newsQuery('NSE National Stock Exchange India news today', 15),
@@ -530,10 +541,11 @@ async function exchangeNews() {
     const dedupe = arr => {
       const seen = new Set();
       return arr.filter(n => {
-        const k = n.title.toLowerCase();
+        const raw = String(n.title || '');
+        const k = (raw.replace(/\s[-–—|]\s[^-–—|]{1,48}$/, '').trim() || raw).toLowerCase();
         if (seen.has(k)) return false;
         seen.add(k); return true;
-      }).sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0)).slice(0, 20);
+      }).sort((a, b) => (Date.parse(b.pubDate || '') || 0) - (Date.parse(a.pubDate || '') || 0) || String(a.title || '').localeCompare(String(b.title || ''))).slice(0, 20);
     };
     return { nse: dedupe(nseRaw), bse: dedupe(bseRaw), time: Date.now() };
   });
@@ -542,14 +554,19 @@ async function exchangeNews() {
 /* FIR / police / SEBI action news - English first, then Hindi.
    Only from the real Google News RSS, no invented text. */
 async function firNews() {
-  return cached('fir-news', 3 * 60 * 1000, async () => {
+  return cached('fir-news', 1 * 60 * 1000, async () => {
     const enQueries = [
       'FIR registered company India stock',
       'SEBI order company India',
       'police case stock market fraud India',
       'ED raid company India shares'
     ];
-    const hiQueries = [];
+    const hiQueries = [
+      'सेबी धोखाधड़ी कंपनी जांच',
+      'पुलिस एफआईआर कंपनी शेयर',
+      'शेयर बाजार घोटाला जांच',
+      'मनी लॉन्ड्रिंग सीबीआई छापेमारी'
+    ];
     const run = (qs, lang) => Promise.all(qs.map(q => newsQuery(q, 8, lang).catch(() => []))).then(a => [].concat(...a));
     const [enRaw, hiRaw] = await Promise.all([run(enQueries, 'en'), run(hiQueries, 'hi')]);
     const clean = arr => {
@@ -557,9 +574,9 @@ async function firNews() {
       return arr.filter(n => {
         const k = String(n.title || '').toLowerCase();
         if (!k || seen.has(k)) return false;
-        // MSN / Google redirect pages can't be read inside the app - skip
-        // them so every line opens as a full article.
-        if (/msn\.com|news\.google\.com/i.test(n.link || '')) return false;
+        // MSN redirect pages can't be read inside the app - skip those.
+        // (Google News links are still kept: the in-app reader opens them.)
+        if (/msn\.com/i.test(n.link || '')) return false;
         seen.add(k); return true;
       }).sort((a, b) => new Date(b.pubDate || 0) - new Date(a.pubDate || 0));
     };

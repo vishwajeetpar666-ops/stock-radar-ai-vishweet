@@ -6966,7 +6966,7 @@ app.get('/api/universe', async (req, res) => {
 
 app.get('/api/news-live', async (req, res) => {
   try {
-    const news = await swr('news-live', 45 * 1000, () => UNIVERSE.newsLive());
+    const news = await swr('news-live', 10 * 1000, () => UNIVERSE.newsLive());
     res.json({ news, time: Date.now() });
   } catch (e) {
     try { res.json({ news: await UNIVERSE.newsLive(), time: Date.now() }); }
@@ -6974,11 +6974,11 @@ app.get('/api/news-live', async (req, res) => {
   }
 });
 
-/* Light signature check: the client should not request the full 30 KB news every 20s,
+/* Light signature check: the client should not request the full 30 KB news every poll,
    just this ~100 B. If it changed, load the full news then. */
 app.get('/api/news-sig', async (req, res) => {
   try {
-    const news = await swr('news-live', 45 * 1000, () => UNIVERSE.newsLive());
+    const news = await swr('news-live', 10 * 1000, () => UNIVERSE.newsLive());
     const top = (news && news[0]) || {};
     res.json({
       sig: String(top.title || '') + '|' + (news ? news.length : 0) + '|' + String(top.pubDate || ''),
@@ -7238,12 +7238,12 @@ app.get('/api/predict', async (req, res) => {
 });
 
 app.get('/api/exchange-news', async (req, res) => {
-  try { res.json(await swr('exchange-news', 5 * 60 * 1000, () => UNIVERSE.exchangeNews())); }
+  try { res.json(await swr('exchange-news', 2 * 60 * 1000, () => UNIVERSE.exchangeNews())); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/api/fir-news', async (req, res) => {
-  try { res.json(await swr('fir-news', 2 * 60 * 1000, () => UNIVERSE.firNews())); }
+  try { res.json(await swr('fir-news', 1 * 60 * 1000, () => UNIVERSE.firNews())); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -7254,7 +7254,7 @@ app.get('/api/news-scan', async (req, res) => {
 
 app.get('/api/ipo', async (req, res) => {
   try {
-    const news = await swr('ipo-news', 5 * 60 * 1000, () => UNIVERSE.ipoNews());
+    const news = await swr('ipo-news', 2 * 60 * 1000, () => UNIVERSE.ipoNews());
     res.json({ news, time: Date.now() });
   } catch (e) {
     res.status(500).json({ error: e.message });
