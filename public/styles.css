@@ -1894,3 +1894,8 @@ a{color:#0000aa;}
 @media screen{
   #idxPanel,#newsPanel,#stockPanel,#spReport,#spShareSheet,#overlay{background:rgba(0,0,128,.45)!important;}
 }
+.tv-tools{background:#ffffff!important;border:2px solid #000000!important;border-radius:0!important;}
+.tv-tools button.on{background:#000080!important;color:#ffff00!important;}
+.tv-tool-sep{background:#000000!important;}
+.tv-text-input{background:#ffffff!important;color:#000000!important;border:2px solid #000000!important;border-radius:0!important;font-family:"Consolas","Lucida Console","Courier New",monospace!important;}
+.sp-toast{background:#000080!important;color:#ffffff!important;border:2px solid #ffffff!important;border-radius:0!important;}
