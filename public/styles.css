@@ -1,6 +1,5 @@
 /* Stock Radar — Indian Stock Market (Real Data)
-   Binance-style dark trading terminal skin
-   (website + Windows desktop 32/64-bit + Android app) */
+   Soft-retro v227 theme: warm paper panels + deep navy (no pure white / neon yellow) */
 
 body[data-theme="dark"]{
   --bg:#181A20; --pnl:#1E2329; --pnl2:#2B3139; --line:#2B3139; --line2:#474D57;
