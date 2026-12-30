@@ -1902,8 +1902,11 @@ header.top button,header.top .search input{color:#222221!important;}
 .tape-pin b{color:var(--acc)!important;}
 .tape-track{background:transparent!important;}
 .np-card .top{background:transparent!important;color:var(--tx)!important;border:0!important;position:static!important;height:auto!important;padding:0!important;}
-.status{background:var(--grn)!important;color:#ffffff!important;border:1px solid #bbf7d0!important;}
-.status.closed{background:var(--red)!important;color:#ffffff!important;}
+.status{background:var(--grn)!important;color:#ffffff!important;border:1px solid #bbf7d0!important;box-shadow:0 2px 8px rgba(34,197,94,.3)!important;}
+.status.closed{background:var(--red)!important;color:#ffffff!important;box-shadow:0 2px 8px rgba(239,68,68,.3)!important;}
+/* Dark mode status enhancements */
+body[data-theme="dark"] .status{background:var(--grn)!important;color:#0f172a!important;border:1px solid #166534!important;box-shadow:0 2px 12px rgba(34,197,94,.4)!important;}
+body[data-theme="dark"] .status.closed{background:var(--red)!important;color:#ffffff!important;border:1px solid #7f1d1d!important;box-shadow:0 2px 12px rgba(239,68,68,.4)!important;}
 /* Panels / content */
 .body{background:var(--paper)!important;color:var(--tx)!important;}
 .view,.tv-main,.tv-center,.tv-bottom,.tv-right,.tv-rpanes,.tv-pane,.tv-rpane,.sp-sheet,.sp-body,.sp-card,.tr-card,.pane,.sec,.card,.ex-grid>div{background:var(--pnl)!important;color:var(--tx)!important;}
@@ -1954,7 +1957,31 @@ body[data-theme="light"] #terminal.chart-full, body:not([data-theme="dark"]) #te
 body[data-theme="dark"] .tv-view{
   --bg:#0f172a!important;--pnl:#1e293b!important;--pnl2:#334155!important;--line:#475569!important;--line2:#64748b!important;--tx:#f1f5f9!important;--mut:#94a3b8!important;--acc:#3b82f6!important;--acc-ink:#0f172a!important;--blue:#3b82f6!important;--grn:#22c55e!important;--red:#ef4444!important;--org:#f97316!important;--hover:#334155!important;--hl:#1e3a5f!important;--chat:#1e293b!important;--chat2:#0f172a!important;background:#0f172a!important;color:#f1f5f9!important;border-radius:6px!important;
 }
-body[data-theme="dark"] .tv-view .tv-topbar{background:#334155!important;border-color:#475569!important;border-radius:6px!important;color:#f1f5f9!important;}
+body[data-theme="dark"] .tv-view .tv-topbar{background:#1e293b!important;border-color:#475569!important;border-radius:6px!important;color:#f1f5f9!important;}
+body[data-theme="dark"] .tv-view .tv-tabs{background:#1e293b!important;border-color:#475569!important;border-radius:6px!important;}
+body[data-theme="dark"] .tv-view .tv-tabs button{color:#f1f5f9!important;background:transparent!important;border:1px solid transparent!important;}
+body[data-theme="dark"] .tv-view .tv-tabs button:hover{background:#334155!important;color:#f1f5f9!important;}
+body[data-theme="dark"] .tv-view .tv-tabs button.on{background:#3b82f6!important;color:#ffffff!important;border-color:#3b82f6!important;}
+body[data-theme="dark"] .tv-view .tv-rtabs{background:#1e293b!important;border-color:#475569!important;border-radius:6px!important;}
+body[data-theme="dark"] .tv-view .tv-rtabs button{color:#f1f5f9!important;background:transparent!important;border:1px solid transparent!important;}
+body[data-theme="dark"] .tv-view .tv-rtabs button:hover{background:#334155!important;color:#f1f5f9!important;}
+body[data-theme="dark"] .tv-view .tv-rtabs button.on{background:#3b82f6!important;color:#ffffff!important;border-color:#3b82f6!important;}
+body[data-theme="dark"] .tv-view .tv-tfs{background:#1e293b!important;border-color:#475569!important;border-radius:6px!important;}
+body[data-theme="dark"] .tv-view .tv-tfs button{color:#f1f5f9!important;background:transparent!important;border:1px solid transparent!important;}
+body[data-theme="dark"] .tv-view .tv-tfs button:hover{background:#334155!important;color:#f1f5f9!important;}
+body[data-theme="dark"] .tv-view .tv-tfs button.on{background:#3b82f6!important;color:#ffffff!important;border-color:#3b82f6!important;}
+body[data-theme="dark"] .tv-view .filters{background:#1e293b!important;border-color:#475569!important;border-radius:6px!important;}
+body[data-theme="dark"] .tv-view .filters button{color:#f1f5f9!important;background:transparent!important;border:1px solid transparent!important;}
+body[data-theme="dark"] .tv-view .filters button:hover{background:#334155!important;color:#f1f5f9!important;}
+body[data-theme="dark"] .tv-view .filters button.on{background:#3b82f6!important;color:#ffffff!important;border-color:#3b82f6!important;}
+body[data-theme="dark"] .tv-view .ind-toggles{background:#1e293b!important;border-color:#475569!important;border-radius:6px!important;}
+body[data-theme="dark"] .tv-view .ind-toggles button{color:#f1f5f9!important;background:transparent!important;border:1px solid transparent!important;}
+body[data-theme="dark"] .tv-view .ind-toggles button:hover{background:#334155!important;color:#f1f5f9!important;}
+body[data-theme="dark"] .tv-view .ind-toggles button.on{background:#3b82f6!important;color:#ffffff!important;border-color:#3b82f6!important;}
+body[data-theme="dark"] .tv-view .tv-tools{background:#1e293b!important;border-color:#475569!important;}
+body[data-theme="dark"] .tv-view .tv-tools button{color:#f1f5f9!important;background:transparent!important;border:1px solid transparent!important;}
+body[data-theme="dark"] .tv-view .tv-tools button:hover{background:#334155!important;color:#f1f5f9!important;}
+body[data-theme="dark"] .tv-view .tv-tools button.on{background:#3b82f6!important;color:#ffffff!important;border-color:#3b82f6!important;}
 body[data-theme="dark"] .tv-view input, body[data-theme="dark"] .tv-view select, body[data-theme="dark"] .tv-view textarea{background:#1e293b!important;color:var(--tx)!important;border:1px solid #475569!important;}
 body[data-theme="dark"] .tv-view .chat-body, body[data-theme="dark"] .tv-view .chat-head, body[data-theme="dark"] .tv-view .chat-input, body[data-theme="dark"] .tv-view .chat-pane, body[data-theme="dark"] .tv-view .tv-rpane, body[data-theme="dark"] .tv-view .tv-pane, body[data-theme="dark"] .tv-view .tv-right, body[data-theme="dark"] .tv-view .tv-center{background:#1e293b!important;color:#f1f5f9!important;}
 body[data-theme="dark"] #terminal.chart-full{background:#0f172a!important;}
