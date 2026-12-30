@@ -76,6 +76,21 @@ const ChartIntel = (function () {
             <div class="intel-value" style="font-weight:700;font-size:14px;">Analyzing...</div>
             <div class="intel-detail"></div>
           </div>
+          <div class="intel-card" id="intelRegime">
+            <div class="intel-label">Market Regime</div>
+            <div class="intel-value" style="font-weight:700;font-size:14px;">Analyzing...</div>
+            <div class="intel-detail"></div>
+          </div>
+          <div class="intel-card" id="intelPatterns">
+            <div class="intel-label">Chart Patterns</div>
+            <div class="intel-value" style="font-weight:700;font-size:14px;">Analyzing...</div>
+            <div class="intel-detail"></div>
+          </div>
+          <div class="intel-card" id="intelAlerts">
+            <div class="intel-label">Price Alerts</div>
+            <div class="intel-value" style="font-weight:700;font-size:14px;">0 active</div>
+            <div class="intel-detail">Set level breakouts</div>
+          </div>
         </div>
         <div class="intel-actions" style="margin-top:12px;padding-top:8px;border-top:1px solid var(--line);display:flex;gap:8px;">
           <button id="intelAutoTrade" style="flex:1;background:var(--acc);color:var(--acc-ink);border:none;border-radius:4px;padding:8px;font-weight:700;cursor:pointer;">Auto-Analyze Current</button>
@@ -162,16 +177,23 @@ const ChartIntel = (function () {
     updateLevelsPanel(levels, currentPrice);
     updateSignalPanel(signal);
     updateRiskRewardPanel(currentPrice, levels);
-    updateMultiTFPanel(); // Would need multi-TF data
+    updateMultiTFPanel();
+    updateRegimePanel(data);
+    updatePatternsPanel(data);
+    setupAlerts(data, levels, currentPrice);
+    updateAlertsPanel();
 
     // Draw on chart
     drawAnalysisOnChart(data, structure, levels, volProfile, signal);
   }
 
   function runDeepScan() {
-    // Extended analysis with more data
+    // Extended analysis with pattern recognition + regime
+    const data = extractChartData();
+    if (!data) { updatePanel('No chart data available'); return; }
     runFullAnalysis();
-    // Could add: pattern recognition, fibonacci, harmonic patterns, etc.
+    const patterns = window.Patterns ? window.Patterns.detectAll(data.high, data.low, data.close, data.volume) : [];
+    updatePatternsPanel({ ...data, _patterns: patterns });
   }
 
   /* ---- UI Update Functions ---- */
@@ -271,6 +293,135 @@ const ChartIntel = (function () {
       <div class="intel-value">Pending</div>
       <div class="intel-detail">Load 1h, 4h, 1d data for alignment</div>
     `);
+  }
+
+  function updateRegimePanel(data) {
+    const mr = window.MarketRegime;
+    if (!mr || !data) {
+      setHTML('intelRegime', `
+        <div class="intel-label">Market Regime</div>
+        <div class="intel-value">N/A</div>
+        <div class="intel-detail">Regime engine not loaded</div>
+      `);
+      return;
+    }
+    const res = mr.detect(data.close, data.high, data.low, data.volume);
+    const colors = {
+      trending_bull: 'var(--grn)', trending_bear: 'var(--red)',
+      mean_reverting: 'var(--acc)', volatile: 'var(--org)',
+      quiet: 'var(--mut)', transition: 'var(--mut)'
+    };
+    const labels = {
+      trending_bull: '📈 Trending Bull', trending_bear: '📉 Trending Bear',
+      mean_reverting: '↩️ Mean Reverting', volatile: '⚡ Volatile',
+      quiet: '😴 Quiet', transition: '➡️ Transition'
+    };
+    const rec = mr.getStrategyRecommendations(res.regime, res.metrics);
+    setHTML('intelRegime', `
+      <div class="intel-label">Market Regime</div>
+      <div class="intel-value" style="color:${colors[res.regime] || 'var(--mut)'};">${labels[res.regime] || res.regime}</div>
+      <div class="intel-detail" style="font-size:10px;line-height:1.4;">
+        Conf: ${(res.confidence * 100).toFixed(0)}% · ADX ${res.metrics.adx.toFixed(0)} · ${res.reason}<br>
+        <b>Style:</b> ${rec.style} · <b>Bias:</b> ${rec.bias}<br>
+        <b>Stops:</b> ${rec.stopType}
+      </div>
+    `);
+  }
+
+  function updatePatternsPanel(data) {
+    const patterns = data._patterns || [];
+    if (!patterns || !patterns.length) {
+      setHTML('intelPatterns', `
+        <div class="intel-label">Chart Patterns</div>
+        <div class="intel-value">None</div>
+        <div class="intel-detail">Run Deep Scan to detect patterns</div>
+      `);
+      return;
+    }
+    const top = patterns.slice(0, 3);
+    setHTML('intelPatterns', `
+      <div class="intel-label">Chart Patterns</div>
+      <div class="intel-value">${patterns.length} found</div>
+      <div class="intel-detail" style="font-size:10px;line-height:1.4;">
+        ${top.map(p => `<div>${p.type} <span style="color:${p.direction==='bullish'?'var(--grn)':'var(--red)'}">(${p.direction})</span> conf ${(p.confidence*100).toFixed(0)}%</div>`).join('')}
+      </div>
+    `);
+  }
+
+  /* ---- Alert Engine wiring (level breakouts) ---- */
+  function setupAlerts(data, levels, currentPrice) {
+    const AE = window.AlertEngine;
+    if (!AE) return;
+    // Evaluate existing alerts on every analysis run (price/level breaks)
+    try {
+      const md = {
+        price: currentPrice,
+        close: data.close,
+        high: data.high,
+        low: data.low,
+        volume: data.volume,
+        realizedPnL: 0,
+        equity: 100000,
+        peakEquity: 100000
+      };
+      var fired = AE.evaluateAll(md);
+      if (fired && fired.length) {
+        // surface triggered alerts briefly via console (no toast spam)
+        fired.forEach(function (f) { console.log('[AlertEngine] ' + f.message, f.alert.type); });
+      }
+    } catch (e) { /* ignore */ }
+
+    // Quick-create buttons for nearest resistance (break above) / support (break below)
+    var res = levels.filter(function (l) { return l.type === 'resistance' && l.price > currentPrice; }).sort(function (a, b) { return a.price - b.price; })[0];
+    var sup = levels.filter(function (l) { return l.type === 'support' && l.price < currentPrice; }).sort(function (a, b) { return b.price - a.price; })[0];
+    var html = '';
+    if (res) {
+      html += '<div style="font-size:10px;color:var(--mut);margin-top:6px;"><b>Quick alerts:</b></div>' +
+        '<button id="alertRes" style="font-size:10px;padding:2px 6px;border:1px solid var(--line);border-radius:3px;background:var(--pnl2);color:var(--red);cursor:pointer;margin-right:4px;">⚠ Break above ₹' + res.price.toFixed(2) + '</button>';
+    }
+    if (sup) {
+      html += '<button id="alertSup" style="font-size:10px;padding:2px 6px;border:1px solid var(--line);border-radius:3px;background:var(--pnl2);color:var(--grn);cursor:pointer;">⚠ Break below ₹' + sup.price.toFixed(2) + '</button>';
+    }
+    var det = document.querySelector('#intelLevels .intel-detail');
+    if (det) det.innerHTML = (det.innerHTML || '') + html;
+    // wire handlers
+    setTimeout(function () {
+      var b1 = document.getElementById('alertRes');
+      if (b1) b1.addEventListener('click', function () { createPriceAlert(res.price, 'above', res); });
+      var b2 = document.getElementById('alertSup');
+      if (b2) b2.addEventListener('click', function () { createPriceAlert(sup.price, 'below', sup); });
+    }, 0);
+  }
+
+  function createPriceAlert(level, condition, lvl) {
+    var AE = window.AlertEngine;
+    if (!AE) return;
+    var sym = window.S && window.S.sym ? window.S.sym : 'UNKNOWN';
+    var ex = window.S && window.S.ex ? window.S.ex : 'NSE';
+    var id = AE.createAlert(AE.TEMPLATES.priceAbove(sym, ex, level));
+    // if condition is below we need priceBelow; priceAbove template only does 'above'
+    if (condition === 'below') {
+      try { AE.deleteAlert(id); } catch (e) {}
+      id = AE.createAlert(AE.TEMPLATES.priceBelow(sym, ex, level));
+    }
+    updateAlertsPanel();
+    console.log('[AlertEngine] Created ' + condition + ' alert at ₹' + level.toFixed(2) + ' for ' + sym + ' (' + id + ')');
+  }
+
+  function updateAlertsPanel() {
+    var AE = window.AlertEngine;
+    var el = document.getElementById('intelAlerts');
+    if (!el) return;
+    if (!AE) {
+      el.innerHTML = '<div class="intel-label">Price Alerts</div><div class="intel-value">N/A</div><div class="intel-detail">Alert engine not loaded</div>';
+      return;
+    }
+    var all = AE.getAllAlerts() || [];
+    var active = all.filter(function (a) { return a.enabled; }).length;
+    var fired = all.filter(function (a) { return a.triggerCount > 0; }).length;
+    el.innerHTML = '<div class="intel-label">Price Alerts</div>' +
+      '<div class="intel-value" style="color:var(--mut);">' + active + ' active' + (fired ? ' · ' + fired + ' fired' : '') + '</div>' +
+      '<div class="intel-detail" style="font-size:10px;">Levels: break above/below</div>';
   }
 
   function setHTML(id, html) {
