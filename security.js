@@ -1,0 +1,312 @@
+'use strict';
+/* ====================================================================
+   STOCK RADAR — SECURITY LAYER (v1.0)
+   Multi-layered defence with AI Auto-Safe Mode.
+   Honest scope: this hardens the app and auto-contains suspicious
+   activity. It does not claim to be unhackable.
+   ==================================================================== */
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const CFG = {
+  windowMs: 60 * 1000,
+  scoreThreshold: 12,
+  decayPerSec: 0.02,          // suspicion naturally cools down
+  banMs: 15 * 60 * 1000,
+  safeModeTtlMs: 10 * 60 * 1000,
+  maxAudit: 600,
+  authFailWindowMs: 5 * 60 * 1000,
+  authFailLimit: 10,
+  reqPerMinLimit: 400,
+  integrityEveryMs: 5 * 60 * 1000,
+};
+
+const S = {
+  score: 0,
+  scoreAt: Date.now(),
+  safe: { active: false, since: 0, reason: '', auto: false, level: 0 },
+  bans: new Map(),            // ip -> { until, reason }
+  fails: new Map(),           // ip -> [timestamps]
+  reqs: new Map(),            // ip -> { t, n }
+  audit: [],                  // ring buffer, newest last
+  integrity: { at: 0, ok: true, changed: [], files: 0 },
+  blocked: 0,
+  lastThreatAt: 0,
+};
+
+/* -------- small helpers -------- */
+function istNow() { return new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST'; }
+function log(type, detail, ip) {
+  const e = { ts: Date.now(), time: istNow(), type: String(type || 'INFO'), detail: String(detail || '').slice(0, 240), ip: ip ? String(ip).slice(0, 64) : '' };
+  S.audit.push(e);
+  if (S.audit.length > CFG.maxAudit) S.audit.splice(0, S.audit.length - CFG.maxAudit);
+  if (type !== 'REQUEST') console.log('[SEC]', e.time, e.type, e.detail, e.ip ? 'ip=' + e.ip : '');
+}
+
+function decay() {
+  const now = Date.now();
+  if (S.score > 0) {
+    S.score = Math.max(0, S.score - (now - S.scoreAt) / 1000 * CFG.decayPerSec);
+  }
+  S.scoreAt = now;
+}
+function addSuspicion(n, meta) {
+  decay();
+  S.score = Math.min(60, S.score + Number(n || 0));
+  S.lastThreatAt = Date.now();
+  if (meta) log(meta.type || 'THREAT', meta.detail || '', meta.ip);
+  if (S.score >= CFG.scoreThreshold) activateSafe(meta || {});
+  return S.score;
+}
+
+function activateSafe(meta) {
+  // Auto-triggers (from threat scoring) also block the offending IP; a manual
+  // owner activation must NOT ban the owner's own IP, otherwise they could
+  // not reach the very UI needed to clear safe mode.
+  const auto = meta ? meta.auto !== false : true;
+  const banIfAuto = () => { if (auto && meta && meta.ip) banIp(meta.ip, 'Safe mode trigger'); };
+  if (S.safe.active) {
+    S.safe.level = Math.max(S.safe.level, 1);
+    banIfAuto();
+    return;
+  }
+  S.safe = { active: true, since: Date.now(), reason: (meta && meta.detail) || (meta && meta.type) || 'Anomaly threshold crossed', auto: auto, level: 1 };
+  log('SAFE_MODE_ON', 'AUTO-SAFE MODE activated: ' + S.safe.reason, meta && meta.ip);
+  banIfAuto();
+}
+function deactivateSafe(meta) {
+  if (!S.safe.active) return;
+  S.safe = { active: false, since: 0, reason: '', auto: false, level: 0 };
+  S.score = 0; S.scoreAt = Date.now();
+  log('SAFE_MODE_OFF', (meta && meta.detail) || 'Safe mode cleared', meta && meta.ip);
+}
+function checkExpiry() {
+  if (S.safe.active && S.safe.auto && Date.now() - S.safe.since > CFG.safeModeTtlMs) {
+    deactivateSafe({ detail: 'Auto-expired after ' + Math.round(CFG.safeModeTtlMs / 60000) + ' min without new threats' });
+  }
+  const now = Date.now();
+  for (const [ip, b] of S.bans) { if (b.until <= now) S.bans.delete(ip); }
+}
+
+function banIp(ip, reason) {
+  if (!ip) return;
+  S.bans.set(String(ip), { until: Date.now() + CFG.banMs, reason: String(reason || 'Suspicious activity') });
+}
+
+function clientIp(req) {
+  const cf = String((req.headers && req.headers['cf-connecting-ip']) || '').trim();
+  if (cf) return cf;
+  const xff = String((req.headers && req.headers['x-forwarded-for']) || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (xff.length) return xff[xff.length - 1];
+  return String((req && req.ip) || 'unknown');
+}
+
+/* -------- 1. Threat signatures (OWASP-style) -------- */
+const SIGNATURES = [
+  { name: 'SQL_INJECTION', re: /\b(union\s+(all\s+)?select|select\s+[\w*,\s]+\s+from\s+\w|insert\s+into\s+\w|drop\s+table|alter\s+table|information_schema|sleep\s*\(\s*\d|benchmark\s*\(|waitfor\s+delay|'\s*or\s*'?1'?\s*=\s*'?1|"\s*or\s*"?1"?\s*=\s*"?1|;\s*--)/i, weight: 8 },
+  { name: 'XSS', re: /(<\s*script\b|javascript\s*:|vbscript\s*:|on(?:error|load|click|mouseover|focus|submit)\s*=|document\.cookie|window\.location\s*=|<\s*iframe\b|<\s*svg[^>]*onload|srcdoc\s*=)/i, weight: 8 },
+  { name: 'COMMAND_INJECTION', re: /(;\s*(cat|ls|rm|curl|wget|bash|sh|powershell|cmd|whoami|id)\b|\|\s*(nc|bash|sh|curl)\b|\$\([^)]+\)|`[^`]+`)/i, weight: 8 },
+  { name: 'PATH_TRAVERSAL', re: /(\.\.[\/\\]|%2e%2e(?:%2f|%5c|\/|\\)|\/etc\/passwd|\/proc\/self|win\.ini|boot\.ini|system32[\/\\]drivers)/i, weight: 6 },
+  { name: 'NOSQL_INJECTION', re: /(\$where\b|\$ne\b|\$gt\b|\$regex\b|\$unionWith\b)/i, weight: 6 },
+  { name: 'SSTI', re: /(\{\{\s*[\w.]+\s*\}\}|\$\{\s*[\w.]+\s*\}|<%=?\s*[\w.]+\s*%>)/, weight: 5 },
+];
+
+function bodyText(req) {
+  try {
+    if (!req.body) return '';
+    const s = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
+    return s.length > 8000 ? s.slice(0, 8000) : s;
+  } catch (e) { return ''; }
+}
+
+/* -------- 2. Request threat scanner + anomaly monitor -------- */
+function threatScan(req, res, next) {
+  checkExpiry();
+  const ip = clientIp(req);
+
+  const banned = S.bans.get(ip);
+  if (banned) {
+    S.blocked++;
+    return res.status(403).json({ error: 'Access temporarily blocked', code: 'SECURITY_BLOCK', until: banned.until });
+  }
+
+  // request-rate anomaly per IP
+  const now = Date.now();
+  let r = S.reqs.get(ip);
+  if (!r || now - r.t > 60000) { r = { t: now, n: 0 }; S.reqs.set(ip, r); }
+  r.n++;
+  if (S.reqs.size > 5000) S.reqs.clear();
+  if (r.n === CFG.reqPerMinLimit + 1) {
+    addSuspicion(5, { type: 'RATE_ANOMALY', detail: 'Request-rate anomaly from ' + ip, ip });
+  }
+
+  // payload scan (decode percent-encoding once so %3Cscript%3E style
+  // evasion is still caught; fall back to a byte-wise decode on bad input)
+  const rawUrl = String(req.originalUrl || req.url || '');
+  let decodedUrl = rawUrl;
+  try { decodedUrl = decodeURIComponent(rawUrl); }
+  catch (e) { decodedUrl = rawUrl.replace(/%([0-9a-f]{2})/gi, function (m, h) { return String.fromCharCode(parseInt(h, 16)); }); }
+  // AI research routes accept free-form prose (markdown backticks, code
+  // snippets) that would false-positive command-injection rules; scan their
+  // URL but not the body. Every other route is scanned in full.
+  const freeText = /^\/api\/(ai(\/|$)|ai-work(\/|$))/.test(String(req.path || ''));
+  const target = decodedUrl + ' ' + (freeText ? '' : bodyText(req));
+  for (const sig of SIGNATURES) {
+    if (sig.re.test(target)) {
+      S.blocked++;
+      addSuspicion(sig.weight, { type: sig.name, detail: sig.name + ' attempt blocked on ' + String(req.method || 'GET') + ' ' + String((req.originalUrl || req.url || '')).slice(0, 120), ip });
+      return res.status(400).json({ error: 'Request blocked by security filter', code: sig.name });
+    }
+  }
+  // scan also custom headers for suspicious injection payloads
+  for (const h of ['referer', 'user-agent', 'x-forwarded-for']) {
+    const v = String(req.headers[h] || '');
+    if (v && /(<\s*script|union\s+select|\.\.[\/\\]|;\s*(cat|rm|bash)\b)/i.test(v)) {
+      addSuspicion(5, { type: 'HEADER_INJECTION', detail: 'Suspicious header ' + h, ip });
+      break;
+    }
+  }
+
+  // watch the response for brute-force / auth-failure patterns
+  res.on('finish', () => {
+    try {
+      const sc = res.statusCode;
+      if (sc === 401 || sc === 403 || sc === 429) {
+        const arr = S.fails.get(ip) || [];
+        const t = Date.now();
+        while (arr.length && t - arr[0] > CFG.authFailWindowMs) arr.shift();
+        arr.push(t);
+        S.fails.set(ip, arr);
+        if (S.fails.size > 5000) S.fails.clear();
+        if (arr.length >= CFG.authFailLimit) {
+          banIp(ip, 'Repeated auth failures / throttling');
+          addSuspicion(6, { type: 'BRUTE_FORCE', detail: 'Repeated failed/throttled requests (' + arr.length + ') from ' + ip, ip });
+          log('BAN', 'IP temporarily blocked for ' + Math.round(CFG.banMs / 60000) + ' min', ip);
+        }
+      }
+    } catch (e) { /* never break the response */ }
+  });
+
+  next();
+}
+
+/* -------- 3. Auto-Safe Mode guard for API operations -------- */
+const SAFE_ALLOW = [
+  '/api/auth', '/api/security', '/api/health', '/api/market-clock',
+];
+const SAFE_SENSITIVE = [
+  '/api/trade', '/api/autopilot', '/api/ledger', '/api/broker', '/api/kite', '/api/upstox',
+  '/api/crypto', '/api/ai', '/api/report', '/api/statement', '/api/self-update', '/api/ai-work',
+];
+function safeModeGuard(req, res, next) {
+  checkExpiry();
+  const p = String(req.path || '');
+  if (!p.startsWith('/api')) return next();
+  if (!S.safe.active) return next();
+  if (SAFE_ALLOW.some(x => p === x || p.startsWith(x + '/'))) return next();
+  const sensitive = SAFE_SENSITIVE.some(x => p === x || p.startsWith(x + '/'));
+  const mutating = !(req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS');
+  if (sensitive || mutating) {
+    return res.status(423).json({
+      error: 'Auto-Safe Mode is active — sensitive operation paused until the owner clears it',
+      code: 'SAFE_MODE',
+      since: S.safe.since,
+      reason: S.safe.reason,
+    });
+  }
+  next();
+}
+
+/* -------- 4. Extra security headers -------- */
+function headers(req, res, next) {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Origin-Agent-Cluster', '?1');
+  next();
+}
+
+/* -------- 5. File-integrity monitor -------- */
+function criticalFiles() {
+  const root = __dirname;
+  const list = ['server.js', 'security.js', 'auth.js', 'execution.js', 'ai.js', 'kite.js', 'upstox.js', 'live.js'];
+  const pub = ['public/index.html', 'public/app.js', 'public/trade.js', 'public/ai-engine.js', 'public/alpha-lab.js', 'public/chart-intel.js', 'public/risk-engine.js'];
+  return list.concat(pub).map(f => path.join(root, f));
+}
+function hashFile(f) {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'); }
+  catch (e) { return null; }
+}
+let integrityBaseline = null;
+function initIntegrity() {
+  integrityBaseline = new Map();
+  for (const f of criticalFiles()) {
+    const h = hashFile(f);
+    if (h) integrityBaseline.set(f, h);
+  }
+  S.integrity.files = integrityBaseline.size;
+  S.integrity.at = Date.now();
+  S.integrity.ok = true;
+}
+function checkIntegrity() {
+  if (!integrityBaseline) initIntegrity();
+  const changed = [];
+  for (const [f, h] of integrityBaseline) {
+    const nh = hashFile(f);
+    if (nh && nh !== h) changed.push(path.basename(f));
+  }
+  S.integrity.at = Date.now();
+  S.integrity.ok = changed.length === 0;
+  S.integrity.changed = changed;
+  if (changed.length) {
+    log('INTEGRITY', 'Modified files detected: ' + changed.join(', '));
+    addSuspicion(3, { type: 'INTEGRITY_CHANGE', detail: 'File change detected: ' + changed.join(', ') });
+    for (const f of criticalFiles()) { const h = hashFile(f); if (h) integrityBaseline.set(f, h); }
+  }
+  return S.integrity;
+}
+
+/* -------- 6. Public API -------- */
+function status(full) {
+  checkExpiry();
+  const base = {
+    ok: true,
+    safeMode: { active: S.safe.active, since: S.safe.since, reason: S.safe.reason, auto: S.safe.auto },
+    threatScore: Math.round(S.score * 10) / 10,
+    threshold: CFG.scoreThreshold,
+    blockedRequests: S.blocked,
+    bannedIps: S.bans.size,
+    incidents: S.audit.filter(e => e.type !== 'REQUEST').length,
+    integrity: { ok: S.integrity.ok, at: S.integrity.at, files: S.integrity.files, changed: S.integrity.changed },
+    layers: ['CSP+HSTS+security headers', 'CSRF same-origin guard', 'per-IP rate limiting', 'threat signature filter (SQLi/XSS/traversal/cmd/nosql/ssti)', 'auth-failure brute-force detection', 'auto-safe-mode isolation', 'file-integrity monitor', 'audit log'],
+    note: 'Hardened defence with automatic containment. Not claimed 100% unhackable.',
+  };
+  if (full) base.audit = S.audit.slice(-80).reverse();
+  return base;
+}
+function auditLog(limit) {
+  const n = Math.max(1, Math.min(500, Number(limit) || 80));
+  return { ok: true, count: S.audit.length, entries: S.audit.slice(-n).reverse() };
+}
+function setSafeMode(enable, meta) {
+  if (enable) activateSafe({ detail: (meta && meta.detail) || 'Enabled by owner', ip: meta && meta.ip, auto: false });
+  else deactivateSafe({ detail: (meta && meta.detail) || 'Cleared by owner', ip: meta && meta.ip });
+  return status(true);
+}
+function initIntegrityLoop() {
+  initIntegrity();
+  const t = setInterval(checkIntegrity, CFG.integrityEveryMs);
+  if (t.unref) t.unref();
+}
+
+/* auto-start integrity monitor when required by server */
+try { initIntegrity(); } catch (e) { /* ignore */ }
+
+module.exports = {
+  headers, threatScan, safeModeGuard, status, auditLog, setSafeMode,
+  initIntegrity, checkIntegrity, initIntegrityLoop, activateSafe, deactivateSafe,
+  log, clientIp, CFG, _state: S,
+};
