@@ -5,13 +5,16 @@
      waking up, last saved copy is shown immediately and refreshed by itself
      as soon as the server answers.
    - Live prices, login, trading and streaming endpoints are NEVER cached. */
-const VERSION = 'stockradar-v226';
+const VERSION = 'stockradar-v233';
 const SHELL_CACHE = VERSION;
 const DATA_CACHE = 'stockradar-data-v1';
 const SHELL = ['/', '/index.html', '/login.html', '/login.js', '/styles.css', '/app.js',
   '/trade.js', '/rates.js', '/worldnews.js', '/manifest.json', '/config.json', '/releases.json',
   '/icon.svg', '/icon-maskable.svg', '/icon-192.png', '/icon-512.png', '/icon-180.png', '/icon-maskable-512.png',
-  '/vendor/lightweight-charts.js'];
+  '/vendor/lightweight-charts.js',
+  '/ai-engine.js', '/patterns.js', '/chart-intel.js', '/multi-tf.js', '/risk-engine.js',
+  '/alert-engine.js', '/market-regime.js', '/alpha-lab.js', '/decision-desk.js',
+  '/chart-overlays.js', '/security-center.js'];
 
 /* Only read-only market data is cached; live ticks, auth, trade, options live feed,
    SSE stream and health checks always go straight to the network. */
@@ -213,7 +216,7 @@ async function navRespond(event, req, url) {
 async function staticRespond(event, req) {
   const cache = await caches.open(SHELL_CACHE);
   const cached = await cache.match(req, { ignoreSearch: true });
-  // v226: CSS / JS / assets are NETWORK-FIRST so a theme, chart or code update
+  // v227: CSS / JS / assets are NETWORK-FIRST so a theme, chart or code update
   // lands on the very next load. The saved copy is only used offline / server down.
   try {
     const res = await fetch(req, { cache: 'reload' });
@@ -328,6 +331,6 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // CSS / JS / icons / vendor: cache-first.
+  // CSS / JS / icons / vendor: network-first (fresh code), saved copy offline.
   event.respondWith(staticRespond(event, req));
 });
