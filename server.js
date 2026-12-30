@@ -22,6 +22,8 @@ const SETUP = require('./setup');
 const CAL = require('./market-calendar');
 const GAMEPLAN = require('./gameplan');
 const INTEL = require('./intelligence');
+const SEC = require('./security');
+try { SEC.initIntegrityLoop(); } catch (e) { /* integrity monitor optional */ }
 /* Static reference data lives in libdata/ (inside the image), NOT in data/
    (data/ is the runtime state folder and may be a mounted cloud volume). */
 const STOCKS = require('./libdata/stocks');
@@ -109,6 +111,12 @@ app.use('/api', (req, res, next) => {
   res.status(403).json({ error: 'Cross-site request blocked' });
 });
 
+/* Multi-layer security: extra headers, threat-signature scan + anomaly
+   monitor, and Auto-Safe Mode isolation for sensitive APIs. */
+app.use(SEC.headers);
+app.use('/api', SEC.threatScan);
+app.use(SEC.safeModeGuard);
+
 /* ------------------------------------------------------------------
    LOGIN GATE — one owner account only.
    The app page and every data API need a session; the login page,
@@ -184,6 +192,26 @@ app.use((req, res, next) => {
 });
 
 app.get('/api/auth/status', (req, res) => res.json(AUTH.status(req)));
+
+/* Security dashboard API: public summary + owner-only audit log & safe-mode
+   control. Auto-Safe Mode blocks sensitive trading APIs while active; only an
+   authenticated owner can clear it (or it auto-expires after a quiet period). */
+app.get('/api/security/status', (req, res) => {
+  try { res.json(SEC.status(AUTH.checkReq(req))); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Security status unavailable' }); }
+});
+app.get('/api/security/audit', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try { res.json(SEC.auditLog(req.query && req.query.limit)); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Audit log unavailable' }); }
+});
+app.post('/api/security/safe-mode', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const enable = !req.body || req.body.enable !== false;
+    res.json(SEC.setSafeMode(enable, { detail: enable ? 'Enabled by owner' : 'Cleared by owner', ip: SEC.clientIp(req) }));
+  } catch (e) { res.status(500).json({ ok: false, error: 'Safe-mode change failed' }); }
+});
 
 /* OTP delivery: email (SMTP/API) and SMS (gateway or phone modem).
    Each channel honestly reports whether it was delivered. */
@@ -2742,7 +2770,7 @@ async function buildAnalysis(sym, tf = '1d', opts = {}) {
     tradePlan,
     candleHistory: patternHistory(candles),
     chart: {
-      candles: cc.map(c => ({ time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close })),
+      candles: cc.map(c => ({ time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: Number(c.volume) || 0 })),
       ema20: line(e20),
       ema50: line(e50),
       ema200: line(e200),
@@ -2862,7 +2890,7 @@ function liteAnalysis(sym, tf, hist, def) {
     candleHistory: [],
     tradePlan: null,
     chart: {
-      candles: candles.slice(-600).map(c => ({ time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close })),
+      candles: candles.slice(-600).map(c => ({ time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: Number(c.volume) || 0 })),
       ema20: [], ema50: [], ema200: [], rsi: [], macd: [], macdSignal: [], macdHist: [],
       bbUpper: [], bbLower: [], supertrend: [], adx: [], stochK: [], stochD: [], obv: [], vwap: []
     },
