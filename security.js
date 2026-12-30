@@ -13,12 +13,12 @@ const CFG = {
   windowMs: 60 * 1000,
   scoreThreshold: 12,
   decayPerSec: 0.02,          // suspicion naturally cools down
-  banMs: 15 * 60 * 1000,
+  banMs: 10 * 60 * 1000,
   safeModeTtlMs: 10 * 60 * 1000,
   maxAudit: 600,
   authFailWindowMs: 5 * 60 * 1000,
   authFailLimit: 10,
-  reqPerMinLimit: 400,
+  reqPerMinLimit: 150,        // only counts mutating (non-GET) calls per minute
   integrityEveryMs: 5 * 60 * 1000,
 };
 
@@ -131,14 +131,18 @@ function threatScan(req, res, next) {
     return res.status(403).json({ error: 'Access temporarily blocked', code: 'SECURITY_BLOCK', until: banned.until });
   }
 
-  // request-rate anomaly per IP
-  const now = Date.now();
-  let r = S.reqs.get(ip);
-  if (!r || now - r.t > 60000) { r = { t: now, n: 0 }; S.reqs.set(ip, r); }
-  r.n++;
-  if (S.reqs.size > 5000) S.reqs.clear();
-  if (r.n === CFG.reqPerMinLimit + 1) {
-    addSuspicion(5, { type: 'RATE_ANOMALY', detail: 'Request-rate anomaly from ' + ip, ip });
+  // request-rate anomaly per IP — only mutating (non-GET) calls are counted,
+  // so a busy read-only dashboard never trips auto-safe mode by polling.
+  const isWrite = !(req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS');
+  if (isWrite) {
+    const now = Date.now();
+    let r = S.reqs.get(ip);
+    if (!r || now - r.t > 60000) { r = { t: now, n: 0 }; S.reqs.set(ip, r); }
+    r.n++;
+    if (S.reqs.size > 5000) S.reqs.clear();
+    if (r.n === CFG.reqPerMinLimit + 1) {
+      addSuspicion(5, { type: 'RATE_ANOMALY', detail: 'Write-rate anomaly from ' + ip + ' (' + r.n + ' writes/min)', ip });
+    }
   }
 
   // payload scan (decode percent-encoding once so %3Cscript%3E style
@@ -172,7 +176,11 @@ function threatScan(req, res, next) {
   res.on('finish', () => {
     try {
       const sc = res.statusCode;
-      if (sc === 401 || sc === 403 || sc === 429) {
+      const rp = String(req.path || req.originalUrl || '');
+      const authPath = /^\/api\/(auth|security)(\/|$|\?)/.test(rp);
+      // Only auth/security failures (and global 429 throttling) count toward
+      // brute-force scoring, so an ordinary 403/404 elsewhere never bans a user.
+      if ((authPath && (sc === 401 || sc === 403 || sc === 429)) || sc === 429) {
         const arr = S.fails.get(ip) || [];
         const t = Date.now();
         while (arr.length && t - arr[0] > CFG.authFailWindowMs) arr.shift();
@@ -274,6 +282,7 @@ function status(full) {
   checkExpiry();
   const base = {
     ok: true,
+    version: '1.1',
     safeMode: { active: S.safe.active, since: S.safe.since, reason: S.safe.reason, auto: S.safe.auto },
     threatScore: Math.round(S.score * 10) / 10,
     threshold: CFG.scoreThreshold,
