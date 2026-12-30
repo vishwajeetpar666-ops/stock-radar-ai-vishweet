@@ -702,10 +702,20 @@ function loadMarketClock() {
   }).catch(() => { /* stay on the last known calendar; next try in 30 s */ })
     .finally(() => { if (t) clearTimeout(t); S.marketCalBusy = false; });
 }
+let clock24h = true;
+function clockTimeText(d) {
+  if (clock24h) return d.toLocaleTimeString('en-IN', { hour12: false }) + ' IST';
+  return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }) + ' IST';
+}
+function clockDateText(d) {
+  const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
+  return ist.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+}
 function tick() {
   const now = new Date();
-  const timeStr = now.toLocaleTimeString('en-IN', { hour12: false }) + ' IST';
-  $('clock').textContent = timeStr;
+  const timeStr = clockTimeText(now);
+  const cd = $('clkDate'); if (cd) cd.textContent = clockDateText(now);
+  const ct = $('clkTime'); if (ct) ct.textContent = timeStr;
   const st = marketStateNow();
   const dot = $('statusDot');
   const textEl = $('statusText');
@@ -736,6 +746,8 @@ function tick() {
   const el = $('status');
   if (el) { el.title = st.reason || ''; el.classList.toggle('closed', !st.open); }
 }
+const clockEl = $('clock');
+if (clockEl) clockEl.addEventListener('click', () => { clock24h = !clock24h; tick(); });
 function loadMarketReport() {
   if (S.repBusy) return;
   if (S.repAt && Date.now() - S.repAt < 60 * 1000) return;
