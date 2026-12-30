@@ -747,7 +747,7 @@ function tick() {
   if (el) { el.title = st.reason || ''; el.classList.toggle('closed', !st.open); }
 }
 const clockEl = $('clock');
-if (clockEl) clockEl.addEventListener('click', () => { clock24h = !clock24h; tick(); });
+if (clockEl) clockEl.addEventListener('click', () => { clock24h = false; tick(); });
 function loadMarketReport() {
   if (S.repBusy) return;
   if (S.repAt && Date.now() - S.repAt < 60 * 1000) return;
