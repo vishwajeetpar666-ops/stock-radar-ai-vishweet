@@ -220,6 +220,7 @@
               <button type="button" data-p="plan">Trade plan</button>
               <button type="button" data-p="stats">Targets</button>
               <button type="button" data-p="patterns">Patterns</button>
+              <button type="button" data-p="intel">Intelligence</button>
               <button type="button" data-p="fund">Fundamentals</button>
             </div>
             <div class="tv-panes" id="tvPanes">
@@ -246,6 +247,7 @@
               <div class="tv-pane" data-p="plan"><div class="tp-card" id="tradePlan"></div></div>
               <div class="tv-pane" data-p="stats"><div class="pane" id="statPane"></div></div>
               <div class="tv-pane" data-p="patterns"><div class="pane" id="patternPane"></div></div>
+              <div class="tv-pane" data-p="intel"><div id="chartIntelPanel"></div></div>
               <div class="tv-pane" data-p="fund"><div class="pane" id="tvFund"><div class="mut">Loading fundamentals…</div></div></div>
             </div>
           </div>
@@ -618,6 +620,13 @@
 <script src="trade.js"></script>
 <script src="rates.js"></script>
 <script src="worldnews.js"></script>
+<script src="ai-engine.js"></script>
+<script src="patterns.js"></script>
+<script src="chart-intel.js"></script>
+<script src="multi-tf.js"></script>
+<script src="risk-engine.js"></script>
+<script src="alert-engine.js"></script>
+<script src="market-regime.js"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     var hadController = !!navigator.serviceWorker.controller;
