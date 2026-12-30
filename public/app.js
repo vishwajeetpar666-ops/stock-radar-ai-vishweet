@@ -8,7 +8,7 @@ const S = {
   secTf: 'd1', secPerf: null, secPerfTime: 0, secBaseMeta: '', secOpen: new Set(),
   spSym: '', spEx: 'NSE', spChart: null, spRO: null, spLockY: 0, spFrom: null, idxKey: '',
   spTf: '1d', spNav: null, optEx: 'NSE', optChain: null,
-  indOn: new Set(['vw', 'ema20', 'ema50', 'rsi']),
+  indOn: new Set(['vw', 'ema20', 'ema50', 'rsi', 'desk']),
   cache: new Map(), vwSeries: null, vwMarkers: [], candleSeries: null, lastCandle: null, liveTimer: null,
   dtCharts: [], liveRecoverAt: 0, prefetching: new Set(), chartRetryAt: 0, fullPrev: null,
   stream: null, streamOk: false, streamErr: 0, liveKey: null, tickCount: 0, priceLine: null, live: null, lastTickAt: 0, polling: false, chartTf: '',
@@ -1595,6 +1595,8 @@ function applyIndVisibility() {
   setTimeout(resizeSubCharts, 250);
   // Vishwajeet buy/sell arrows on/off
   if (S.vwSeries) { try { S.vwSeries.setMarkers(S.indOn.has('vw') ? S.vwMarkers : []); } catch (e) { /* older lib */ } }
+  // let the chart-overlays module redraw Desk levels/gaps on the new chart
+  try { window.dispatchEvent(new CustomEvent('sr:ind-visibility')); } catch (e) { /* old browser */ }
 }
 function renderChart() {
   const a = S.analysis; if (!a) return;
