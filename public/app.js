@@ -682,7 +682,7 @@ function marketStateNow() {
     return { label: 'CHECKING…', open: false, reason: 'Checking NSE/BSE holiday calendar' };
   }
   if (hol && hol.name) return { label: 'MARKET CLOSED', open: false, holiday: hol.name, reason: hol.name + ' — NSE/BSE holiday', detail: 'Exchange holiday: ' + hol.name + ' (NSE/BSE closed)' };
-  if (mins >= 9 * 60 + 15 && mins < 15 * 60 + 30) return { label: 'MARKET OPEN', open: true, reason: 'NSE/BSE open · 09:15–15:30 IST' };
+  if (mins >= 9 * 60 + 15 && mins < 15 * 60 + 30) return { label: 'MARKET OPEN', open: true, reason: 'NSE/BSE open · 09:15–15:30 IST', minsToClose: 15 * 60 + 30 - mins, minsToCutoff: 15 * 60 + 8 - mins };
   if (mins < 9 * 60 + 15) return { label: 'MARKET CLOSED', open: false, reason: 'Opens 09:15 IST' };
   return { label: 'MARKET CLOSED', open: false, reason: 'Closed for today — NSE/BSE hours 09:15–15:30 IST' };
 }
@@ -708,6 +708,14 @@ function tick() {
   const el = $('status');
   let text = st.label;
   if (st.holiday) text += ' · ' + holidayShort(st.holiday);
+  if (st.open) {
+    const fmt = m => { const h = Math.floor(m / 60), mm = m % 60; return h ? h + 'h ' + mm + 'm' : mm + 'm'; };
+    const cutM = Math.max(0, st.minsToCutoff || 0);
+    const closeM = Math.max(0, st.minsToClose || 0);
+    // Same-day exit cutoff (15:08 IST) first - it is the safety-critical deadline -
+    // then the market close. Pure information, no trading rule changes.
+    text += ` · cutoff 15:08 IST in ${fmt(cutM)} · close 15:30 IST in ${fmt(closeM)}`;
+  }
   el.textContent = text;
   el.title = st.reason || '';
   el.classList.toggle('closed', !st.open);
