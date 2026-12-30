@@ -703,22 +703,35 @@ function loadMarketClock() {
     .finally(() => { if (t) clearTimeout(t); S.marketCalBusy = false; });
 }
 function tick() {
-  $('clock').textContent = new Date().toLocaleTimeString('en-IN') + ' IST';
+  const now = new Date();
+  const timeStr = now.toLocaleTimeString('en-IN', { hour12: false }) + '.' + String(now.getMilliseconds()).padStart(3, '0') + ' IST';
+  $('clock').textContent = timeStr;
   const st = marketStateNow();
-  const el = $('status');
-  let text = st.label;
-  if (st.holiday) text += ' · ' + holidayShort(st.holiday);
+  const dot = $('statusDot');
+  const textEl = $('statusText');
+  let text = '';
   if (st.open) {
-    const fmt = m => { const h = Math.floor(m / 60), mm = m % 60; return h ? h + 'h ' + mm + 'm' : mm + 'm'; };
-    const cutM = Math.max(0, st.minsToCutoff || 0);
-    const closeM = Math.max(0, st.minsToClose || 0);
-    // Same-day exit cutoff (15:08 IST) first - it is the safety-critical deadline -
-    // then the market close. Pure information, no trading rule changes.
-    text += ` · cutoff 15:08 IST in ${fmt(cutM)} · close 15:30 IST in ${fmt(closeM)}`;
+    text = timeStr;
+    if (dot) { dot.className = 'status-dot open'; dot.title = 'Market Open'; }
+  } else if (st.holiday) {
+    text = timeStr + ' · ' + st.holiday;
+    if (dot) { dot.className = 'status-dot holiday'; dot.title = 'Holiday: ' + st.holiday; }
+  } else {
+    const now = new Date();
+    const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+    const day = ist.getUTCDay();
+    const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+    if (day === 0 || day === 6) {
+      text = timeStr + ' · ' + dayNames[day];
+      if (dot) { dot.className = 'status-dot closed'; dot.title = dayNames[day] + ' — Market Closed'; }
+    } else {
+      text = timeStr;
+      if (dot) { dot.className = 'status-dot closed'; dot.title = 'Market Closed'; }
+    }
   }
-  el.textContent = text;
-  el.title = st.reason || '';
-  el.classList.toggle('closed', !st.open);
+  if (textEl) textEl.textContent = text;
+  const el = $('status');
+  if (el) { el.title = st.reason || ''; el.classList.toggle('closed', !st.open); }
 }
 function loadMarketReport() {
   if (S.repBusy) return;
