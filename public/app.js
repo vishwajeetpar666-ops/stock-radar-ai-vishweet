@@ -266,13 +266,13 @@ function restartTimer() {
   if (S.timer) clearInterval(S.timer);
   if (S.fastTimer) clearInterval(S.fastTimer);
   S.timer = setInterval(refreshAll, S.minutes * 60 * 1000);
-  // Refresh indices/tape every 1 second (NSE + Yahoo tick).
-  // NOTE: "Headlines Paused" only stops the news ticker - not the live market.
+  // Refresh indices/tape every 5 seconds (NSE + Yahoo tick) - the live SSE
+  // engine already updates per second; this only fills the index board.
   S.fastTimer = setInterval(() => {
     if (document.hidden) return;
-    if (Date.now() - (S.marketAt || 0) < 800) return;
+    if (Date.now() - (S.marketAt || 0) < 4000) return;
     loadMarket(true);
-  }, 1000);
+  }, 5000);
 }
 function refreshAll() {
   loadNews(); loadMarket(); loadIpo();
@@ -459,6 +459,9 @@ function drawChatSpark(price) {
   }
   const arr = S._spark;
   if (!arr.length) return;
+  const sig = arr.join(',');
+  if (sig === (S._sparkSig || '')) return;
+  S._sparkSig = sig;
   // draw at device pixels so the canvas stays crisp and inside its CSS box
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const cssW = c.clientWidth || 120, cssH = c.clientHeight || 26;
@@ -2161,9 +2164,10 @@ function deskStripRefresh() {
   let txt = a.symbol + ' · ';
   if (px != null) txt += '₹' + fmt(px) + (Number.isFinite(a.changePercent) ? ' (' + sg(a.changePercent) + ' ' + fmt(a.changePercent) + '%)' : '');
   const t = $('deskLiveTxt');
-  if (t) t.textContent = txt;
+  if (t && t.textContent !== txt) t.textContent = txt;
+  const nt = new Date().toLocaleTimeString('en-IN', { hour12: false });
   const tm = $('deskLiveTime');
-  if (tm) tm.textContent = new Date().toLocaleTimeString('en-IN', { hour12: false });
+  if (tm && tm.textContent !== nt) tm.textContent = nt;
   const d = el.querySelector('.dls-dot');
   if (d) d.classList.remove('off');
 }
