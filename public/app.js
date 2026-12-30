@@ -477,7 +477,7 @@ function drawChatSpark(price) {
   if (max === min) { max = min + 1; min = min - 1; }
   const pad = 2 * dpr;
   const up = arr[arr.length - 1] >= arr[0];
-  const color = up ? '#1e6b3c' : '#9e2626';
+  const color = up ? cssVar('--grn', '#1e6b3c') : cssVar('--red', '#9e2626');
   ctx.beginPath();
   for (let i = 0; i < arr.length; i++) {
     const x = pad + (i * (W - pad * 2) / Math.max(1, arr.length - 1));
@@ -826,7 +826,13 @@ function sparkSeries(sym, livePx) {
   }
   return out;
 }
-function sCol(dir) { return dir === 'down' ? '#9e2626' : dir === 'up' ? '#1e6b3c' : '#1f3c7a'; }
+function cssVar(name, fallback) {
+  try {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fallback;
+  } catch (e) { return fallback; }
+}
+function sCol(dir) { return dir === 'down' ? cssVar('--red', '#9e2626') : dir === 'up' ? cssVar('--grn', '#1e6b3c') : cssVar('--blue', '#1f3c7a'); }
 function drawSparkCanvas(cv, arr, color, opts) {
   if (!cv || !Array.isArray(arr) || arr.length < 2) return false;
   const o = opts || {};
