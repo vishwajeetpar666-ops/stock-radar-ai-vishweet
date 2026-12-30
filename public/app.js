@@ -711,10 +711,10 @@ function tick() {
   const textEl = $('statusText');
   let text = '';
   if (st.open) {
-    text = 'MARKET OPEN · ' + timeStr;
+    text = 'MARKET OPEN';
     if (dot) { dot.className = 'status-dot open'; dot.title = 'Market Open'; }
   } else if (st.holiday) {
-    text = 'MARKET CLOSED · ' + timeStr + ' · ' + st.holiday;
+    text = 'MARKET CLOSED · ' + st.holiday;
     if (dot) { dot.className = 'status-dot holiday'; dot.title = 'Holiday: ' + st.holiday; }
   } else {
     const now = new Date();
@@ -722,10 +722,10 @@ function tick() {
     const day = ist.getUTCDay();
     const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
     if (day === 0 || day === 6) {
-      text = 'MARKET CLOSED · ' + timeStr + ' · ' + dayNames[day];
+      text = 'MARKET CLOSED · ' + dayNames[day];
       if (dot) { dot.className = 'status-dot closed'; dot.title = dayNames[day] + ' — Market Closed'; }
     } else {
-      text = 'MARKET CLOSED · ' + timeStr;
+      text = 'MARKET CLOSED';
       if (dot) { dot.className = 'status-dot closed'; dot.title = 'Market Closed'; }
     }
   }
