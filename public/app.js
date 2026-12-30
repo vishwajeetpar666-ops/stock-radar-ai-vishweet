@@ -710,8 +710,11 @@ function tick() {
   const dot = $('statusDot');
   const textEl = $('statusText');
   let text = '';
+  const ist0 = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  const dayNames0 = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+  const dayName0 = dayNames0[ist0.getUTCDay()];
   if (st.open) {
-    text = 'MARKET OPEN';
+    text = 'MARKET OPEN · ' + dayName0;
     if (dot) { dot.className = 'status-dot open'; dot.title = 'Market Open'; }
   } else if (st.holiday) {
     text = 'MARKET CLOSED · ' + st.holiday;
