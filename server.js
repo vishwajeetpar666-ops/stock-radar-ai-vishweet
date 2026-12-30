@@ -6870,6 +6870,54 @@ app.get('/api/analysis/:symbol', async (req, res) => {
   }
 });
 
+/* Extended OHLCV history for the Backtest & Validation Lab (read-only).
+   The chart payload keeps its lean 120-candle window; validation needs a
+   longer out-of-sample tail, so this endpoint returns up to 420 candles. */
+app.get('/api/research/history/:symbol', async (req, res) => {
+  const raw = cleanSym(req.params.symbol);
+  if (!raw) return res.status(400).json({ ok: false, error: 'symbol required' });
+  const ex = String(req.query.ex || '').toUpperCase() === 'BSE' ? 'BSE' : 'NSE';
+  const tf = Object.prototype.hasOwnProperty.call(TFS, String(req.query.tf || '')) ? String(req.query.tf) : '1d';
+  const def = TFS[tf];
+  if (def.kind === 'tick' || def.kind === 'tickn') return res.status(400).json({ ok: false, error: 'Tick timeframes do not carry enough history for out-of-sample validation. Use 1m or higher.' });
+  try {
+    const payload = await swr('research-hist:' + ex + ':' + raw + ':' + tf, 5 * 60 * 1000, async () => {
+      const base = await UNIVERSE.resolveSymbol(raw);
+      let data;
+      try { data = await candlesForTf(ex === 'BSE' ? base + '.BO' : base, tf); }
+      catch (e) { if (ex === 'BSE') data = await candlesForTf(base, tf); else throw e; }
+      const candles = (data.candles || []).slice(-420).map(c => ({
+        time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: Number(c.volume) || 0
+      }));
+      return { ok: candles.length >= 30, symbol: base, exchange: ex, timeframe: tf, count: candles.length, candles: candles, note: 'Real candles for validation only. Not investment advice.' };
+    });
+    res.json(payload);
+  } catch (e) {
+    res.status(502).json({ ok: false, error: e.message, symbol: raw, timeframe: tf });
+  }
+});
+
+/* Same extended history for world symbols (Yahoo tickers: AAPL, 7203.T, BTC-USD...) */
+app.get('/api/research/history-w/:symbol', async (req, res) => {
+  const ysym = String(req.params.symbol || '').toUpperCase().replace(/[^A-Z0-9^.=\-]/g, '').slice(0, 32);
+  if (!ysym) return res.status(400).json({ ok: false, error: 'symbol required' });
+  const tf = Object.prototype.hasOwnProperty.call(TFS, String(req.query.tf || '')) ? String(req.query.tf) : '1d';
+  const def = TFS[tf];
+  if (def.kind === 'tick' || def.kind === 'tickn') return res.status(400).json({ ok: false, error: 'Tick timeframes do not carry enough history for validation. Use 1m or higher.' });
+  try {
+    const payload = await swr('research-hist-w:' + ysym + ':' + tf, 5 * 60 * 1000, async () => {
+      const data = await candlesForTf(ysym, tf, { world: true });
+      const candles = (data.candles || []).slice(-420).map(c => ({
+        time: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: Number(c.volume) || 0
+      }));
+      return { ok: candles.length >= 30, symbol: ysym, exchange: 'WORLD', timeframe: tf, count: candles.length, candles: candles, note: 'Real candles for validation only. Not investment advice.' };
+    });
+    res.json(payload);
+  } catch (e) {
+    res.status(502).json({ ok: false, error: e.message, symbol: ysym, timeframe: tf });
+  }
+});
+
 /* World chart: any Yahoo symbol (AAPL, VOD.L, 7203.T, BTC-USD...) with the
    same indicator engine. Indian symbols keep using /api/analysis. */
 app.get('/api/world/analysis/:symbol', async (req, res) => {
