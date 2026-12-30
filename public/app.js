@@ -5141,7 +5141,7 @@ function wire() {
 
   $('chatSend').addEventListener('click', sendChat);
   $('chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
-  $('globalSearch').addEventListener('keydown', e => { if (e.key === 'Enter') { const v = e.target.value.trim().toUpperCase(); if (v) { e.target.value = ''; setView('chart'); openSymbol(v); } } });
+  const gs = $('globalSearch'); if (gs) gs.addEventListener('keydown', e => { if (e.key === 'Enter') { const v = e.target.value.trim().toUpperCase(); if (v) { e.target.value = ''; setView('chart'); openSymbol(v); } } });
   const ts = $('tabSettings'); if (ts) ts.addEventListener('click', () => { $('drawer').classList.add('open'); $('overlay').classList.add('on'); });
   document.querySelectorAll('#tabbar a').forEach(a => a.addEventListener('click', () => {
     document.querySelectorAll('#tabbar a').forEach(x => x.classList.remove('on'));
