@@ -221,6 +221,7 @@
               <button type="button" data-p="stats">Targets</button>
               <button type="button" data-p="patterns">Patterns</button>
               <button type="button" data-p="intel">Intelligence</button>
+              <button type="button" data-p="research">Research Lab</button>
               <button type="button" data-p="fund">Fundamentals</button>
             </div>
             <div class="tv-panes" id="tvPanes">
@@ -248,6 +249,7 @@
               <div class="tv-pane" data-p="stats"><div class="pane" id="statPane"></div></div>
               <div class="tv-pane" data-p="patterns"><div class="pane" id="patternPane"></div></div>
               <div class="tv-pane" data-p="intel"><div id="chartIntelPanel"></div><div id="alphaLabHost"></div></div>
+              <div class="tv-pane" data-p="research"><div id="btLab"></div></div>
               <div class="tv-pane" data-p="fund"><div class="pane" id="tvFund"><div class="mut">Loading fundamentals…</div></div></div>
             </div>
           </div>
@@ -630,6 +632,7 @@
 <script src="alpha-lab.js"></script>
 <script src="decision-desk.js"></script>
 <script src="chart-overlays.js"></script>
+<script src="backtest-lab.js"></script>
 <script src="security-center.js"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
