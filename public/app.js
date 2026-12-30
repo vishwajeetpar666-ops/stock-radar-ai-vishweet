@@ -1572,6 +1572,7 @@ function renderChart() {
     const candles = cleanCandles(d.candles);
     clearCharts(); S.chartSeries = {};
     const c1 = LC.createChart(ce, { ...base, autoSize: true, height: 290 });
+    S.chart = c1;
     const cs = c1.addCandlestickSeries({ upColor: '#1e7a40', downColor: '#b03030', borderUpColor: '#1e7a40', borderDownColor: '#b03030', wickUpColor: '#1e7a40', wickDownColor: '#b03030' });
     if (candles.length) cs.setData(candles);
     // Vishwajeet buy/sell markers
@@ -5355,3 +5356,4 @@ async function init() {
   }
 }
 init();
+window.S = S;
