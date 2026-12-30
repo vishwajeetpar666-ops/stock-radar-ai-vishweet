@@ -651,6 +651,27 @@
         if (plan.reasons && plan.reasons.length) ph += '<div style="margin-top:5px;font-size:11px;color:var(--mut);">' + plan.reasons.map(function (x) { return '• ' + esc(x); }).join('<br>') + '</div>';
         if (plan.warnings && plan.warnings.length) ph += '<div style="margin-top:5px;font-size:11px;color:var(--red);">⚠ ' + plan.warnings.map(esc).join('<br>⚠ ') + '</div>';
         h += card('Smart Plan — ' + plan.side, ph);
+
+        // Independent position-size cross-check via RiskEngine (research only)
+        if (window.RiskEngine && plan.entry > 0 && plan.stop > 0) {
+          var re = window.RiskEngine;
+          var cross = re.calculatePositionSize({
+            equity: plan.capital, riskPercent: plan.riskPct, entry: plan.entry,
+            stopLoss: plan.stop, target: plan.targets && plan.targets[0] ? plan.targets[0] : plan.entry,
+            maxPositionPercent: 10
+          });
+          if (!cross.error) {
+            var match = Math.abs(cross.shares - plan.qty) <= Math.max(1, plan.qty * 0.02);
+            h += card('Position Size Cross-Check (RiskEngine)', '<table style="width:100%;font-size:11px;border-collapse:collapse;">' +
+              '<tr><td style="padding:2px 4px;color:var(--mut);">Shares (RiskEngine)</td><td style="padding:2px 4px;font-weight:700;text-align:right;">' + cross.shares + '</td></tr>' +
+              '<tr><td style="padding:2px 4px;color:var(--mut);">Shares (Desk plan)</td><td style="padding:2px 4px;font-weight:700;text-align:right;">' + plan.qty + '</td></tr>' +
+              '<tr><td style="padding:2px 4px;color:var(--mut);">Risk amount</td><td style="padding:2px 4px;font-weight:700;text-align:right;">₹' + fmt(cross.riskAmount, 0) + '</td></tr>' +
+              '<tr><td style="padding:2px 4px;color:var(--mut);">Position value</td><td style="padding:2px 4px;font-weight:700;text-align:right;">₹' + fmt(cross.positionValue, 0) + '</td></tr>' +
+              '<tr><td style="padding:2px 4px;color:var(--mut);">R/R (target)</td><td style="padding:2px 4px;font-weight:700;text-align:right;">' + (cross.riskReward || 0).toFixed(2) + '</td></tr>' +
+              '<tr><td style="padding:2px 4px;color:' + (match ? 'var(--grn)' : 'var(--org)') + ';font-weight:700;">Match with desk plan</td><td style="padding:2px 4px;text-align:right;">' + (match ? '✓ within 2%' : '✚ differs') + '</td></tr>' +
+              '</table><div style="font-size:10px;color:var(--mut);margin-top:3px;">Independent RiskEngine calculation — no leverage, risk capped at ' + plan.riskPct + '%. Research only, not an order.</div>');
+          }
+        }
       }
     }
     // S/R
