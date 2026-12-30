@@ -704,7 +704,7 @@ function loadMarketClock() {
 }
 function tick() {
   const now = new Date();
-  const timeStr = now.toLocaleTimeString('en-IN', { hour12: false }) + '.' + String(now.getMilliseconds()).padStart(3, '0') + ' IST';
+  const timeStr = now.toLocaleTimeString('en-IN', { hour12: false }) + ' IST';
   $('clock').textContent = timeStr;
   const st = marketStateNow();
   const dot = $('statusDot');
