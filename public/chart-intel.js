@@ -295,37 +295,49 @@ const ChartIntel = (function () {
     `);
   }
 
-  function updateRegimePanel(data) {
+  /* ---- Regime detection on extended (420-candle) history so the playbook is
+     meaningful even on short chart windows ---- */
+  function regimeHistoryUrl(S) {
+    if (!S) return null;
+    var sym = S.sym || ''; var tf = S.tf || '1d';
+    if (S.ex === 'WORLD') return '/api/research/history-w/' + encodeURIComponent(sym) + '?tf=' + encodeURIComponent(tf);
+    return '/api/research/history/' + encodeURIComponent(sym) + '?tf=' + encodeURIComponent(tf) + (S.ex === 'BSE' ? '&ex=BSE' : '');
+  }
+
+  async function updateRegimePanel(data) {
     const mr = window.MarketRegime;
-    if (!mr || !data) {
-      setHTML('intelRegime', `
-        <div class="intel-label">Market Regime</div>
-        <div class="intel-value">N/A</div>
-        <div class="intel-detail">Regime engine not loaded</div>
-      `);
-      return;
-    }
-    const res = mr.detect(data.close, data.high, data.low, data.volume);
-    const colors = {
-      trending_bull: 'var(--grn)', trending_bear: 'var(--red)',
-      mean_reverting: 'var(--acc)', volatile: 'var(--org)',
-      quiet: 'var(--mut)', transition: 'var(--mut)'
-    };
-    const labels = {
-      trending_bull: '📈 Trending Bull', trending_bear: '📉 Trending Bear',
-      mean_reverting: '↩️ Mean Reverting', volatile: '⚡ Volatile',
-      quiet: '😴 Quiet', transition: '➡️ Transition'
-    };
-    const rec = mr.getStrategyRecommendations(res.regime, res.metrics);
-    setHTML('intelRegime', `
-      <div class="intel-label">Market Regime</div>
-      <div class="intel-value" style="color:${colors[res.regime] || 'var(--mut)'};">${labels[res.regime] || res.regime}</div>
-      <div class="intel-detail" style="font-size:10px;line-height:1.4;">
-        Conf: ${(res.confidence * 100).toFixed(0)}% · ADX ${res.metrics.adx.toFixed(0)} · ${res.reason}<br>
-        <b>Style:</b> ${rec.style} · <b>Bias:</b> ${rec.bias}<br>
-        <b>Stops:</b> ${rec.stopType}
-      </div>
-    `);
+    var S = window.S;
+    var el = document.getElementById('intelRegime');
+    if (!mr || !el) return;
+    var loading = '<div class="intel-label">Market Regime</div><div class="intel-value">…</div><div class="intel-detail" style="font-size:10px;">detecting regime on extended history</div>';
+    el.innerHTML = loading;
+    if (!S || !S.sym) { el.innerHTML = '<div class="intel-label">Market Regime</div><div class="intel-value">N/A</div><div class="intel-detail">No symbol</div>'; return; }
+
+    var candles = null;
+    try {
+      var url = regimeHistoryUrl(S);
+      var r = await fetch(url, { credentials: 'same-origin' });
+      if (r.ok) { var j = await r.json(); if (j.ok && Array.isArray(j.candles)) candles = j.candles; }
+    } catch (e) { /* fall back to chart data */ }
+    if (!candles && data) candles = data.close.map(function (_, i) { return { close: data.close[i], high: data.high[i], low: data.low[i], volume: data.volume[i] }; });
+
+    var close = candles.map(function (c) { return c.close; });
+    var high = candles.map(function (c) { return c.high; });
+    var low = candles.map(function (c) { return c.low; });
+    var volume = candles.map(function (c) { return c.volume || 0; });
+
+    var res = mr.detect(close, high, low, volume);
+    var m = res.metrics || {};
+    var colors = { trending_bull: 'var(--grn)', trending_bear: 'var(--red)', mean_reverting: 'var(--acc)', volatile: 'var(--org)', quiet: 'var(--mut)', transition: 'var(--mut)' };
+    var labels = { trending_bull: '📈 Trending Bull', trending_bear: '📉 Trending Bear', mean_reverting: '↩️ Mean Reverting', volatile: '⚡ Volatile', quiet: '😴 Quiet', transition: '➡️ Transition' };
+    var rec = mr.getStrategyRecommendations(res.regime, res.metrics);
+    el.innerHTML = '<div class="intel-label">Market Regime</div>' +
+      '<div class="intel-value" style="color:' + (colors[res.regime] || 'var(--mut)') + ';">' + (labels[res.regime] || res.regime) + '</div>' +
+      '<div class="intel-detail" style="font-size:10px;line-height:1.4;">' +
+      'Conf: ' + (res.confidence * 100).toFixed(0) + '% · ADX ' + (m.adx != null ? m.adx.toFixed(0) : 'n/a') + ' · ' + (res.reason || '') + '<br>' +
+      '<b>Style:</b> ' + rec.style + ' · <b>Bias:</b> ' + rec.bias + '<br>' +
+      '<b>Stops:</b> ' + rec.stopType +
+      '</div>';
   }
 
   function updatePatternsPanel(data) {
