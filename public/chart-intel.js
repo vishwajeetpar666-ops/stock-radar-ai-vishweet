@@ -334,7 +334,7 @@ const ChartIntel = (function () {
     el.innerHTML = '<div class="intel-label">Market Regime</div>' +
       '<div class="intel-value" style="color:' + (colors[res.regime] || 'var(--mut)') + ';">' + (labels[res.regime] || res.regime) + '</div>' +
       '<div class="intel-detail" style="font-size:10px;line-height:1.4;">' +
-      'Conf: ' + (res.confidence * 100).toFixed(0) + '% · ADX ' + (m.adx != null ? m.adx.toFixed(0) : 'n/a') + ' · ' + (res.reason || '') + '<br>' +
+      'Conf: ' + (res.confidence * 100).toFixed(0) + '% · ' + (res.reason || '') + '<br>' +
       '<b>Style:</b> ' + rec.style + ' · <b>Bias:</b> ' + rec.bias + '<br>' +
       '<b>Stops:</b> ' + rec.stopType +
       '</div>';
