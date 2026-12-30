@@ -705,7 +705,7 @@ function loadMarketClock() {
 let clock24h = true;
 function clockTimeText(d) {
   if (clock24h) return d.toLocaleTimeString('en-IN', { hour12: false }) + ' IST';
-  return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }) + ' IST';
+  return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true }) + ' IST';
 }
 function clockDateText(d) {
   const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
