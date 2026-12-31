@@ -26,6 +26,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const vault = require('./cred-vault');
 
 const FILE = path.join(__dirname, 'data', 'crypto-exchange.json');
 const MAX_INR = Math.max(100, Number(process.env.CRYPTO_MAX_ORDER_INR) || 10000);
@@ -169,9 +170,11 @@ function load() {
           const k = j.keys[ex];
           if (k && typeof k === 'object') {
             const c = {};
-            if (k.apiKey) c.apiKey = String(k.apiKey).slice(0, 200);
-            if (k.apiSecret) c.apiSecret = String(k.apiSecret).slice(0, 300);
-            if (k.passphrase) c.passphrase = String(k.passphrase).slice(0, 200);
+            /* read full ciphertext first (encrypted values are longer),
+               decrypt, then enforce plaintext length caps */
+            if (k.apiKey) c.apiKey = vault.decrypt(String(k.apiKey)).slice(0, 200);
+            if (k.apiSecret) c.apiSecret = vault.decrypt(String(k.apiSecret)).slice(0, 300);
+            if (k.passphrase) c.passphrase = vault.decrypt(String(k.passphrase)).slice(0, 200);
             if (c.apiKey || c.apiSecret || c.passphrase) cfg.keys[ex] = c;
           }
         }
@@ -190,7 +193,7 @@ function save() {
   try {
     fs.mkdirSync(path.dirname(FILE), { recursive: true });
     fs.writeFileSync(FILE, JSON.stringify({
-      exchange: active(), keys: cfg.keys, verified: cfg.verified,
+      exchange: active(), keys: vault.encryptKeyMap(cfg.keys), verified: cfg.verified,
       autoReal: cfg.autoReal, tradeQuote: cfg.tradeQuote,
       recent: cfg.recent.slice(-40), log: cfg.log.slice(-60)
     }, null, 2), { mode: 0o600 });
