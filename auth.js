@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const MAILER = require('./mailer');
+const SECCORE = require('./security-core');
 
 const DATA_DIR = path.join(__dirname, 'data');
 const AUTH_PATH = path.join(DATA_DIR, 'auth.json');
@@ -269,22 +270,73 @@ function disableTotp() {
 
 function dropChallenge(id) { challenges.delete(String(id || '')); }
 
-function issueSession() {
-  const token = crypto.randomBytes(32).toString('hex');
-  const rec = { exp: Date.now() + SESSION_DAYS * 24 * 3600 * 1000, at: Date.now() };
-  sessions.set(token, rec);
+function saveAllSessions() {
   const all = {};
   sessions.forEach((v, k) => { all[k] = v; });
   saveJson(SESS_PATH, all);
+}
+/* Best-effort client IP for session binding (mirrors server.clientIp). */
+function reqClientIp(req) {
+  try {
+    const cf = String((req.headers && req.headers['cf-connecting-ip']) || '').trim();
+    if (cf) return cf;
+    const xff = String((req.headers && req.headers['x-forwarded-for']) || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (xff.length) return xff[xff.length - 1];
+    return String((req && req.ip) || 'unknown');
+  } catch (e) { return 'unknown'; }
+}
+function issueSession(req) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  const ua = req && req.headers ? req.headers['user-agent'] : '';
+  const rec = {
+    exp: now + SESSION_DAYS * 24 * 3600 * 1000,
+    at: now, last: now, lastSave: now,
+    fp: SECCORE.sessionFingerprint(ua, reqClientIp(req)),
+    ua: String(ua || '').slice(0, 120)
+  };
+  sessions.set(token, rec);
+  saveAllSessions();
   return token;
 }
 
 function dropSession(token) {
   if (!token) return;
   sessions.delete(token);
-  const all = {};
-  sessions.forEach((v, k) => { all[k] = v; });
-  saveJson(SESS_PATH, all);
+  saveAllSessions();
+}
+
+/* Owner-facing session inventory. Tokens are never returned in full — only a
+   short id prefix used for targeted revocation. */
+function listSessions(currentToken) {
+  const now = Date.now();
+  const out = [];
+  sessions.forEach((s, k) => {
+    if (!s || s.exp < now) return;
+    out.push({
+      id: k.slice(0, 10),
+      current: k === currentToken,
+      at: s.at || 0, last: s.last || s.at || 0, exp: s.exp || 0,
+      ua: s.ua || '', bound: !!s.fp
+    });
+  });
+  return out.sort((a, b) => (b.last || 0) - (a.last || 0));
+}
+function revokeSession(prefix, currentToken) {
+  const p = String(prefix || '').trim().toLowerCase();
+  if (p.length < 6) throw new Error('Bad session id');
+  let removed = 0;
+  Array.from(sessions.keys()).forEach(k => {
+    if (k.startsWith(p) && k !== currentToken) { sessions.delete(k); removed++; }
+  });
+  if (removed) saveAllSessions();
+  return { removed };
+}
+function revokeOtherSessions(currentToken) {
+  let removed = 0;
+  Array.from(sessions.keys()).forEach(k => { if (k !== currentToken) { sessions.delete(k); removed++; } });
+  if (removed) saveAllSessions();
+  return { removed };
 }
 
 function cookieToken(req) {
@@ -297,6 +349,18 @@ function checkReq(req) {
   if (!t) return '';
   const s = sessions.get(t);
   if (!s || s.exp < Date.now()) { if (s) dropSession(t); return ''; }
+  /* Session hijack defence: a bound session presented from a different
+     browser/network fingerprint is rejected and removed. */
+  if (s.fp) {
+    const fp = SECCORE.sessionFingerprint(req.headers && req.headers['user-agent'], reqClientIp(req));
+    if (fp !== s.fp) { dropSession(t); return ''; }
+  }
+  /* Idle timeout (absolute 30-day expiry still applies). */
+  const now = Date.now();
+  if (SECCORE.sessionIdle(s, now)) { dropSession(t); return ''; }
+  s.last = now;
+  /* Persist the activity timestamp at most once per 10 min per session. */
+  if (now - (s.lastSave || s.at || 0) > 10 * 60 * 1000) { s.lastSave = now; try { saveAllSessions(); } catch (e) { /* read-only fs */ } }
   return t;
 }
 function cookieHeader(token, secure) {
@@ -329,6 +393,7 @@ module.exports = {
   OWNER, configured, status, createAccount, verifyPassword, changePassword,
   accountEmail, changeEmail,
   startChallenge, checkChallenge, dropChallenge, issueSession, dropSession, checkReq,
+  listSessions, revokeSession, revokeOtherSessions,
   cookieToken, cookieHeader, clearCookieHeader, throttle, noteFail, noteOk,
   totpEnabled, newTotpSecret, enableTotp, disableTotp, verifyTotp,
   maskEmail, maskMobile, normMobile, identEmail
