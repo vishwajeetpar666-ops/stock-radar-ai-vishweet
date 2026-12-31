@@ -185,6 +185,7 @@ app.use((req, res, next) => {
     p.startsWith('/api/trade/') || p.startsWith('/api/ai/') || p.startsWith('/api/kite/') ||
     p.startsWith('/api/upstox/') || p.startsWith('/api/broker/') || p.startsWith('/api/crypto/auto') ||
     p.startsWith('/api/crypto/exchange') || p.startsWith('/api/report') || p.startsWith('/api/statement') ||
+    p.startsWith('/api/autonomous') ||
     p === '/api/self-update/run' || p === '/api/self-update/evolve';
   if (!protectedApi) return next();
   if (AUTH.checkReq(req)) return next();
@@ -5905,7 +5906,25 @@ async function autoOpenSignal(pick, slotCapital) {
     autoLog('TUNE SKIP ' + pick.symbol + ' · confidence ' + pick.ai.confidence + '% < self-tuned minimum ' + tuneNow.minConf + '%');
     return;
   }
-  const slotCap = Math.max(100, Number(slotCapital) || AUTO.capital);
+  let slotCap = Math.max(100, Number(slotCapital) || AUTO.capital);
+  // v240 AUTONOMOUS ENGINE GATE: every new stock/option entry must pass the
+  // owner's switch + consent + permissions + portfolio risk limits first.
+  // Options are derivatives and are blocked by hard policy.
+  const aeWantsOpt = AUTO.opt === true || (AUTO.opt === 'mix' && ((AUTO.positions || []).length % 2 === 1));
+  const aeGate = autonomEntryGate('stocks', {
+    symbol: pick.symbol, side: pick.decision === 'SHORT' ? 'SHORT' : 'LONG',
+    price: Number(lv.entry) || 0, stop: Number(lv.stop) || 0, target: Number(lv.t1) || 0,
+    confidence: pick.ai && pick.ai.confidence != null ? Number(pick.ai.confidence) : (Number(pick.conf) || 0),
+    sector: pick.sector && pick.sector.name ? String(pick.sector.name) : '',
+    regime: typeof pick.regime === 'string' ? pick.regime : '',
+    atrPct: pick.atrPct != null ? Number(pick.atrPct) : (pick.levels && pick.levels.atr && Number(lv.entry) > 0 ? (Number(pick.levels.atr) / Number(lv.entry)) * 100 : null),
+    wantsOption: aeWantsOpt, source: 'stock-engine'
+  });
+  if (!aeGate.allow) {
+    if (autonomOnce('skip|stocks|' + pick.symbol + '|' + aeGate.reason, 5 * 60 * 1000)) autoLog('AUTONOMOUS ENGINE SKIP ' + pick.symbol + ' — ' + aeGate.reason);
+    return;
+  }
+  if (aeGate.maxNotional > 0) slotCap = Math.min(slotCap, aeGate.maxNotional);
   // multi-AI gate: every configured AI debates in 2 rounds (independent view,
   // then reads the other AIs and gives its final view); must confirm direction
   let gateVotes = [], gateDebate = null;
@@ -6583,6 +6602,7 @@ async function autoTick() {
   const weekday = new Date(Date.now() + 19800000).getUTCDay() >= 1 && new Date(Date.now() + 19800000).getUTCDay() <= 5;
   const preMarketOpen = CAL.isHoliday() ? false : weekday && mins >= 480 && mins < 555;
   if (preMarketOpen) {
+    if (AUTO.halted && String(AUTO.haltReason || '').indexOf('Auto Trading') === 0) return;
     if (!AUTO.preMarket || AUTO.preMarket.dayKey !== istDay()) {
       AUTO.busy = true;
       try {
@@ -7827,9 +7847,10 @@ async function cryptoTick() {
         const profitLock = peakPct >= 7 ? Math.max(7, peakPct - 1) : 0;
         sig.lockPct = profitLock ? +profitLock.toFixed(2) : 0;
         const lockHit = profitLock > 0 && pct <= profitLock;
-        // AUTO BOOK AT +7% PROFIT: as soon as the coin is up 7%, book it and
-        // search the next coin (24h no-repeat).
-        const hit7 = pct >= 7;
+        // AUTO BOOK AT +7% PROFIT (owner may tighten, hard max 7%): as soon as
+        // the coin reaches the auto-book level, book it and search the next
+        // coin (24h no-repeat).
+        const hit7 = pct >= autonomAutoBookPct();
         // BREAKEVEN PROTECTION: once the coin has been up +3%, never let it become a loss.
         const beArmed = peakPct >= 3;
         const beHit = beArmed && pct <= 0.05;
@@ -8070,6 +8091,33 @@ async function cryptoTick() {
           const minQuote = qCcy === 'INR' ? 100 : 2;
           if (quoteAmt < minQuote) {
             cryptoLog('CRYPTO SKIP ' + best.short + ' · of the AI limit ₹' + Math.round(capInr) + ', stocks are using ₹' + Math.round(stockUsed) + ', so only ₹' + Math.round(freeInr) + ' is free for crypto - no new crypto trade.');
+            best = null;
+          }
+        }
+      }
+      // v240 AUTONOMOUS ENGINE GATE: crypto entries pass the same portfolio
+      // risk gate (owner switch, consent, permissions, loss cap, cutoffs,
+      // sizing / exposure / portfolio risk).
+      if (best) {
+        // Coin prices/signals are USD; the risk gate works in ₹ (the owner's
+        // capital currency), so convert in and back out for the quote currency.
+        const aeFxCrypto = (qCcy === 'INR') ? 1 : CRYPTO_USD_INR;
+        const aePx = (Number(best.price) || Number(best.signal.entry) || 0) * CRYPTO_USD_INR;
+        const aeStop = (Number(best.signal.stop) || 0) * CRYPTO_USD_INR;
+        const aeTgt = (Number(best.signal.target) || 0) * CRYPTO_USD_INR;
+        const aeC = autonomEntryGate('crypto', {
+          symbol: best.short, side: best.signal.side === 'SELL' ? 'SHORT' : 'LONG',
+          price: aePx, stop: aeStop, target: aeTgt,
+          confidence: Number(best.signal.conf) || 0, sector: 'crypto', regime: 'crypto', source: 'crypto-engine'
+        });
+        if (!aeC.allow) {
+          if (autonomOnce('skip|crypto|' + best.short + '|' + aeC.reason, 5 * 60 * 1000)) cryptoLog('AUTONOMOUS ENGINE SKIP ' + best.short + ' — ' + aeC.reason);
+          best = null;
+        } else if (aeC.maxNotional > 0) {
+          quoteAmt = Math.min(quoteAmt, Math.round((aeC.maxNotional / aeFxCrypto) * 100) / 100);
+          const aeMinQuote = qCcy === 'INR' ? 100 : 2;
+          if (quoteAmt < aeMinQuote) {
+            if (autonomOnce('skip|crypto|min|' + best.short, 5 * 60 * 1000)) cryptoLog('AUTONOMOUS ENGINE SKIP ' + best.short + ' — risk-approved size ' + quoteAmt + ' ' + qCcy + ' is below the exchange minimum ' + aeMinQuote + ' ' + qCcy + '.');
             best = null;
           }
         }
@@ -9144,35 +9192,28 @@ app.post('/api/aitrader/switch', async (req, res) => {
   let closeAll = !!b.closeAll || action === 'panic' || action === 'kill' || b.kill === true;
   if (closeAll) {
     // Close every open position on BOTH engines first (capital first).
-    for (const sig of ((AUTO.positions || []).slice())) {
-      let px = null;
-      if (sig.real) { try { px = await EXEC.ltp(sig.exchange, sig.symbol); } catch (e) { px = null; } }
-      if (!(px > 0)) px = await signalPrice(sig).catch(() => null);
-      if (!(px > 0)) px = Number(sig.last) || Number(sig.entry);
-      const long = sig.side === 'LONG';
-      const base = (sig.real && sig.real.opt) ? (sig.uEntry || sig.entry) : sig.entry;
-      const pct = long ? ((px - base) / base) * 100 : ((base - px) / base) * 100;
-      await autoClose(sig, pct, 'AI TRADER CENTER CLOSE ALL: ' + sig.symbol + ' @ ₹' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%');
-    }
-    if (CRYPTO_AUTO.open) {
-      CRYPTO_AUTO.open.exitPending = true;
-      CRYPTO_AUTO.open.exitReason = 'AI TRADER CENTER CLOSE ALL';
-      cryptoLog('CRYPTO CLOSE ALL requested for ' + CRYPTO_AUTO.open.short + '.');
-      try { await cryptoTick(); } catch (e) { /* reported in logs */ }
-    }
+    try { await autonomCloseAll('AI TRADER CENTER CLOSE ALL'); } catch (e) { /* reported in logs */ }
   }
   if (action === 'panic' || action === 'kill' || action === 'off') {
     AIT.master = false;
+    // Keep the Autonomous Engine switch in sync: master OFF also means its
+    // Auto Trading switch is OFF (no new entries; open positions still tracked).
+    try { AUTONOM.cfg.enabled = false; autonomSaveSoon(); } catch (e) { /* engine state optional */ }
   } else if (action === 'on' || !closeAll) {
+    // Enabling the center directly requires owner consent for real autonomous
+    // orders; without consent the engines may only run in paper/signal mode.
     AIT.master = true;
+    try {
+      AUTONOM.cfg.enabled = true;
+      if (!autonomConsentOk()) { /* gate keeps real orders blocked until consent is granted */ }
+      autonomJournal({ kind: 'control', action: 'CENTER ON', title: 'AI Trader Center master ON', reason: 'Engines enabled from the AI Trader Center switch. Every entry still passes the autonomous risk gate' + (autonomConsentOk() ? '.' : '; real orders stay blocked until owner consent is granted in the Autonomous Engine panel.') });
+      autonomSaveSoon();
+    } catch (e) { /* ignore */ }
   }
-  if (typeof b.stocks === 'boolean') AIT.stocks = b.stocks;
-  if (typeof b.crypto === 'boolean') AIT.crypto = b.crypto;
-  aitraderApplyMaster();
-  AIT.updatedAt = Date.now();
-  saveAit();
-  saveAuto();
-  saveCryptoAuto();
+  /* Mirror through the autonomous engine sync so switching the center OFF
+     never freezes an open position's exits (paper or real). */
+  autonomSyncEngines();
+  autonomInvalidatePass();
   setTimeout(() => { autoTick().catch(() => {}); }, 300);
   setTimeout(() => { cryptoTick().catch(() => {}); }, 500);
   res.json(aitraderStatus());
@@ -9999,6 +10040,736 @@ app.post('/api/ai/work', async (req, res) => {
 });
 setTimeout(() => { selfMaintain('boot').catch(() => {}); }, 90 * 1000).unref();
 setInterval(() => { selfMaintain('scheduled').catch(() => {}); }, 6 * 3600 * 1000).unref();
+
+/* ==================================================================
+   AUTONOMOUS AI TRADING ENGINE (v240)
+   Capital-first portfolio brain, owner control plane and hard-safety
+   gate sitting in front of the existing execution engines.
+
+   - Every new entry from the stock/option engine and the crypto engine
+     must pass autonomEntryGate(): emergency stop, owner switch, market
+     permission, connection + explicit owner consent for real orders,
+     daily loss cap (<= 2%), drawdown guard, profit-protection target,
+     session cutoffs (stocks 15:08 IST, crypto no-new 23:00 IST),
+     trade/open/symbol/sector limits, loss cooldown, data sanity,
+     stop-loss side, reward:risk, confidence floor (learning-adjusted),
+     abnormal volatility / spread / liquidity, capital allocation,
+     exposure cap, portfolio-risk cap and position sizing.
+   - The engine never gets withdrawal / deposit permission. No leverage,
+     no derivatives (options blocked), spot crypto only.
+   - The owner can always: Enable/Disable auto trading, cap capital,
+     set the daily loss cap (hard max 2%), set per-market permissions,
+     Emergency Stop (freeze + optional close-all), Disconnect accounts.
+   - Decisions + full reasons are journaled in data/autonomous.json.
+   - Self-learning reads only closed trades and can only tighten risk.
+   ================================================================== */
+const ACORE = require('./public/autonomous-core.js');
+const AUTONOM_PATH = path.join(__dirname, 'data', 'autonomous.json');
+const AUTONOM = {
+  v: 1,
+  cfg: ACORE.clampConfig({}),
+  consent: { granted: false, at: 0 },
+  emergencyStop: false, emergencyAt: 0,
+  day: { key: '', startCapital: 0, halted: false, haltReason: '', breachKey: '' },
+  equityPeak: 0,
+  decisions: [], log: [],
+  lastEvalAt: 0, lastPass: null, lastPassAt: 0, updatedAt: 0
+};
+const AUTONOM_LEARN_CACHE = { sig: '', at: 0, res: null };
+const AUTONOM_ONCE = new Map();
+let AUTONOM_SAVE_TIMER = null;
+let AUTONOM_SAVE_PENDING = false;
+
+function istDayOfTs(ts) {
+  const n = Number(ts) || 0;
+  if (!(n > 0)) return '';
+  return new Date(n + 19800000).toISOString().slice(0, 10);
+}
+function autonomSaveNow() {
+  try {
+    AUTONOM.updatedAt = Date.now();
+    fs.mkdirSync(path.dirname(AUTONOM_PATH), { recursive: true });
+    fs.writeFileSync(AUTONOM_PATH, JSON.stringify({
+      v: 1, cfg: AUTONOM.cfg, consent: AUTONOM.consent, emergencyStop: AUTONOM.emergencyStop, emergencyAt: AUTONOM.emergencyAt,
+      day: AUTONOM.day, equityPeak: AUTONOM.equityPeak, decisions: AUTONOM.decisions.slice(-300),
+      log: AUTONOM.log.slice(-40), lastEvalAt: AUTONOM.lastEvalAt, updatedAt: AUTONOM.updatedAt
+    }, null, 2), { mode: 0o600 });
+  } catch (e) { /* state write must never break the desk */ }
+}
+function autonomSaveSoon() {
+  if (AUTONOM_SAVE_TIMER) { AUTONOM_SAVE_PENDING = true; return; }
+  AUTONOM_SAVE_TIMER = setTimeout(() => {
+    AUTONOM_SAVE_TIMER = null;
+    if (AUTONOM_SAVE_PENDING) { AUTONOM_SAVE_PENDING = false; autonomSaveNow(); }
+  }, 2500);
+  if (AUTONOM_SAVE_TIMER.unref) AUTONOM_SAVE_TIMER.unref();
+}
+function autonomLoad() {
+  try {
+    const j = JSON.parse(fs.readFileSync(AUTONOM_PATH, 'utf8'));
+    if (j && typeof j === 'object') {
+      AUTONOM.cfg = ACORE.clampConfig(j.cfg || {});
+      if (j.consent && typeof j.consent === 'object') AUTONOM.consent = { granted: !!j.consent.granted, at: Number(j.consent.at) || 0 };
+      AUTONOM.emergencyStop = !!j.emergencyStop;
+      AUTONOM.emergencyAt = Number(j.emergencyAt) || 0;
+      if (j.day && typeof j.day === 'object') AUTONOM.day = Object.assign({ key: '', startCapital: 0, halted: false, haltReason: '', breachKey: '' }, j.day);
+      AUTONOM.equityPeak = Number(j.equityPeak) || 0;
+      AUTONOM.decisions = Array.isArray(j.decisions) ? j.decisions.slice(-300) : [];
+      AUTONOM.log = Array.isArray(j.log) ? j.log.slice(-40) : [];
+      AUTONOM.lastEvalAt = Number(j.lastEvalAt) || 0;
+    }
+  } catch (e) { /* first run */ }
+  if (AUTONOM.emergencyStop) AUTONOM.cfg.enabled = false;
+}
+function autonomLog(text) {
+  const row = { at: Date.now(), text: String(text || '').slice(0, 400) };
+  AUTONOM.log.push(row);
+  if (AUTONOM.log.length > 40) AUTONOM.log = AUTONOM.log.slice(-40);
+  try { journalAdd({ kind: 'note', side: 'autonomous', action: 'AUTONOM', source: 'autonomous', title: 'Autonomous Engine', text: row.text }); } catch (e) { /* journal optional */ }
+  autonomSaveSoon();
+  return row;
+}
+/* Log / journal a repeated gate outcome at most once per window (no spam). */
+function autonomOnce(key, windowMs) {
+  const now = Date.now();
+  if (AUTONOM_ONCE.size > 400) AUTONOM_ONCE.clear();
+  const prev = AUTONOM_ONCE.get(key);
+  if (prev && now - prev < (windowMs || 10 * 60 * 1000)) return false;
+  AUTONOM_ONCE.set(key, now);
+  return true;
+}
+function autonomJournal(e) {
+  if (!e || typeof e !== 'object') return;
+  const n = (v, d) => { const x = Number(v); return Number.isFinite(x) ? x : d; };
+  const row = {
+    at: n(e.at, Date.now()), dayKey: String(e.dayKey || istDay()).slice(0, 10),
+    kind: String(e.kind || 'note').slice(0, 16), market: String(e.market || '').slice(0, 12),
+    symbol: String(e.symbol || '').toUpperCase().slice(0, 24), action: String(e.action || '').slice(0, 28),
+    allowed: e.allowed === true, real: !!e.real, paper: !!e.paper, source: String(e.source || '').slice(0, 18),
+    title: String(e.title || '').slice(0, 140), reason: String(e.reason || '').slice(0, 320),
+    reasons: Array.isArray(e.reasons) ? e.reasons.slice(0, 8).map(x => String(x).slice(0, 230)) : [],
+    conf: e.conf == null ? null : n(e.conf, null), rr: e.rr == null ? null : n(e.rr, null),
+    qty: e.qty == null ? null : n(e.qty, null), price: e.price == null ? null : n(e.price, null),
+    stop: e.stop == null ? null : n(e.stop, null), target: e.target == null ? null : n(e.target, null)
+  };
+  AUTONOM.decisions.push(row);
+  while (AUTONOM.decisions.length > 300) AUTONOM.decisions.shift();
+  autonomSaveSoon();
+}
+function autonomAutoBookPct() {
+  return Math.max(1, Math.min(ACORE.HARD.autoBookPct, Number(AUTONOM.cfg.autoBookPct) || ACORE.HARD.autoBookPct));
+}
+function autonomConsentOk() { return !!(AUTONOM.consent && AUTONOM.consent.granted); }
+/* Any control/limit/consent change makes the cached decision pass stale. */
+function autonomInvalidatePass() { AUTONOM.lastPassAt = 0; AUTONOM.lastPass = null; }
+/* Single source of truth that mirrors the Autonomous Engine state onto the
+   two legacy execution managers:
+     - engine ON  → both managers ON (per permissions), halted flags from
+       daily-loss guards preserved.
+     - engine OFF / emergency → NO new entries (the gate blocks every entry),
+       but ANY open position (real or paper) keeps its manager tick alive and
+       halted for new entries, so stop-loss / target / 15:08 / 23:30 exits and
+       trailing still run. Open risk is never abandoned. */
+function autonomSyncEngines() {
+  try {
+    const cfg = AUTONOM.cfg;
+    const run = !!cfg.enabled && !AUTONOM.emergencyStop;
+    const stocksOn = run && !!cfg.markets.stocks;
+    const cryptoOn = run && !!cfg.markets.crypto;
+    AIT.master = run;
+    AIT.stocks = stocksOn; AIT.crypto = cryptoOn; AIT.updatedAt = Date.now();
+    if (run) { AUTO.dailyLossPct = cfg.dailyLossPct; AUTO.dailyTargetPct = cfg.autoBookPct; }
+    /* ---- stocks / options (options blocked by policy; engine handles cash) ---- */
+    const stockOpen = (AUTO.positions || []).length;
+    if (stocksOn) {
+      if (!AUTO.on) {
+        AUTO.on = true; AUTO.halted = false; AUTO.haltReason = '';
+        try { autoLog('AI TRADER CENTER: stock + options engine ON (Autonomous Engine)'); } catch (e) { /* log optional */ }
+      } else if (AUTO.halted && String(AUTO.haltReason || '').indexOf('Auto Trading') === 0) {
+        AUTO.halted = false; AUTO.haltReason = '';
+      }
+      /* any other halt (daily loss cap, drawdown, center) is preserved */
+    } else if (stockOpen > 0) {
+      AUTO.on = true; AUTO.halted = true;
+      AUTO.haltReason = 'Auto Trading is OFF — ' + stockOpen + ' open position(s) are still managed to their exits; no new entries.';
+    } else {
+      if (AUTO.on) { try { autoLog('AI TRADER CENTER: stock + options engine OFF'); } catch (e) { /* log optional */ } }
+      AUTO.on = false; AUTO.halted = false; AUTO.haltReason = '';
+    }
+    /* ---- crypto spot ---- */
+    if (cryptoOn) {
+      if (!CRYPTO_AUTO.on) {
+        CRYPTO_AUTO.on = true;
+        try { cryptoLog('AI TRADER CENTER: crypto engine ON (Autonomous Engine)' + (CX.autoReady() ? ' (REAL spot on ' + CX.exchangeLabel() + ')' : ' (analysis only — connect an exchange API key for real trades)')); } catch (e) { /* log optional */ }
+      }
+    } else if (CRYPTO_AUTO.open) {
+      /* real or paper position open: keep the tick alive for exits / 23:30 cutoff / trail */
+      CRYPTO_AUTO.on = true;
+    } else {
+      if (CRYPTO_AUTO.on) { try { cryptoLog('AI TRADER CENTER: crypto engine OFF'); } catch (e) { /* log optional */ } }
+      CRYPTO_AUTO.on = false;
+    }
+    saveAit(); saveAuto(); saveCryptoAuto();
+  } catch (e) { /* the control plane must never break trading */ }
+}
+function autonomConnectionInfo() {
+  let st = {}, cs = {};
+  try { st = EXEC.status() || {}; } catch (e) { st = {}; }
+  try { cs = CX.status() || {}; } catch (e) { cs = {}; }
+  let q = 0; try { q = CX.autoQuote(); } catch (e) { q = 0; }
+  return {
+    stocks: { connected: !!st.connected, broker: st.broker || '', brokerLabel: st.brokerLabel || 'Broker', mode: st.mode || 'signal', marketOpen: !!st.marketOpen, marketInfo: st.marketInfo || null },
+    crypto: { connected: !!cs.connected, autoReal: !!cs.autoReal, autoRealWanted: !!cs.autoRealWanted, exchange: cs.exchange || '', exchangeLabel: cs.label || 'Crypto exchange', quote: cs.quote || 'INR', autoQuote: Number(q) || 0, maskedKey: cs.maskedKey || '' }
+  };
+}
+function autonomOpenPositions() {
+  const out = [];
+  (Array.isArray(AUTO.positions) ? AUTO.positions : []).forEach(p => {
+    if (!p) return;
+    const entry = Number(p.entry) || 0, stop = Number(p.stop) || 0, qty = Number(p.qty) || 0;
+    const isOpt = !!(p.opt || (p.real && p.real.opt));
+    out.push({
+      market: isOpt ? 'options' : 'stocks', venue: 'stocks', symbol: p.symbol, name: p.name || p.symbol,
+      side: p.side === 'SHORT' ? 'SHORT' : 'LONG', entry, stop, target: Number(p.t2) || Number(p.t1) || 0,
+      qty, invested: Math.max(0, Number(p.invested) || 0), riskAmount: Math.max(0, Math.abs(entry - stop) * qty),
+      sector: p.sector || '', last: Number(p.last) || entry, pnl: Number(p.pnlRs) || 0, pnlPct: Number(p.pnlPct) || 0,
+      real: !!p.real, paper: !p.real, openedAt: Number(p.at) || 0, source: 'engine',
+      conf: p.conf == null ? null : Number(p.conf)
+    });
+  });
+  const c = CRYPTO_AUTO.open;
+  if (c) {
+    const ccy = c.notionalCcy || (c.real && c.real.quote && c.real.quote !== 'INR' ? 'USD' : 'INR');
+    const inv = ccy === 'USD' ? Math.max(0, Number(c.notional) || 0) * CRYPTO_USD_INR : Math.max(0, Number(c.notional) || 0);
+    const cEntry = Number(c.entry) || 0, cStop = Number(c.stop) || 0;
+    /* coin entry/stop are USD; invested is ₹ */
+    const qty = Number(c.real && c.real.qty) || (cEntry > 0 ? inv / (cEntry * CRYPTO_USD_INR) : 0);
+    out.push({
+      market: 'crypto', venue: 'crypto', symbol: c.short, name: c.name || c.short,
+      side: c.side === 'SELL' ? 'SHORT' : 'LONG', entry: cEntry, stop: cStop,
+      target: Number(c.target) || 0, qty: Math.round(qty * 1e6) / 1e6, qtyEst: !(c.real && c.real.qty),
+      invested: Math.round(inv * 100) / 100, riskAmount: Math.round(Math.max(0, Math.abs(cEntry - cStop) * qty * CRYPTO_USD_INR) * 100) / 100,
+      sector: 'crypto', last: Number(c.last) || Number(c.entry) || 0, pnl: Number(c.pnlInr) || 0, pnlPct: Number(c.pnlPct) || 0,
+      real: !!c.real, paper: !c.real, openedAt: Number(c.at) || 0, source: 'engine',
+      conf: c.conf == null ? null : Number(c.conf)
+    });
+  }
+  return out;
+}
+/* Normalised closed trades: stock/option closes (with confidence when known)
+   + crypto closes. Only used for self-learning and win-rate display. */
+function autonomLearningTrades() {
+  const rows = [];
+  const closed = Array.isArray(AUTO.closedTrades) ? AUTO.closedTrades : [];
+  const notes = closed.slice(-60);
+  (Array.isArray(LEARN.trades) ? LEARN.trades : []).forEach(t => {
+    if (!t || typeof t !== 'object') return;
+    let match = null;
+    for (let i = notes.length - 1; i >= 0; i--) {
+      const c = notes[i];
+      if (c && c.symbol === t.symbol && Math.abs((Number(c.at) || 0) - (Number(t.at) || 0)) < 3000) { match = c; break; }
+    }
+    rows.push({
+      market: t.opt ? 'options' : (t.market || 'stocks'), symbol: t.symbol, side: t.side,
+      pct: Number(t.pnlPct), pnl: match ? Number(match.pnl) : null, conf: t.conf, why: match ? (match.note || '') : '', at: Number(t.at) || 0
+    });
+  });
+  (Array.isArray(CRYPTO_AUTO.closed) ? CRYPTO_AUTO.closed : []).forEach(c => {
+    if (!c) return;
+    rows.push({ market: 'crypto', symbol: c.short, side: c.side, pct: Number(c.pct), pnl: Number(c.pnlInr), conf: null, why: c.why || '', at: Number(c.at) || 0 });
+  });
+  rows.sort((a, b) => (a.at || 0) - (b.at || 0));
+  return rows;
+}
+function autonomClosedToday(dayKey) {
+  let stocks = 0, crypto = 0;
+  const lt = Array.isArray(LEARN.trades) ? LEARN.trades : [];
+  if (lt.length) lt.forEach(t => { if (t && istDayOfTs(t.at) === dayKey) stocks++; });
+  else (Array.isArray(AUTO.closedTrades) ? AUTO.closedTrades : []).forEach(t => { if (t && istDayOfTs(t.at) === dayKey) stocks++; });
+  (Array.isArray(CRYPTO_AUTO.closed) ? CRYPTO_AUTO.closed : []).forEach(c => { if (c && istDayOfTs(c.at) === dayKey) crypto++; });
+  return stocks + crypto;
+}
+function autonomCooldownUntil(learn) {
+  const rows = [];
+  (Array.isArray(LEARN.trades) ? LEARN.trades : []).forEach(t => { if (t && Number(t.at) > 0) rows.push({ at: Number(t.at), losing: Number(t.pnlPct) <= 0 }); });
+  (Array.isArray(CRYPTO_AUTO.closed) ? CRYPTO_AUTO.closed : []).forEach(c => { if (c && Number(c.at) > 0) rows.push({ at: Number(c.at), losing: Number(c.pct) <= 0 }); });
+  if (!rows.length) return 0;
+  rows.sort((a, b) => a.at - b.at);
+  const last = rows[rows.length - 1];
+  if (!last.losing) return 0;
+  let streak = 0;
+  for (let i = rows.length - 1; i >= 0 && rows[i].losing && i >= rows.length - 4; i--) streak++;
+  const extra = learn && learn.adjustments ? Number(learn.adjustments.cooldownExtraMin) || 0 : 0;
+  const mins = Math.max(0, Number(AUTONOM.cfg.cooldownMin) || 0) + extra + (streak >= 2 ? 10 : 0);
+  return last.at + mins * 60000;
+}
+function autonomLearning() {
+  const rows = autonomLearningTrades();
+  const lastAt = rows.length ? rows[rows.length - 1].at : 0;
+  const sig = [rows.length, lastAt, AUTONOM.cfg.maxTradesPerDay, AUTONOM.cfg.minConfidence, AUTONOM.cfg.dailyLossPct].join('|');
+  const now = Date.now();
+  if (AUTONOM_LEARN_CACHE.res && AUTONOM_LEARN_CACHE.sig === sig && now - AUTONOM_LEARN_CACHE.at < 4000) return AUTONOM_LEARN_CACHE.res;
+  const res = ACORE.learnFromTrades(rows, AUTONOM.cfg);
+  res.cooldownUntil = autonomCooldownUntil(res);
+  res.totalPnl = Math.round(rows.reduce((a, r) => a + (Number(r.pnl) || 0), 0) * 100) / 100;
+  res.recentTrades = rows.slice(-12).reverse().map(r => ({
+    market: r.market, symbol: r.symbol, side: r.side, pct: Math.round((Number(r.pct) || 0) * 100) / 100,
+    pnl: r.pnl == null ? null : Math.round((Number(r.pnl) || 0) * 100) / 100,
+    conf: r.conf == null ? null : Number(r.conf), why: String(r.why || '').slice(0, 120), at: r.at
+  }));
+  AUTONOM_LEARN_CACHE.sig = sig; AUTONOM_LEARN_CACHE.at = now; AUTONOM_LEARN_CACHE.res = res;
+  return res;
+}
+/* Current day engine state: start capital, combined realised P&L, open P&L,
+   peak equity, trades, and the risk flags (loss cap / drawdown / target). */
+function autonomToday(open) {
+  const d = istDay();
+  const cfg = AUTONOM.cfg;
+  const baseCap = Math.max(0, Number(AUTO.capital) || 0);
+  const allocNow = Math.max(0, Math.min(cfg.maxCapital, baseCap));
+  if (!AUTONOM.day || AUTONOM.day.key !== d) AUTONOM.day = { key: d, startCapital: allocNow, halted: false, haltReason: '', breachKey: '' };
+  if (allocNow > 0 && (allocNow < Number(AUTONOM.day.startCapital || 0) || !(AUTONOM.day.startCapital > 0))) AUTONOM.day.startCapital = allocNow;
+  const start = Math.max(0, Number(AUTONOM.day.startCapital) || 0);
+  const stockPnl = AUTO.dayKey === d ? (Number(AUTO.realizedPnl) || 0) : 0;
+  const cryptoPnl = CRYPTO_AUTO.dayKey === d ? (Number(CRYPTO_AUTO.realizedPnlInr) || 0) : 0;
+  const realizedPnl = Math.round((stockPnl + cryptoPnl) * 100) / 100;
+  let openPnl = 0, invested = 0, openRisk = 0;
+  (open || []).forEach(p => { openPnl += Number(p.pnl) || 0; invested += Math.max(0, Number(p.invested) || 0); openRisk += Math.max(0, Number(p.riskAmount) || 0); });
+  openPnl = Math.round(openPnl * 100) / 100;
+  const equityNow = start + realizedPnl + openPnl;
+  if (equityNow > (Number(AUTONOM.equityPeak) || 0)) AUTONOM.equityPeak = Math.round(equityNow * 100) / 100;
+  const peak = Math.max(Number(AUTONOM.equityPeak) || 0, start);
+  const closedToday = autonomClosedToday(d);
+  const stockHalted = AUTO.dayKey === d && !!AUTO.halted;
+  const halted = !!AUTONOM.day.halted || stockHalted;
+  const haltReason = AUTONOM.day.haltReason || (stockHalted ? (AUTO.haltReason || 'Stock desk halted for today') : '');
+  const day = ACORE.dayState({
+    cfg, dayKey: d, startCapital: start, realizedPnl, openPnl, peakEquity: peak, trades: closedToday,
+    halted, haltReason, openCount: (open || []).length, openInvested: invested, openRisk,
+    emergencyStop: AUTONOM.emergencyStop
+  });
+  const capForSizing = start > 0 ? Math.min(cfg.maxCapital, Math.max(0, equityNow)) : allocNow;
+  const freeCapital = Math.max(0, Math.round((Math.min(cfg.maxCapital, Math.max(start, equityNow)) - invested) * 100) / 100);
+  if ((day.lossCapHit || day.drawdownHit) && !AUTONOM.day.halted) {
+    AUTONOM.day.halted = true;
+    AUTONOM.day.haltReason = day.lossCapHit ? ('Daily loss cap hit (' + day.lossPct.toFixed(2) + '% of ' + cfg.dailyLossPct + '%)') : ('Drawdown protection hit (' + day.drawdownPct.toFixed(2) + '% off peak, limit ' + cfg.maxDrawdownPct + '%)');
+    day.halted = true; day.haltReason = AUTONOM.day.haltReason;
+    if (autonomOnce('breach|' + d, 60 * 60 * 1000)) {
+      autonomJournal({ kind: 'risk', action: 'AUTO-HALT', title: 'New entries halted by risk guard', reason: AUTONOM.day.haltReason + '. Open positions are still managed to their exits.' });
+      autoLog('AUTONOMOUS ENGINE: ' + AUTONOM.day.haltReason + ' — no new entries today.');
+    }
+  }
+  return {
+    dayKey: d, startCapital: start, realizedPnl, stockPnl: Math.round(stockPnl * 100) / 100, cryptoPnl: Math.round(cryptoPnl * 100) / 100,
+    openPnl, peakEquity: Math.round(peak * 100) / 100, equity: Math.round(equityNow * 100) / 100,
+    pnlPct: start > 0 ? Math.round(((realizedPnl + openPnl) / start) * 10000) / 100 : 0,
+    lossPct: day.lossPct, drawdownPct: day.drawdownPct, profitPct: day.profitPct,
+    lossCapPct: cfg.dailyLossPct, maxDrawdownPct: cfg.maxDrawdownPct, targetPct: cfg.autoBookPct,
+    lossCapHit: day.lossCapHit, drawdownHit: day.drawdownHit, targetHit: day.targetHit,
+    trades: closedToday, maxTradesPerDay: cfg.maxTradesPerDay,
+    openCount: (open || []).length, maxOpen: cfg.maxOpen, openInvested: Math.round(invested * 100) / 100, openRisk: Math.round(openRisk * 100) / 100,
+    openRiskPct: day.openRiskPct,
+    halted, haltReason, risk: day.risk, day,
+    capital: Math.round(capForSizing * 100) / 100, freeCapital
+  };
+}
+function autonomNow(conn) {
+  return {
+    at: Date.now(), minute: istMinute(), dayKey: istDay(),
+    marketOpen: { stocks: !!(conn && conn.stocks && conn.stocks.marketOpen), crypto: true }
+  };
+}
+function autonomEntryContext() {
+  const conn = autonomConnectionInfo();
+  const open = autonomOpenPositions();
+  const today = autonomToday(open);
+  const learn = autonomLearning();
+  return {
+    conn, open, today, learn,
+    cfg: AUTONOM.cfg, emergencyStop: AUTONOM.emergencyStop, consent: autonomConsentOk(),
+    now: autonomNow(conn),
+    todayInput: { startCapital: today.startCapital, realizedPnl: today.realizedPnl, openPnl: today.openPnl, peakEquity: today.peakEquity, trades: today.trades, halted: today.halted || today.lossCapHit || today.drawdownHit, haltReason: today.haltReason || (today.lossCapHit ? 'Daily loss cap hit' : today.drawdownHit ? 'Drawdown protection hit' : '') },
+    portfolio: { open, equity: today.capital > 0 ? today.capital : AUTONOM.cfg.maxCapital, cash: today.freeCapital },
+    connections: { exec: conn.stocks.connected, cx: conn.crypto.connected, cryptoReal: conn.crypto.autoReal, brokerLabel: conn.stocks.brokerLabel, exchangeLabel: conn.crypto.exchangeLabel },
+    learning: {
+      minConfAdjust: learn.minConfAdjust, sizeFactor: learn.sizeFactor, cooldownUntil: learn.cooldownUntil,
+      effectiveMinConfidence: learn.effectiveMinConfidence, n: learn.n, winRate: learn.winRate, expectancyPct: learn.expectancyPct
+    },
+    regimeBlock: null
+  };
+}
+/* THE GATE. Called by the stock/option engine and the crypto engine before any
+   new position may be opened. Returns { allow, reason, maxNotional?, ... }. */
+function autonomEntryGate(market, cand) {
+  try {
+    const ctx = autonomEntryContext();
+    const mkt = (cand && cand.wantsOption) ? 'options' : market;
+    const res = ACORE.evaluateEntry(Object.assign({}, cand, { market: mkt }), {
+      cfg: ctx.cfg, emergencyStop: ctx.emergencyStop, consent: ctx.consent, now: ctx.now,
+      today: ctx.todayInput, portfolio: ctx.portfolio, connections: ctx.connections,
+      learning: ctx.learning, regimeBlock: ctx.regimeBlock
+    });
+    /* Journal every gate outcome (deduplicated for repeats within 10 min). */
+    const jkey = 'gate|' + res.market + '|' + res.symbol + '|' + (res.allow ? 'A' : 'B') + '|' + res.primaryReason;
+    if (autonomOnce(jkey, res.allow ? 60000 : 10 * 60 * 1000)) {
+      autonomJournal({
+        kind: 'gate', market: res.market, symbol: res.symbol,
+        action: res.allow ? (res.willBeReal ? 'ENTER · REAL' : 'ENTER · PAPER') : 'SKIP',
+        allowed: res.allow, real: res.willBeReal, paper: !res.willBeReal, source: (cand && cand.source) || 'engine',
+        title: (res.allow ? 'Entry approved · ' : 'Entry blocked · ') + res.symbol + ' (' + res.market + ' ' + res.side + ')',
+        reason: res.primaryReason, reasons: res.blockers.concat(res.notes),
+        conf: res.confidence, rr: res.rr, qty: res.qty || null, price: res.price, stop: res.stop, target: res.target
+      });
+    }
+    if (!res.allow) return { allow: false, reason: res.primaryReason, blockers: res.blockers, symbol: res.symbol, market: res.market };
+    return {
+      allow: true, maxNotional: Math.max(0, Number(res.cost) || 0), qty: res.qty, riskAmount: res.riskAmount, rr: res.rr,
+      paper: res.paper, willBeReal: res.willBeReal, reason: res.primaryReason,
+      reasons: res.reasons.concat(res.notes)
+    };
+  } catch (e) {
+    return { allow: false, reason: 'Autonomous gate error: ' + (e && e.message || e) };
+  }
+}
+/* Close every open position now (stock/options + crypto), reusing the same
+   exit path and real-order bridges as the AI Trader Center "CLOSE ALL". */
+async function autonomCloseAll(reason) {
+  const out = { closed: 0, failed: 0 };
+  const label = String(reason || 'AUTONOMOUS CLOSE ALL');
+  for (const sig of ((AUTO.positions || []).slice())) {
+    try {
+      let px = null;
+      if (sig.real) { try { px = await EXEC.ltp(sig.exchange, sig.symbol); } catch (e) { px = null; } }
+      if (!(px > 0)) px = await signalPrice(sig).catch(() => null);
+      if (!(px > 0)) px = Number(sig.last) || Number(sig.entry);
+      const long = sig.side === 'LONG';
+      const base = (sig.real && sig.real.opt) ? (sig.uEntry || sig.entry) : sig.entry;
+      const pct = long ? ((px - base) / base) * 100 : ((base - px) / base) * 100;
+      await autoClose(sig, pct, label + ': ' + sig.symbol + ' @ ₹' + px + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%');
+      out.closed++;
+    } catch (e) { out.failed++; autoLog(label + ' close failed for ' + (sig && sig.symbol) + ': ' + e.message); }
+  }
+  if (CRYPTO_AUTO.open) {
+    CRYPTO_AUTO.open.exitPending = true;
+    CRYPTO_AUTO.open.exitReason = label;
+    cryptoLog('CRYPTO CLOSE ALL requested for ' + CRYPTO_AUTO.open.short + '.');
+    try { await cryptoTick(); } catch (e) { /* reported in logs */ }
+    out.closed++;
+  }
+  return out;
+}
+/* Build the candidate list the decision brain evaluates (scan picks + crypto
+   board). Evaluated candidates are NOT orders — the engines still own execution. */
+function autonomBuildCandidates(board) {
+  const out = [];
+  const picks = (LAST_SCAN && Array.isArray(LAST_SCAN.picks)) ? LAST_SCAN.picks.slice(0, 6) : [];
+  picks.forEach(p => {
+    if (!p) return;
+    const lv = p.levels || {};
+    const entry = Number(lv.entry) || Number(p.price) || 0, stop = Number(lv.stop) || 0, target = Number(lv.t2) || Number(lv.t1) || 0;
+    if (!(entry > 0) || !(stop > 0)) return;
+    const conf = p.ai && p.ai.confidence != null ? Number(p.ai.confidence) : (p.conf != null ? Number(p.conf) : (Number(p.aiScore) || 0));
+    const atr = Number(lv.atr || p.atr || 0);
+    out.push({
+      market: 'stocks', symbol: p.symbol, side: p.decision === 'SHORT' ? 'SHORT' : 'LONG',
+      price: entry, stop, target, confidence: conf,
+      sector: p.sector && p.sector.name ? String(p.sector.name) : '',
+      regime: typeof p.regime === 'string' ? p.regime : (p.regime && p.regime.name ? String(p.regime.name) : ''),
+      atrPct: atr > 0 && entry > 0 ? (atr / entry) * 100 : (p.atrPct != null ? Number(p.atrPct) : null),
+      source: 'scan'
+    });
+  });
+  const coins = board && Array.isArray(board.coins) ? board.coins : [];
+  coins.slice(0, 80).forEach(c => {
+    if (!c || !c.signal) return;
+    const s = c.signal;
+    // Coin prices are USD — convert to ₹ for sizing against the ₹ capital limits.
+    const price = ((Number(c.price) || Number(s.entry) || 0)) * CRYPTO_USD_INR,
+      stop = (Number(s.stop) || 0) * CRYPTO_USD_INR, target = (Number(s.target) || 0) * CRYPTO_USD_INR;
+    if (!(price > 0) || !(stop > 0) || !(target > 0)) return;
+    out.push({
+      market: 'crypto', symbol: c.short, side: s.side === 'SELL' ? 'SHORT' : 'LONG',
+      price, stop, target, confidence: Number(s.conf) || 0, sector: 'crypto', regime: 'crypto', source: 'crypto-board'
+    });
+  });
+  return out;
+}
+/* One deterministic decision pass (no orders). Evaluates every candidate,
+   updates the dashboard "thinking", and journals breaches / changed verdicts. */
+function autonomRunPass(candidates) {
+  const ctx = autonomEntryContext();
+  const prev = AUTONOM.lastPass;
+  const pass = ACORE.evaluatePass({
+    at: Date.now(), cfg: ctx.cfg, consent: ctx.consent, emergencyStop: ctx.emergencyStop, now: ctx.now,
+    today: ctx.todayInput, portfolio: ctx.portfolio, connections: ctx.connections, learning: ctx.learning,
+    regimeBlock: ctx.regimeBlock, candidates: candidates || []
+  });
+  AUTONOM.lastPass = pass; AUTONOM.lastEvalAt = pass.at; AUTONOM.lastPassAt = Date.now();
+  const changed = !prev || prev.action !== pass.action || prev.headline !== pass.headline;
+  if (changed && autonomOnce('pass|' + pass.action + '|' + pass.headline.slice(0, 80), 5 * 60 * 1000)) {
+    AUTONOM.log.push({ at: pass.at, text: 'DECISION ' + pass.action + ' — ' + pass.headline });
+    if (AUTONOM.log.length > 40) AUTONOM.log = AUTONOM.log.slice(-40);
+  }
+  if (ctx.today.lossCapHit || ctx.today.drawdownHit) { /* halt journal handled in autonomToday */ }
+  autonomSaveSoon();
+  return pass;
+}
+async function autonomEvaluateNow(withBoard) {
+  let board = (AIT_BOARD && AIT_BOARD.board) || null;
+  if (withBoard) {
+    try { const b = await cryptoBoard(); if (b) board = b; } catch (e) { /* keep cached board */ }
+  }
+  const cands = autonomBuildCandidates(board);
+  const pass = autonomRunPass(cands);
+  return pass;
+}
+/* ---------- Status document for the dashboard ---------- */
+function autonomStatus() {
+  const cfg = AUTONOM.cfg;
+  const conn = autonomConnectionInfo();
+  const open = autonomOpenPositions();
+  const today = autonomToday(open);
+  const learn = autonomLearning();
+  let pass = AUTONOM.lastPass;
+  if (!pass || Date.now() - (AUTONOM.lastPassAt || 0) > 20000) {
+    try { pass = autonomRunPass(autonomBuildCandidates((AIT_BOARD && AIT_BOARD.board) || null)); } catch (e) { pass = null; }
+  }
+  const markets = ACORE.MARKETS.map(m => {
+    let connected = false, venueNote = '';
+    if (m.id === 'stocks' || m.id === 'options') { connected = conn.stocks.connected; venueNote = connected ? (conn.stocks.brokerLabel + ' connected') : 'No stock broker connected (Zerodha Kite / Upstox OAuth)'; }
+    else if (m.id === 'crypto') { connected = conn.crypto.connected && conn.crypto.autoReal; venueNote = conn.crypto.connected ? (conn.crypto.exchangeLabel + (conn.crypto.autoReal ? ' · real auto ON' : ' · keys saved, real auto OFF')) : 'No crypto exchange connected (spot API key, withdrawals disabled)'; }
+    else venueNote = 'Analysis only — no execution bridge installed';
+    return {
+      id: m.id, label: m.label, icon: m.icon, executable: m.executable, venue: m.venue || '',
+      blocked: m.blocked || '', note: m.note, permission: !!cfg.markets[m.id], connected, venueNote
+    };
+  });
+  const recentClosed = [];
+  (Array.isArray(AUTO.closedTrades) ? AUTO.closedTrades : []).slice(-20).forEach(c => {
+    if (!c) return;
+    recentClosed.push({ market: c.opt ? 'options' : 'stocks', symbol: c.symbol, side: c.side, pct: c.pct, pnl: c.pnl, at: c.at, real: !!c.real, why: String(c.note || '').slice(0, 140) });
+  });
+  (Array.isArray(CRYPTO_AUTO.closed) ? CRYPTO_AUTO.closed : []).slice(-20).forEach(c => {
+    if (!c) return;
+    recentClosed.push({ market: 'crypto', symbol: c.short, side: c.side, pct: c.pct, pnl: c.pnlInr, at: c.at, real: !!c.real, why: String(c.why || '').slice(0, 140) });
+  });
+  recentClosed.sort((a, b) => (b.at || 0) - (a.at || 0));
+  const aiList = (() => { try { return AI.available() || []; } catch (e) { return []; } })();
+  const aiLive = aiList.filter(x => x && x.configured).map(x => ({ id: x.id, label: x.label || x.id, voters: x.voters || 0 }));
+  const effective = {
+    stocks: !!(cfg.enabled && !AUTONOM.emergencyStop && AIT.master && AIT.stocks && cfg.markets.stocks && AUTO.on && !today.halted),
+    crypto: !!(cfg.enabled && !AUTONOM.emergencyStop && AIT.master && AIT.crypto && cfg.markets.crypto && CRYPTO_AUTO.on),
+    realOrders: !!(cfg.enabled && !AUTONOM.emergencyStop && AUTONOM.consent.granted),
+    stockMaster: !!AUTO.on, stockHalted: !!AUTO.halted, cryptoMaster: !!CRYPTO_AUTO.on, centerMaster: !!AIT.master
+  };
+  return {
+    ok: true, version: ACORE.version, at: Date.now(),
+    engine: {
+      enabled: !!cfg.enabled, emergencyStop: !!AUTONOM.emergencyStop, emergencyAt: AUTONOM.emergencyAt || 0,
+      consent: { granted: autonomConsentOk(), at: AUTONOM.consent.at || 0 },
+      effective, dayKey: today.dayKey, lastEvalAt: AUTONOM.lastEvalAt || 0,
+      canEnable: !AUTONOM.emergencyStop && autonomConsentOk(),
+      enableBlock: AUTONOM.emergencyStop ? 'Emergency stop is active — clear it first.' : (!autonomConsentOk() ? 'Owner consent for real autonomous trading must be granted first.' : '')
+    },
+    config: cfg,
+    hardLimits: {
+      maxDailyLossPct: ACORE.HARD.maxDailyLossPct, autoBookPct: ACORE.HARD.autoBookPct,
+      stockCutoffMin: ACORE.HARD.stockCutoffMin, cryptoNoNewMin: ACORE.HARD.cryptoNoNewMin, cryptoCloseMin: ACORE.HARD.cryptoCloseMin,
+      noLeverage: true, noDerivatives: true, noWithdrawals: true, minRR: ACORE.HARD.minRR
+    },
+    markets, connections: conn,
+    today, portfolio: {
+      open, openCount: open.length, invested: today.openInvested, openRisk: today.openRisk,
+      exposurePct: today.startCapital > 0 ? Math.round((today.openInvested / today.startCapital) * 1000) / 10 : 0,
+      freeCapital: today.freeCapital, capital: today.capital, maxCapital: cfg.maxCapital, equity: today.equity
+    },
+    pnl: {
+      todayInr: Math.round((today.realizedPnl + today.openPnl) * 100) / 100, stockInr: today.stockPnl, cryptoInr: today.cryptoPnl,
+      openInr: today.openPnl, realizedInr: today.realizedPnl, totalPnl: learn.totalPnl || 0, winRate: learn.winRate || 0, closedTrades: learn.n || 0
+    },
+    learning: learn,
+    pass: pass ? {
+      at: pass.at, action: pass.action, headline: pass.headline, thinking: pass.thinking, strategies: pass.strategies,
+      riskLevel: pass.riskLevel, day: pass.day, decisions: (pass.decisions || []).slice(0, 8),
+      allowedCount: pass.allowedCount, candidateCount: pass.candidateCount, globalBlocks: pass.globalBlocks
+    } : null,
+    thinking: pass ? pass.thinking : ['Waiting for market data…'],
+    strategies: pass ? pass.strategies : [],
+    recentClosed: recentClosed.slice(0, 14),
+    journal: AUTONOM.decisions.slice(-60).reverse(),
+    journalTotal: AUTONOM.decisions.length,
+    log: AUTONOM.log.slice(-20).reverse(),
+    ai: { configured: aiLive.length, live: aiLive },
+    note: 'Autonomous decisions are data + math + risk-rule based, never guaranteed. Real orders only route to your own connected broker/exchange account, spot/cash only, no leverage, no derivatives, and this app never has withdrawal permission.'
+  };
+}
+
+/* ---------- Routes (owner-login protected + Auto-Safe Mode sensitive) ---------- */
+app.get('/api/autonomous/status', async (req, res) => {
+  try { res.json(autonomStatus()); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Autonomous status unavailable', detail: e.message }); }
+});
+app.get('/api/autonomous/journal', (req, res) => {
+  const lim = Math.max(1, Math.min(200, Number(req.query.limit) || 60));
+  res.json({ ok: true, at: Date.now(), total: AUTONOM.decisions.length, items: AUTONOM.decisions.slice(-lim).reverse() });
+});
+app.post('/api/autonomous/consent', (req, res) => {
+  const grant = !!(req.body && req.body.grant === true);
+  AUTONOM.consent = { granted: grant, at: Date.now() };
+  autonomInvalidatePass();
+  autonomJournal({
+    kind: 'control', action: grant ? 'CONSENT GRANTED' : 'CONSENT REVOKED', title: grant ? 'Owner consent granted for autonomous real orders' : 'Owner consent revoked',
+    reason: grant ? 'Owner explicitly allowed the AI to place real spot/cash orders on connected accounts inside the configured limits. No withdrawal permission exists or can be granted.'
+      : 'Real autonomous orders are blocked until consent is granted again. Paper analysis continues.'
+  });
+  autonomSaveNow();
+  res.json(autonomStatus());
+});
+app.post('/api/autonomous/config', (req, res) => {
+  const b = req.body || {};
+  const before = AUTONOM.cfg;
+  const merged = Object.assign({}, before, b);
+  if (b.markets && typeof b.markets === 'object') merged.markets = Object.assign({}, before.markets, b.markets);
+  const next = ACORE.clampConfig(merged);
+  next.enabled = !!before.enabled;   /* the enable switch is only changed by /enable (consent-checked) */
+  AUTONOM.cfg = next;
+  AUTONOM_LEARN_CACHE.sig = '';
+  /* keep the legacy safety sentinels at or below the autonomous limits */
+  AUTO.dailyLossPct = next.dailyLossPct;
+  AUTO.dailyTargetPct = next.autoBookPct;
+  const prevCap = Number(AUTO.capital) || 0;
+  if (next.maxCapital > 0 && prevCap > next.maxCapital) {
+    AUTO.capital = next.maxCapital;
+    AUTO.capitalLimit = next.maxCapital;
+    if (AUTO.dayStartCapital > 0) AUTO.dayStartCapital = Math.max(0, Math.round((AUTO.dayStartCapital + (next.maxCapital - prevCap)) * 100) / 100);
+    try { LEDGER.capital = AUTO.capital; saveLedger(); } catch (e) { /* ledger optional */ }
+  }
+  autonomSyncEngines();
+  autonomInvalidatePass();
+  const changed = [];
+  ['maxCapital', 'dailyLossPct', 'autoBookPct', 'maxDrawdownPct', 'maxRiskPerTradePct', 'maxExposurePct', 'maxPortfolioRiskPct', 'minConfidence', 'minRR', 'maxTradesPerDay', 'maxOpen', 'maxPerSector', 'cooldownMin', 'abnormalAtrPct'].forEach(k => {
+    if (Number(before[k]) !== Number(next[k])) changed.push(k + ': ' + before[k] + ' → ' + next[k]);
+  });
+  ['stocks', 'crypto'].forEach(k => { if (!!before.markets[k] !== !!next.markets[k]) changed.push('permission ' + k + ' → ' + (next.markets[k] ? 'ON' : 'OFF')); });
+  if (b.markets && (b.markets.options === true || b.markets.forex === true || b.markets.commodities === true || b.markets.indices === true)) changed.push('blocked market request ignored (hard safety policy)');
+  autonomJournal({ kind: 'control', action: 'CONFIG', title: changed.length ? 'Owner updated limits / permissions' : 'Config saved (no change)', reason: changed.length ? changed.join(' · ') : 'Values already matched the safe envelope.' });
+  autonomSaveNow();
+  res.json(autonomStatus());
+});
+app.post('/api/autonomous/enable', async (req, res) => {
+  const on = !!(req.body && req.body.enable === true);
+  if (on) {
+    if (AUTONOM.emergencyStop) return res.status(409).json({ ok: false, code: 'EMERGENCY_STOP', error: 'Emergency stop is active. Clear it first, then enable Auto Trading.' });
+    if (!autonomConsentOk()) return res.status(409).json({ ok: false, code: 'CONSENT_REQUIRED', error: 'Owner consent is required before enabling auto trading. Grant consent first.' });
+    AUTONOM.cfg.enabled = true;
+    /* a fresh enable clears a previous "Auto Trading is OFF" pause, never a
+       daily-loss / drawdown halt */
+    if (AUTO.halted && String(AUTO.haltReason || '').indexOf('Auto Trading') === 0) { AUTO.halted = false; AUTO.haltReason = ''; }
+    autonomSyncEngines();
+    autonomInvalidatePass();
+    const conn = autonomConnectionInfo();
+    autonomJournal({
+      kind: 'control', action: 'ENABLE', title: 'Auto Trading ENABLED by owner',
+      reason: 'Markets: ' + (AUTONOM.cfg.markets.stocks ? 'stocks ON' : 'stocks OFF') + ', ' + (AUTONOM.cfg.markets.crypto ? 'crypto spot ON' : 'crypto OFF') +
+        ' · hard daily loss cap ' + AUTONOM.cfg.dailyLossPct + '% · max capital ₹' + AUTONOM.cfg.maxCapital +
+        ' · ' + (conn.stocks.connected ? conn.stocks.brokerLabel + ' connected' : 'no stock broker') + ' · ' + (conn.crypto.connected ? conn.crypto.exchangeLabel + ' connected' : 'no crypto exchange') +
+        ' · consent granted. Every entry still passes the risk gate.'
+    });
+  } else {
+    AUTONOM.cfg.enabled = false;
+    autonomSyncEngines();
+    autonomInvalidatePass();
+    autonomJournal({ kind: 'control', action: 'DISABLE', title: 'Auto Trading DISABLED by owner', reason: 'No new entries are allowed. Open positions stay tracked and are still exited by their stop / target / cutoff rules.' });
+  }
+  autonomSaveNow();
+  setTimeout(() => { if (on) { autoTick().catch(() => {}); cryptoTick().catch(() => {}); } }, 300);
+  res.json(autonomStatus());
+});
+app.post('/api/autonomous/emergency-stop', async (req, res) => {
+  AUTONOM.emergencyStop = true; AUTONOM.emergencyAt = Date.now();
+  AUTONOM.cfg.enabled = false;
+  const closeAll = !req.body || req.body.closeAll !== false;
+  let closeRes = null;
+  if (closeAll) { try { closeRes = await autonomCloseAll('EMERGENCY STOP'); } catch (e) { closeRes = { error: e.message }; } }
+  autonomSyncEngines();
+  autonomInvalidatePass();
+  autonomJournal({
+    kind: 'risk', action: 'EMERGENCY-STOP', title: 'EMERGENCY STOP activated by owner',
+    reason: (closeAll ? 'Close-all requested for every open position' + (closeRes && closeRes.closed ? ' (' + closeRes.closed + ' position(s) processed)' : '') + '. ' : 'Positions left open under their existing stops. ') +
+      'Auto Trading is OFF and all new entries are frozen until the owner clears the stop and enables again.'
+  });
+  autonomSaveNow();
+  res.json(autonomStatus());
+});
+app.post('/api/autonomous/emergency-clear', (req, res) => {
+  const was = AUTONOM.emergencyStop;
+  AUTONOM.emergencyStop = false; AUTONOM.emergencyAt = 0;
+  if (AUTONOM.day && AUTONOM.day.halted && AUTONOM.day.breachKey !== 'manual-' + istDay()) {
+    AUTONOM.day.halted = false; AUTONOM.day.haltReason = '';
+  }
+  AUTONOM.day.breachKey = 'manual-' + istDay();
+  autonomInvalidatePass();
+  autonomJournal({ kind: 'control', action: 'EMERGENCY CLEARED', title: 'Emergency stop cleared by owner', reason: was ? 'Auto Trading stays OFF until the owner enables it again.' : 'Emergency stop was not active.' });
+  autonomSaveNow();
+  res.json(autonomStatus());
+});
+app.post('/api/autonomous/disconnect', async (req, res) => {
+  const market = String((req.body && req.body.market) || '').toLowerCase();
+  const doStocks = market === 'stocks' || market === 'kite' || market === 'upstox' || market === 'all';
+  const doCrypto = market === 'crypto' || market === 'all';
+  if (!doStocks && !doCrypto) return res.status(400).json({ ok: false, error: 'Specify market: stocks | crypto | all.' });
+  const done = [];
+  if (doStocks) {
+    try { UPX.logout(); } catch (e) { /* ignore */ }
+    try { UPSTOX.logout(); } catch (e) { /* ignore */ }
+    AUTONOM.cfg.markets.stocks = false;
+    done.push('stock broker session disconnected (Kite + Upstox tokens cleared)');
+  }
+  if (doCrypto) {
+    try { CX.forget(); } catch (e) { /* ignore */ }
+    try { CX.setAuto({ real: false }); } catch (e) { /* ignore */ }
+    AUTONOM.cfg.markets.crypto = false;
+    done.push('crypto exchange API keys removed from this app');
+  }
+  if (!AUTONOM.cfg.markets.stocks && !AUTONOM.cfg.markets.crypto) AUTONOM.cfg.enabled = false;
+  autonomSyncEngines();
+  autonomInvalidatePass();
+  autonomJournal({ kind: 'control', action: 'DISCONNECT', market: market === 'all' ? 'all' : (doStocks ? 'stocks' : 'crypto'), title: 'Trading account disconnected by owner', reason: done.join('; ') + '. New entries for that market are blocked; open positions stay tracked under existing stops.' });
+  autonomSaveNow();
+  res.json(autonomStatus());
+});
+app.post('/api/autonomous/evaluate', async (req, res) => {
+  try {
+    const pass = await autonomEvaluateNow(true);
+    if (autonomOnce('manual-eval', 3000)) {
+      autonomJournal({ kind: 'eval', action: pass.action, title: 'Manual evaluation: ' + pass.action, reason: pass.headline, reasons: pass.thinking.slice(0, 6) });
+    }
+    const st = autonomStatus();
+    st.pass = Object.assign({}, st.pass || {}, { decisions: pass.decisions, thinking: pass.thinking, strategies: pass.strategies });
+    res.json(st);
+  } catch (e) { res.status(500).json({ ok: false, error: 'Evaluation failed', detail: e.message }); }
+});
+
+/* boot: load state and reconcile the legacy engines with the autonomous switch */
+autonomLoad();
+(function autonomBootReconcile() {
+  try {
+    if (AUTONOM.emergencyStop) AUTONOM.cfg.enabled = false;
+    autonomSyncEngines();
+    AUTONOM.lastPassAt = 0;
+  } catch (e) { /* never block boot */ }
+})();
+let AUTONOM_TICK_BUSY = false;
+async function autonomTick() {
+  if (AUTONOM_TICK_BUSY) return;
+  AUTONOM_TICK_BUSY = true;
+  try { autonomRunPass(autonomBuildCandidates((AIT_BOARD && AIT_BOARD.board) || null)); }
+  catch (e) { /* decision brain must never break trading */ }
+  finally { AUTONOM_TICK_BUSY = false; }
+}
+const AUTONOM_TICK_TIMER = setInterval(() => { autonomTick(); }, 45000);
+if (AUTONOM_TICK_TIMER.unref) AUTONOM_TICK_TIMER.unref();
+setTimeout(() => { autonomTick(); }, 3500).unref();
 
 /* Unknown API paths must answer JSON, not the HTML shell (client tries r.json()). */
 app.use('/api', (req, res) => {
