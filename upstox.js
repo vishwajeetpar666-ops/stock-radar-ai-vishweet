@@ -27,7 +27,9 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const KITE = require('./kite');
+const vault = require('./cred-vault');
 
+const SECRET_FIELDS = ['apiKey', 'apiSecret', 'accessToken'];
 const FILE = path.join(__dirname, 'data', 'upstox.json');
 const INST_FILE = path.join(__dirname, 'data', 'upstox-instruments.json');
 const API = 'https://api.upstox.com';
@@ -44,6 +46,7 @@ function load() {
   try {
     const j = JSON.parse(fs.readFileSync(FILE, 'utf8'));
     cfg = (j && typeof j === 'object') ? j : {};
+    vault.decryptFields(cfg, SECRET_FIELDS); /* legacy plaintext passes through */
   } catch (e) { cfg = {}; }
   return cfg;
 }
@@ -52,7 +55,8 @@ load();
 function save() {
   try {
     fs.mkdirSync(path.dirname(FILE), { recursive: true });
-    fs.writeFileSync(FILE, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+    const onDisk = vault.encryptFields(cfg, SECRET_FIELDS);
+    fs.writeFileSync(FILE, JSON.stringify(onDisk, null, 2), { mode: 0o600 });
   } catch (e) { /* read-only disk */ }
 }
 
