@@ -39,8 +39,10 @@
       '<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">' +
         '<button type="button" id="secToggle" class="sec-btn">Enable Auto-Safe</button>' +
         '<button type="button" id="secAuditBtn" class="sec-btn">Audit log</button>' +
+        '<button type="button" id="secTestBtn" class="sec-btn">🧪 Self-test</button>' +
+        '<button type="button" id="secSessBtn" class="sec-btn">🔑 Sessions</button>' +
       '</div>' +
-      '<div id="secAudit" style="display:none;margin-top:8px;max-height:180px;overflow:auto;font-size:10px;border-top:1px solid var(--line);padding-top:6px;"></div>' +
+      '<div id="secAudit" style="display:none;margin-top:8px;max-height:230px;overflow:auto;font-size:10px;border-top:1px solid var(--line);padding-top:6px;"></div>' +
       '<div id="secNote" style="margin-top:6px;font-size:10px;color:var(--mut);">Layered defence with automatic containment. Not a claim of being unhackable.</div>';
     // Place the card just before the drawer's own footer note (direct child).
     var anchor = null;
@@ -53,6 +55,80 @@
     if (tgl) tgl.addEventListener('click', toggleSafe);
     var ab = document.getElementById('secAuditBtn');
     if (ab) ab.addEventListener('click', loadAudit);
+    var tb = document.getElementById('secTestBtn');
+    if (tb) tb.addEventListener('click', runSelfTest);
+    var sb = document.getElementById('secSessBtn');
+    if (sb) sb.addEventListener('click', loadSessions);
+    var box = document.getElementById('secAudit');
+    if (box) box.addEventListener('click', onAuditClick);
+  }
+
+  function onAuditClick(e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-sec-act]') : null;
+    if (!b) return;
+    var act = b.getAttribute('data-sec-act');
+    if (act === 'revoke') revokeSession(b.getAttribute('data-id'));
+    else if (act === 'revoke-others') revokeSession(null, true);
+    else if (act === 'audit') loadAudit();
+  }
+
+  function showBox(html) {
+    var box = document.getElementById('secAudit');
+    if (!box) return;
+    box.style.display = 'block';
+    box.innerHTML = html;
+  }
+
+  function runSelfTest() {
+    showBox('<div style="color:var(--mut);">Running live security self-test…</div>');
+    fetch(apiBase() + '/api/security/self-test', { cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        if (!res.ok) { showBox('<div style="color:#b91c1c;">Owner login required for the security self-test.</div>'); return; }
+        var j = res.j || {};
+        var col = j.failed ? '#b91c1c' : '#15803d';
+        var h = '<div style="font-weight:800;color:' + col + ';margin-bottom:5px;">' + (j.failed ? '⚠ ' : '✓ ') +
+          'Security self-test: ' + j.passed + ' passed' + (j.failed ? ' · ' + j.failed + ' FAILED' : ' · all green') + '</div>';
+        (j.checks || []).forEach(function (c) {
+          h += '<div style="display:flex;gap:6px;padding:2px 0;">' +
+            '<span style="color:' + (c.pass ? '#15803d' : '#b91c1c') + ';font-weight:900;">' + (c.pass ? '✓' : '✗') + '</span>' +
+            '<span>' + esc(c.name) + '</span></div>';
+        });
+        showBox(h);
+      })
+      .catch(function () { showBox('<div style="color:#b91c1c;">Self-test request failed.</div>'); });
+  }
+
+  function loadSessions() {
+    showBox('<div style="color:var(--mut);">Loading active sessions…</div>');
+    fetch(apiBase() + '/api/security/sessions', { cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        if (!res.ok) { showBox('<div style="color:#b91c1c;">Owner login required to view sessions.</div>'); return; }
+        var ss = (res.j && res.j.sessions) || [];
+        var h = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
+          '<b>Active owner sessions (' + ss.length + ')</b>' +
+          '<button type="button" class="sec-btn" style="flex:0 0 auto;min-width:0;padding:3px 8px;" data-sec-act="revoke-others">Sign out other devices</button></div>';
+        if (!ss.length) h += '<div style="color:var(--mut);">No active sessions.</div>';
+        ss.forEach(function (s) {
+          h += '<div style="display:flex;justify-content:space-between;gap:6px;align-items:center;padding:4px 0;border-bottom:1px solid var(--line);">' +
+            '<span style="min-width:0;"><b>' + (s.current ? '🟢 This device' : '💻 ' + esc(s.id)) + '</b>' +
+            '<br><small style="color:var(--mut);">' + (s.bound ? 'fingerprint-bound · ' : '') + esc(new Date(s.last || s.at).toLocaleString('en-IN', { hour12: false })) + '</small></span>' +
+            (s.current ? '<span class="sec-badge">CURRENT</span>'
+              : '<button type="button" class="sec-btn" style="flex:0 0 auto;min-width:0;padding:3px 8px;" data-sec-act="revoke" data-id="' + esc(s.id) + '">Revoke</button>') +
+            '</div>';
+        });
+        showBox(h);
+      })
+      .catch(function () { showBox('<div style="color:#b91c1c;">Sessions unavailable.</div>'); });
+  }
+
+  function revokeSession(id, others) {
+    var body = others ? { others: true } : { id: id };
+    fetch(apiBase() + '/api/security/sessions/revoke', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (r) { return r.json(); }).then(function () { loadSessions(); })
+      .catch(function () { showBox('<div style="color:#b91c1c;">Revoke failed.</div>'); });
   }
 
   function banner(active, reason) {
@@ -79,13 +155,17 @@
     badge.style.background = safe ? '#b91c1c' : '#15803d';
     badge.style.color = '#fff';
     var integ = (st && st.integrity) || {};
+    var chain = (st && st.auditChain) || {};
     var rows = [
       ['Safe mode', safe ? 'ACTIVE' : 'standby'],
       ['Threat score', (st && st.threatScore != null ? st.threatScore : 0) + ' / ' + (st && st.threshold != null ? st.threshold : '—')],
       ['Blocked requests', st && st.blockedRequests != null ? st.blockedRequests : 0],
       ['Blocked IPs', st && st.bannedIps != null ? st.bannedIps : 0],
-      ['File integrity', integ.ok === false ? 'CHANGED: ' + (integ.changed || []).join(', ') : 'verified (' + (integ.files || 0) + ' files)'],
-      ['Layers', st && st.layers ? st.layers.length : 0]
+      ['File integrity', integ.compromised ? '⚠ BREACH: ' + (integ.changed || []).join(', ') : (integ.ok === false ? 'CHANGED: ' + (integ.changed || []).join(', ') : 'verified (' + (integ.files || 0) + ' files)')],
+      ['Audit chain', chain.ok === false ? '⚠ TAMPER at #' + chain.brokenAt : 'intact · ' + (chain.count || 0) + ' events'],
+      ['Sessions', 'UA/IP bound · idle ' + ((st.sessionPolicy && st.sessionPolicy.idleHours) || 12) + 'h'],
+      ['Web shield', 'CSP + HSTS + frame lock'],
+      ['Defence layers', st && st.layers ? st.layers.length : 0]
     ];
     var h = '';
     for (var i = 0; i < rows.length; i++) {
