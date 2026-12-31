@@ -4731,7 +4731,7 @@ const VIEW_SECTIONS = {
   ipo: ['ipo'],
   apps: ['downloads']
 };
-const VIEW_ALIAS = { news: 'home', alerts: 'fir', market: 'board', apps: 'apps' };
+const VIEW_ALIAS = { news: 'home', alerts: 'fir', market: 'board', apps: 'apps', terminal: 'chart', chart: 'chart' };
 const ALL_SECTIONS = ['pulse', 'news', 'firbar', 'detail', 'rates', 'board', 'newsPicks', 'terminal', 'trade', 'exchange', 'sectors', 'setup', 'optchain', 'ipo', 'downloads'];
 const VIEW_SCROLL = {};
 function setView(view) {
