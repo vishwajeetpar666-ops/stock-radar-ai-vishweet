@@ -101,22 +101,48 @@
     finally { $('mbBtn').disabled = false; }
   });
 
+  function renderFallback(r) {
+    const box = $('otpFallback');
+    if (!box) return;
+    const codes = [];
+    if (r.fallbackOtp) codes.push({ label: 'Email OTP', code: r.fallbackOtp, target: 'otpInput' });
+    if (r.fallbackMobileOtp) codes.push({ label: 'Mobile OTP', code: r.fallbackMobileOtp, target: 'otpMobile' });
+    if (codes.length) {
+      box.classList.remove('hidden');
+      box.innerHTML = '<span class="fb-lab">Delivery unavailable — your one-time codes (tap to fill)</span>' +
+        codes.map(c => '<span class="fb-code" role="button" tabindex="0" data-target="' + c.target + '" data-code="' + c.code + '" title="Tap to fill ' + c.label + '">' + c.code + '</span>').join('') +
+        '<span class="fb-tap">Tap a code to fill its box, then press VERIFY &amp; OPEN.</span>';
+      box.querySelectorAll('.fb-code').forEach(el => {
+        const fill = () => { const inp = $(el.getAttribute('data-target')); if (inp) { inp.value = el.getAttribute('data-code'); inp.focus(); } };
+        el.addEventListener('click', fill);
+        el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fill(); } });
+      });
+    } else if (r.channels && r.channels.mobileEmail) {
+      box.classList.remove('hidden');
+      box.innerHTML = '<span class="fb-lab">📧 Mobile code sent by EMAIL</span><span class="fb-mail">SMS is unavailable, so the 7-digit <b>mobile verification code</b> was sent to your registered email — open the email titled <b>“Stock Radar MOBILE verification code”</b> and type it in the Mobile OTP field below. Your normal email OTP arrives in a separate email.</span>';
+    } else {
+      box.classList.add('hidden'); box.innerHTML = '';
+    }
+  }
+
   function openOtp(r) {
     screen('otpBox');
     const totp = !!r.totp;
     show('otpEmailWrap', !totp);
     if (totp) $('otpInput').parentElement && ($('otpInput').placeholder = '______');
     $('otpInput').value = ''; $('otpMobile').value = '';
-    const fb = (r.fallbackOtp ? ' OTP (delivery unavailable, shown on screen): ' + r.fallbackOtp : '') +
-      (r.fallbackMobileOtp ? ' · Mobile OTP: ' + r.fallbackMobileOtp : '');
-    show('otpMobileWrap', !!(r.channels && r.channels.sms) || !!(r.fallbackMobileOtp));
+    const smsOk = !!(r.channels && r.channels.sms);
+    const mobileEmailed = !!(r.channels && r.channels.mobileEmail);
+    show('otpMobileWrap', !totp && (smsOk || mobileEmailed || !!r.fallbackMobileOtp));
     $('otpSub').textContent = totp
       ? 'Enter the 6-digit code from your authenticator app.'
-      : (r.fallbackMobileOtp && !r.fallbackOtp ? 'Enter the email OTP and the mobile OTP shown on this screen.'
-        : (r.fallbackOtp && r.fallbackMobileOtp ? 'Enter the OTPs shown on this screen (email + mobile).'
-          : r.fallbackOtp ? 'Enter the OTP shown on this screen.'
-          : (r.channels && r.channels.sms ? 'Enter the OTP sent to your email + the SMS mobile OTP too.' : 'Enter the OTP sent to your email.')));
-    msg((r.note || '') + fb, (r.channels && (r.channels.email || r.channels.sms)) ? 'ok' : 'note');
+      : (mobileEmailed ? 'Enter the EMAIL OTP and the MOBILE code we just emailed you (SMS unavailable).'
+        : (r.fallbackMobileOtp && !r.fallbackOtp ? 'Enter the email OTP and the mobile OTP shown below.'
+          : (r.fallbackOtp && r.fallbackMobileOtp ? 'Enter the OTPs shown below (email + mobile).'
+            : r.fallbackOtp ? 'Enter the OTP shown below.'
+            : (smsOk ? 'Enter the OTP sent to your email + the SMS mobile OTP too.' : 'Enter the OTP sent to your email.'))));
+    renderFallback(r);
+    msg(r.note || '', (r.channels && (r.channels.email || r.channels.sms || r.channels.mobileEmail)) ? 'ok' : 'note');
     setTimeout(() => $('otpInput').focus(), 60);
   }
 
