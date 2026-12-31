@@ -311,6 +311,8 @@
       <div class="trade-wrap" id="tradeWrap">
         <div class="tr-body" id="trBody"></div>
       </div>
+      <!-- v240: Autonomous AI Trading Engine (owner controls + live decision desk) -->
+      <div id="aeHost" class="ae-host"></div>
     </section>
 
     <!-- NSE / BSE NEWS -->
@@ -633,6 +635,8 @@
 <script src="decision-desk.js"></script>
 <script src="chart-overlays.js"></script>
 <script src="backtest-lab.js"></script>
+<script src="autonomous-core.js"></script>
+<script src="autonomous-engine.js"></script>
 <script src="security-center.js"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
