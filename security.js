@@ -202,10 +202,14 @@ function threatScan(req, res, next) {
 /* -------- 3. Auto-Safe Mode guard for API operations -------- */
 const SAFE_ALLOW = [
   '/api/auth', '/api/security', '/api/health', '/api/market-clock',
+  /* risk-reducing owner actions stay reachable even while Auto-Safe Mode is
+     active (both routes remain behind the owner-login gate) */
+  '/api/autonomous/emergency-stop', '/api/autonomous/disconnect',
 ];
 const SAFE_SENSITIVE = [
   '/api/trade', '/api/autopilot', '/api/ledger', '/api/broker', '/api/kite', '/api/upstox',
   '/api/crypto', '/api/ai', '/api/report', '/api/statement', '/api/self-update', '/api/ai-work',
+  '/api/autonomous',
 ];
 function safeModeGuard(req, res, next) {
   checkExpiry();
@@ -241,7 +245,7 @@ function headers(req, res, next) {
 function criticalFiles() {
   const root = __dirname;
   const list = ['server.js', 'security.js', 'auth.js', 'execution.js', 'ai.js', 'kite.js', 'upstox.js', 'live.js'];
-  const pub = ['public/index.html', 'public/app.js', 'public/trade.js', 'public/ai-engine.js', 'public/alpha-lab.js', 'public/chart-intel.js', 'public/risk-engine.js'];
+  const pub = ['public/index.html', 'public/app.js', 'public/trade.js', 'public/ai-engine.js', 'public/alpha-lab.js', 'public/chart-intel.js', 'public/risk-engine.js', 'public/autonomous-core.js', 'public/autonomous-engine.js'];
   return list.concat(pub).map(f => path.join(root, f));
 }
 function hashFile(f) {
