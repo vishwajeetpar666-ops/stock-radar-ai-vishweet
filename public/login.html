@@ -42,6 +42,11 @@
   .hidden{display:none!important}
   .foot{text-align:center;color:#b3b0a2;font-size:10px;margin-top:14px;line-height:1.6}
   .badge{display:inline-block;background:#e8dcb2;border:2px solid #8a7a3a;color:#18264a;font-size:10px;font-weight:800;letter-spacing:.5px;border-radius:0;padding:2px 8px;margin-bottom:10px}
+  .otp-fb{margin:10px 0 2px;padding:10px 12px;border:1.5px solid #b8860b;border-radius:10px;background:#fff8e1;color:#3d2f00;font-size:12px;line-height:1.55}
+  .otp-fb .fb-lab{display:block;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:#8a6d1f;margin-bottom:3px}
+  .otp-fb .fb-code{display:inline-block;font-weight:900;font-size:17px;letter-spacing:2px;color:#18264a;background:#fff;border:1px dashed #b8860b;border-radius:6px;padding:3px 12px;margin:5px 6px 0 0;cursor:pointer;user-select:all}
+  .otp-fb .fb-tap{display:block;font-size:10px;color:#7a6a3a;margin-top:6px}
+  .otp-fb .fb-mail{font-weight:700;color:#18264a}
 </style>
 </head>
 <body>
@@ -86,6 +91,7 @@
       <p class="sub" id="otpSub">The OTP has been sent. Valid for 10 minutes.</p>
       <label id="otpEmailWrap">Email OTP<input id="otpInput" class="otp" inputmode="numeric" maxlength="7" placeholder="_______" autocomplete="one-time-code"></label>
       <label id="otpMobileWrap" class="hidden">Mobile OTP<input id="otpMobile" class="otp" inputmode="numeric" maxlength="7" placeholder="_______" autocomplete="one-time-code"></label>
+      <div id="otpFallback" class="otp-fb hidden" role="status" aria-live="polite"></div>
       <button class="btn" id="otpBtn">VERIFY & OPEN</button>
       <button class="opts" style="border:0;background:none;color:var(--mut);font-size:11px;text-decoration:underline;cursor:pointer;margin-top:12px;width:100%" id="otpBack" type="button">Back to login</button>
     </div>
