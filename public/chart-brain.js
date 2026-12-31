@@ -697,7 +697,7 @@
     var total = Math.round(structScore * 0.28 + momScore * 0.26 + volScore * 0.16 + locScore * 0.18 + volatScore * 0.12);
 
     var reasons = [], risks = [];
-    reasons.push(structure.label + ' — last ' + (structure.lastHigh ? 'H ' + structure.lastHigh.price : '—') + ' / L ' + (structure.lastLow ? structure.lastLow.price : '—') + '.');
+    reasons.push(structure.label + ' — last ' + (structure.lastHigh ? 'H ' + roundPrice(structure.lastHigh.price) : '—') + ' / L ' + (structure.lastLow ? roundPrice(structure.lastLow.price) : '—') + '.');
     reasons.push('Momentum composite ' + momentum.score + '/100 (' + momentum.label + '), RSI ' + momentum.rsi + ', efficiency ' + momentum.er + '.');
     reasons.push('ATR% ' + round(vol.atrPct, 2) + ' (rank ' + Math.round(vol.atrRank || 0) + ') · bandwidth rank ' + Math.round(vol.bwRank || 0) + (vol.squeeze ? ' · SQUEEZE' : vol.expansion ? ' · EXPANSION' : '') + '.');
     if (vp.poc) reasons.push('Volume profile: POC ' + vp.poc + ', value area ' + vp.val + '–' + vp.vah + '.');
