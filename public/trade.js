@@ -507,7 +507,7 @@
   /* Forgot password: mobile → OTP → new password */
   function gateResetUI(body) {
     const stage = T.gateStage || 1;
-    const sms = !!(T.gateResChannels && T.gateResChannels.sms);
+    const sms = !!(T.gateResChannels && (T.gateResChannels.sms || T.gateResChannels.mobileEmail));
     const fb = T.gateResFallback || '';
     body.innerHTML = `
       ${oauthBanner()}
@@ -517,7 +517,7 @@
       </label>
       ${stage === 2 ? `
         <label>OTP (email or authenticator)<input id="trGateOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="6 or 7 digits" autocomplete="one-time-code" value="${fb ? E(fb) : ''}"></label>
-        ${sms ? '<label>Mobile OTP (SMS)<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"></label>' : ''}
+        ${sms ? '<label>Mobile OTP (SMS / emailed code)<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"></label>' : ''}
         <label>New password<input id="trGateNewPass" type="password" autocomplete="new-password" placeholder="min 8 characters"></label>
       ` : ''}
       ${fb ? `<div class="tr-otp-fb">EMAIL/SMS NOT DELIVERED · OTP<b>${E(fb)}</b></div>` : ''}
@@ -571,7 +571,7 @@
   /* Change email ID: mobile → OTP → new email */
   function gateEmailUI(body) {
     const stage = T.gateStage || 1;
-    const sms = !!(T.gateResChannels && T.gateResChannels.sms);
+    const sms = !!(T.gateResChannels && (T.gateResChannels.sms || T.gateResChannels.mobileEmail));
     const fb = T.gateResFallback || '';
     body.innerHTML = `
       ${oauthBanner()}
@@ -581,7 +581,7 @@
       </label>
       ${stage === 2 ? `
         <label>OTP (email or authenticator)<input id="trGateOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="6 or 7 digits" autocomplete="one-time-code" value="${fb ? E(fb) : ''}"></label>
-        ${sms ? '<label>Mobile OTP (SMS)<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"></label>' : ''}
+        ${sms ? '<label>Mobile OTP (SMS / emailed code)<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"></label>' : ''}
         <label>New email ID<input id="trGateNewEmail" type="email" placeholder="new@email.com"></label>
       ` : ''}
       ${fb ? `<div class="tr-otp-fb">EMAIL/SMS NOT DELIVERED · OTP<b>${E(fb)}</b></div>` : ''}
@@ -659,16 +659,19 @@
 
   function gateOtpUI(body) {
     const sms = !!(T.gateChannels && T.gateChannels.sms);
-    const showMobile = sms || !!T.gateMobileFallback;
+    const mobileEmailed = !!(T.gateChannels && T.gateChannels.mobileEmail);
+    const showMobile = sms || mobileEmailed || !!T.gateMobileFallback;
     const fb = T.gateFallback || '';
     const otpLabel = sms ? 'Email OTP' : (T.gateChannels && T.gateChannels.email ? 'Email OTP (check your inbox)' : 'OTP (email or authenticator)');
+    const mobileLabel = sms ? 'Mobile OTP (SMS)' : mobileEmailed ? 'Mobile code (sent to your EMAIL)' : 'Mobile OTP (shown on screen)';
     body.innerHTML = `
       ${oauthBanner()}
       <div class="tr-note" style="margin-bottom:8px">${E(T.gateNote || 'Enter the OTPs.')}</div>
+      ${mobileEmailed ? `<div class="tr-otp-fb" style="border-color:var(--acc)">SMS unavailable · the MOBILE code was emailed to your registered email (subject “mobile verification code”).</div>` : ''}
       ${fb ? `<div class="tr-otp-fb">EMAIL/SMS NOT DELIVERED · OTP<b>${E(fb)}</b></div>` : ''}
-      ${!sms && T.gateMobileFallback ? `<div class="tr-otp-fb">MOBILE OTP NOT DELIVERED · OTP<b>${E(T.gateMobileFallback)}</b></div>` : ''}
+      ${!sms && !mobileEmailed && T.gateMobileFallback ? `<div class="tr-otp-fb">MOBILE OTP NOT DELIVERED · OTP<b>${E(T.gateMobileFallback)}</b></div>` : ''}
       <label>${otpLabel}<input id="trGateOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="6 or 7 digits" autocomplete="one-time-code" value="${fb ? E(fb) : ''}"></label>
-      ${showMobile ? '<label>' + (sms ? 'Mobile OTP (SMS)' : 'Mobile OTP (shown on screen)') + '<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"' + (T.gateMobileFallback ? ' value="' + E(T.gateMobileFallback) + '"' : '') + '></label>' : ''}
+      ${showMobile ? '<label>' + mobileLabel + '<input id="trGateMobileOtp" class="tr-otp" inputmode="numeric" maxlength="7" placeholder="7 digits"' + (T.gateMobileFallback ? ' value="' + E(T.gateMobileFallback) + '"' : '') + '></label>' : ''}
       <button class="tr-btn" id="trGateBtn" type="button">VERIFY &amp; OPEN</button>
       <div class="tr-row" style="margin-top:7px;gap:6px;align-items:center">
         <button class="tr-mini" id="trGateResend" type="button">Resend OTP</button>
