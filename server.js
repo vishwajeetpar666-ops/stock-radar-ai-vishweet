@@ -10217,9 +10217,17 @@ function autonomConnectionInfo() {
   try { st = EXEC.status() || {}; } catch (e) { st = {}; }
   try { cs = CX.status() || {}; } catch (e) { cs = {}; }
   let q = 0; try { q = CX.autoQuote(); } catch (e) { q = 0; }
+  /* per-broker status for the Accounts hub (Kite + Upstox separately) */
+  let brokers = null;
+  try {
+    brokers = {
+      kite: (st.brokers && st.brokers.kite) ? st.brokers.kite : (typeof UPX.status === 'function' ? UPX.status() : null),
+      upstox: (st.brokers && st.brokers.upstox) ? st.brokers.upstox : (typeof UPSTOX.status === 'function' ? UPSTOX.status() : null)
+    };
+  } catch (e) { brokers = st.brokers || null; }
   return {
-    stocks: { connected: !!st.connected, broker: st.broker || '', brokerLabel: st.brokerLabel || 'Broker', mode: st.mode || 'signal', marketOpen: !!st.marketOpen, marketInfo: st.marketInfo || null },
-    crypto: { connected: !!cs.connected, autoReal: !!cs.autoReal, autoRealWanted: !!cs.autoRealWanted, exchange: cs.exchange || '', exchangeLabel: cs.label || 'Crypto exchange', quote: cs.quote || 'INR', autoQuote: Number(q) || 0, maskedKey: cs.maskedKey || '' }
+    stocks: { connected: !!st.connected, broker: st.broker || '', brokerLabel: st.brokerLabel || 'Broker', mode: st.mode || 'signal', marketOpen: !!st.marketOpen, marketInfo: st.marketInfo || null, brokers: brokers, activeBroker: st.broker || '' },
+    crypto: { connected: !!cs.connected, autoReal: !!cs.autoReal, autoRealWanted: !!cs.autoRealWanted, exchange: cs.exchange || '', exchangeLabel: cs.label || 'Crypto exchange', quote: cs.quote || 'INR', autoQuote: Number(q) || 0, maskedKey: cs.maskedKey || '', configured: !!cs.configured, verified: cs.verified || 0 }
   };
 }
 function autonomOpenPositions() {
@@ -10612,6 +10620,17 @@ app.get('/api/autonomous/status', async (req, res) => {
 app.get('/api/autonomous/journal', (req, res) => {
   const lim = Math.max(1, Math.min(200, Number(req.query.limit) || 60));
   res.json({ ok: true, at: Date.now(), total: AUTONOM.decisions.length, items: AUTONOM.decisions.slice(-lim).reverse() });
+});
+/* Built-in engine self-test: runs the exact same pure assertion suite the
+   browser button runs, but against the deployed server-side core. Read-only,
+   owner-only (prefix is in protectedApi + SAFE_SENSITIVE). */
+app.get('/api/autonomous/self-test', (req, res) => {
+  try {
+    const r = ACORE.selfTest();
+    res.json(Object.assign({ ok: true, serverVersion: ACORE.version, at: Date.now() }, r));
+  } catch (e) {
+    res.status(500).json({ ok: false, error: 'Self-test failed to run', detail: e.message });
+  }
 });
 app.post('/api/autonomous/consent', (req, res) => {
   const grant = !!(req.body && req.body.grant === true);
