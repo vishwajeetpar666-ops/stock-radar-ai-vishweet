@@ -1,0 +1,408 @@
+/* ====================================================================
+   STOCK RADAR — CHART BRAIN UI (v1.0)
+   Premium terminal panel for the original ChartBrain math engine.
+
+   - Pure renderer `renderHTML(report, meta)` is UMD-exported for tests.
+   - Browser controller mounts into #chartBrainHost (Chart tab → Brain).
+   - Data: raw S.analysis.chart.candles instantly, upgraded to 420-candle
+     /api/research/history when available; multi-timeframe confluence from
+     the same history endpoint (the dead /api/candles route is NOT used).
+   - Optional price-line drawing on the real LightweightCharts series.
+   - Research/decision support only — never a profit or accuracy claim.
+   ==================================================================== */
+'use strict';
+(function (root, factory) {
+  if (typeof module !== 'undefined' && module.exports) module.exports = factory(require('./chart-brain.js'));
+  else root.ChartBrainUI = factory(root.ChartBrain);
+})(typeof self !== 'undefined' ? self : this, function (CB) {
+
+  var VERSION = '1.0';
+
+  /* ---------------- formatting (pure) ---------------- */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fp(v, d) { var n = Number(v); if (!isFinite(n)) return '—'; return n.toFixed(d == null ? 2 : d); }
+  function fm(v) {
+    var n = Number(v); if (!isFinite(n)) return '—';
+    var neg = n < 0, a = Math.abs(n);
+    var s = a >= 1e7 ? (a / 1e7).toFixed(2) + 'Cr' : a >= 1e5 ? (a / 1e5).toFixed(2) + 'L' : a.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    return (neg ? '-' : '') + s;
+  }
+  function scoreColor(x) { return x >= 72 ? 'var(--grn)' : x >= 58 ? 'var(--acc)' : x >= 45 ? 'var(--org)' : 'var(--red)'; }
+  function biasClass(b) {
+    b = String(b || '').toLowerCase();
+    if (b.indexOf('bull') >= 0) return 'bull';
+    if (b.indexOf('bear') >= 0) return 'bear';
+    return 'mix';
+  }
+  function bar(pct, color) {
+    var w = Math.max(0, Math.min(100, Number(pct) || 0));
+    return '<span class="cb-bar"><i style="width:' + w + '%;background:' + (color || 'var(--acc)') + ';"></i></span>';
+  }
+  function chip(on, yes, no) {
+    return '<span class="cb-chip ' + (on === true ? 'yes' : on === false ? 'no' : 'na') + '">' + (on === true ? '✓ ' + yes : on === false ? '✕ ' + no : '· n/a') + '</span>';
+  }
+
+  /* ---------------- sections (pure HTML) ---------------- */
+  function gauge(total, grade) {
+    var C = 2 * Math.PI * 52, off = C * (1 - (total || 0) / 100);
+    var col = scoreColor(total);
+    return '<div class="cb-gauge-wrap"><svg viewBox="0 0 120 120" class="cb-gauge" role="img" aria-label="Brain score ' + total + ' of 100">' +
+      '<circle cx="60" cy="60" r="52" class="cb-g-bg"></circle>' +
+      '<circle cx="60" cy="60" r="52" class="cb-g-fg" stroke="' + col + '" stroke-dasharray="' + C.toFixed(1) + '" stroke-dashoffset="' + off.toFixed(1) + '"></circle>' +
+      '<text x="60" y="57" text-anchor="middle" class="cb-g-num" fill="' + col + '">' + (total == null ? '—' : total) + '</text>' +
+      '<text x="60" y="75" text-anchor="middle" class="cb-g-grade">' + esc(grade || '—') + '</text>' +
+      '</svg><div class="cb-g-cap">BRAIN SCORE<br><small>0–100 confluence</small></div></div>';
+  }
+
+  function structureHTML(st) {
+    if (!st) return '';
+    var bos = st.lastBOS ? '<span class="cb-tag ' + (st.lastBOS.type === 'bullish' ? 'bull' : 'bear') + '">BOS ' + esc(st.lastBOS.type) + ' @ ' + fp(st.lastBOS.level) + '</span>' : '<span class="cb-tag na">No fresh BOS</span>';
+    var choch = st.lastCHoCH ? '<span class="cb-tag ' + (st.lastCHoCH.type === 'bullish' ? 'bull' : 'bear') + '">CHoCH ' + esc(st.lastCHoCH.type) + '</span>' : '';
+    var swings = (st.swings || []).slice(-6).reverse().map(function (p) {
+      return '<span class="cb-sw ' + (p.type === 'H' ? 'h' : 'l') + '">' + (p.type === 'H' ? 'H' : 'L') + ' ' + fp(p.price) + '</span>';
+    }).join('');
+    return '<div class="cb-card"><div class="cb-card-h">🏛 Market structure <small>ATR-adaptive ZigZag · BOS / CHoCH</small></div>' +
+      '<div class="cb-struct-label ' + biasClass(st.trend) + '">' + esc(st.label || st.trend) + '</div>' +
+      '<div class="cb-chips">' + chip(st.hh, 'HH', 'no HH') + chip(st.hl, 'HL', 'no HL') + chip(st.lh, 'LH', 'no LH') + chip(st.ll, 'LL', 'no LL') + '</div>' +
+      '<div class="cb-chips">' + bos + choch + '</div>' +
+      (swings ? '<div class="cb-swings">' + swings + '</div>' : '') +
+      '</div>';
+  }
+
+  function planHTML(p) {
+    if (!p) return '';
+    if (p.side === 'NONE') {
+      return '<div class="cb-card cb-plan none"><div class="cb-card-h">🎯 Smart trade plan <span class="cb-tag na">NO TRADE</span></div>' +
+        '<div class="cb-plan-none">' + ((p.reasons || []).map(esc).join('<br>') || 'No edge — standing aside is a decision.') + '</div>' +
+        (p.risks && p.risks.length ? '<ul class="cb-risks">' + p.risks.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>' : '') +
+        '</div>';
+    }
+    var sideCls = p.side === 'LONG' ? 'bull' : 'bear';
+    var targets = (p.targets || []).map(function (t) {
+      return '<div class="cb-tgt"><b>' + fp(t.price) + '</b><span>' + esc(t.kind || (t.r + 'R')) + ' · ' + fp(t.r, 2) + 'R</span></div>';
+    }).join('');
+    return '<div class="cb-card cb-plan ' + sideCls + '"><div class="cb-card-h">🎯 Smart trade plan <span class="cb-tag ' + sideCls + '">' + (p.side === 'LONG' ? '▲ LONG' : '▼ SHORT') + '</span>' +
+      '<span class="cb-conf">confidence ' + (p.confidence || 0) + '%</span></div>' +
+      '<div class="cb-plan-grid">' +
+        '<div><small>Entry zone</small><b>' + fp(p.entry) + '</b></div>' +
+        '<div><small>Stop loss</small><b class="cb-red">' + fp(p.stop) + '</b></div>' +
+        '<div><small>R : R (T1)</small><b class="cb-grn">' + fp(p.rr, 2) + 'R</b></div>' +
+        '<div><small>Risk / unit</small><b>' + fp(p.riskPerUnit) + '</b></div>' +
+        '<div><small>Risk amount</small><b>' + fm(p.riskAmount) + '</b></div>' +
+        '<div><small>Qty hint</small><b>' + (p.qtyHint || 0) + '</b></div>' +
+      '</div>' +
+      '<div class="cb-targets">' + targets + '</div>' +
+      '<div class="cb-plan-note">' + (p.spotExecutable ? 'Cash/spot plan — long only, no leverage.' : '⚠ Research/hedge-only: cash/spot accounts cannot short; the autonomous spot engine will not place this.') + '</div>' +
+      '<ul class="cb-reasons">' + (p.reasons || []).map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>' +
+      (p.risks && p.risks.length ? '<ul class="cb-risks">' + p.risks.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>' : '') +
+      '</div>';
+  }
+
+  function levelsHTML(lv) {
+    if (!lv) return '';
+    function row(l, kind) {
+      return '<div class="cb-lvl ' + kind + '"><span class="cb-lvl-p">' + fp(l.price) + '</span>' +
+        '<span class="cb-lvl-s"><i class="cb-strength ' + l.strength + '"></i>' + bar(l.score, kind === 'sup' ? 'var(--grn)' : 'var(--red)') + '</span>' +
+        '<span class="cb-lvl-m"><b>' + l.score + '</b> · ' + l.touches + ' touches · ' + esc(l.strength) + '</span></div>';
+    }
+    return '<div class="cb-card"><div class="cb-card-h">🧱 Support &amp; resistance intelligence <small>weighted clusters · touch/recency/bounce</small></div>' +
+      '<div class="cb-lvl-cols"><div><div class="cb-sub-h cb-grn">SUPPORT</div>' + ((lv.support || []).map(function (l) { return row(l, 'sup'); }).join('') || '<div class="cb-empty-s">—</div>') + '</div>' +
+      '<div><div class="cb-sub-h cb-red">RESISTANCE</div>' + ((lv.resistance || []).map(function (l) { return row(l, 'res'); }).join('') || '<div class="cb-empty-s">—</div>') + '</div></div>' +
+      (lv.tolerance ? '<div class="cb-foot-note">Cluster tolerance ≈ ' + fp(lv.tolerance) + ' (ATR-adaptive).</div>' : '') +
+      '</div>';
+  }
+
+  function volumeHTML(v) {
+    if (!v) return '';
+    var maxPct = Math.max.apply(null, (v.profile || []).map(function (b) { return b.pct; }).concat([1]));
+    var prof = (v.profile || []).slice(-14).map(function (b) {
+      var w = Math.max(3, b.pct / maxPct * 100);
+      var poc = v.poc && Math.abs(b.price - v.poc) < (b.price * 0.004);
+      return '<div class="cb-vp-row' + (poc ? ' poc' : '') + '" title="' + fp(b.price) + ' · ' + b.pct + '% volume"><span class="cb-vp-p">' + fp(b.price) + '</span><span class="cb-vp-bar"><i style="width:' + w.toFixed(1) + '%"></i></span><span class="cb-vp-v">' + b.pct + '%</span></div>';
+    }).join('');
+    return '<div class="cb-card"><div class="cb-card-h">📊 Volume intelligence <small>distribution profile · flow · divergence</small></div>' +
+      '<div class="cb-stat-grid">' +
+        '<div><small>POC</small><b>' + fp(v.poc) + '</b></div>' +
+        '<div><small>Value low</small><b class="cb-grn">' + fp(v.val) + '</b></div>' +
+        '<div><small>Value high</small><b class="cb-red">' + fp(v.vah) + '</b></div>' +
+        '<div><small>Rel volume</small><b>' + fp(v.relVol) + '×</b></div>' +
+        '<div><small>OBV slope</small><b>' + fm(v.obvSlope) + '</b></div>' +
+        '<div><small>Divergence</small><b class="' + (v.divergence === 'bullish' ? 'cb-grn' : v.divergence === 'bearish' ? 'cb-red' : '') + '">' + (v.divergence ? esc(v.divergence) : 'none') + '</b></div>' +
+      '</div>' +
+      (v.effortResult && v.effortResult !== 'normal' ? '<div class="cb-effort">⚡ ' + esc(v.effortResult) + '</div>' : '') +
+      (prof ? '<div class="cb-vp">' + prof + '</div>' : '<div class="cb-empty-s">Not enough volume history.</div>') +
+      '</div>';
+  }
+
+  function falseBreaksHTML(fb) {
+    fb = fb || [];
+    return '<div class="cb-card"><div class="cb-card-h">🪤 False-break detector <small>bull/bear traps · wick + volume + follow-through</small></div>' +
+      (fb.length ? fb.map(function (f) {
+        return '<div class="cb-trap ' + (f.dir === 'bull_trap' ? 'bear' : 'bull') + '"><div class="cb-trap-h"><b>' + esc(f.label) + '</b><span class="cb-tag ' + (f.dir === 'bull_trap' ? 'bear' : 'bull') + '">' + f.confidence + '%</span></div>' +
+          '<div class="cb-trap-lvl">Level ' + fp(f.level) + '</div><ul>' + (f.reasons || []).map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul></div>';
+      }).join('') : '<div class="cb-empty-s">No high-confidence false break in the recent window. Clean breaks are more likely to follow through.</div>') +
+      '</div>';
+  }
+
+  function momentumHTML(m) {
+    if (!m) return '';
+    return '<div class="cb-card"><div class="cb-card-h">🚀 Momentum composite <small>RSI · MACD-hist accel · ROC z · EMA align · efficiency</small></div>' +
+      '<div class="cb-mom-top"><b style="color:' + scoreColor(50 + m.score / 2) + ';font-size:20px;">' + (m.score > 0 ? '+' : '') + fp(m.score, 1) + '</b><span class="cb-tag ' + biasClass(m.label) + '">' + esc(m.label) + '</span></div>' +
+      bar(50 + m.score / 2, scoreColor(50 + m.score / 2)) +
+      '<div class="cb-stat-grid" style="margin-top:8px;">' +
+        '<div><small>RSI 14</small><b>' + fp(m.rsi, 1) + '</b></div>' +
+        '<div><small>Efficiency</small><b>' + fp(m.er, 2) + '</b></div>' +
+        '<div><small>MACD hist</small><b>' + fp(m.macdHist, 4) + '</b></div>' +
+        '<div><small>ROC z</small><b>' + fp(m.rocZ, 2) + '</b></div>' +
+        '<div><small>EMA20</small><b>' + fp(m.ema20) + '</b></div>' +
+        '<div><small>EMA50</small><b>' + fp(m.ema50) + '</b></div>' +
+      '</div></div>';
+  }
+
+  function volatilityHTML(v, atrPct, atr) {
+    if (!v) return '';
+    return '<div class="cb-card"><div class="cb-card-h">🌪 Volatility intelligence</div>' +
+      '<div class="cb-stat-grid">' +
+        '<div><small>ATR(14)</small><b>' + fp(atr) + '</b></div>' +
+        '<div><small>ATR %</small><b>' + fp(atrPct, 2) + '%</b></div>' +
+        '<div><small>ATR rank</small><b>' + (v.atrRank == null ? '—' : v.atrRank + '%') + '</b></div>' +
+        '<div><small>Bandwidth rank</small><b>' + (v.bwRank == null ? '—' : v.bwRank + '%') + '</b></div>' +
+      '</div>' +
+      '<div class="cb-chips">' +
+        (v.squeeze ? '<span class="cb-tag warn">SQUEEZE · contraction</span>' : '<span class="cb-tag na">No squeeze</span>') +
+        (v.expansion ? '<span class="cb-tag bull">EXPANSION</span>' : '') +
+      '</div></div>';
+  }
+
+  function confluenceHTML(cf) {
+    if (!cf || cf.score == null) return '<div class="cb-card"><div class="cb-card-h">🧭 Multi-timeframe confluence</div><div class="cb-empty-s">Fetching higher-timeframe structure…</div></div>';
+    var rows = (cf.frames || []).map(function (f) {
+      return '<div class="cb-mtf-row"><span class="cb-mtf-tf">' + esc(f.tf) + '</span>' +
+        '<span class="cb-tag ' + biasClass(f.bias) + '">' + esc(f.bias) + '</span>' +
+        bar(f.score, scoreColor(f.score)) +
+        '<b>' + (f.brain != null ? f.brain : '—') + '</b></div>';
+    }).join('');
+    return '<div class="cb-card"><div class="cb-card-h">🧭 Multi-timeframe confluence <small>higher TFs weighted more</small></div>' +
+      '<div class="cb-conf-top"><b style="color:' + scoreColor(cf.score) + ';font-size:20px;">' + cf.score + '</b><span class="cb-tag ' + biasClass(cf.bias) + '">' + esc(String(cf.bias).toUpperCase()) + '</span><small>agreement ' + cf.agreement + '%</small></div>' +
+      rows + '</div>';
+  }
+
+  function componentsHTML(c) {
+    if (!c) return '';
+    var rows = [['Structure', c.structure], ['Momentum', c.momentum], ['Volume', c.volume], ['Location', c.location], ['Volatility', c.volatility]];
+    return '<div class="cb-comps">' + rows.map(function (r) {
+      return '<div class="cb-comp"><span>' + r[0] + '</span>' + bar(r[1], scoreColor(r[1])) + '<b>' + r[1] + '</b></div>';
+    }).join('') + '</div>';
+  }
+
+  function renderHTML(r, meta) {
+    meta = meta || {};
+    if (!r || !r.ok) {
+      var why = (r && r.reason) || 'Not enough candle data for Chart Brain yet (need 30+ bars). Open a liquid symbol and timeframe.';
+      return '<div class="cb-wrap"><div class="cb-head"><div><b>🧠 CHART BRAIN</b><span class="cb-sub">original market-structure &amp; decision intelligence</span></div></div>' +
+        '<div class="cb-empty-big">⚠ ' + esc(why) + '</div></div>';
+    }
+    var sym = meta.symbol || r.symbol || '—', tf = meta.tf || r.tf || '—';
+    var head = '<div class="cb-head"><div class="cb-title"><b>🧠 CHART BRAIN</b><span class="cb-sub">' + esc(sym) + ' · ' + esc(tf) + ' · ' + fp(r.price) + ' · ' + r.count + ' candles' + (meta.history ? ' · deep history' : ' · chart') + '</span></div>' +
+      '<div class="cb-head-acts"><button type="button" class="cb-btn" data-cb-act="draw">' + (meta.drawn ? '🧹 Clear levels' : '📈 Draw levels') + '</button>' +
+      '<button type="button" class="cb-btn primary" data-cb-act="refresh">↻ Re-analyse</button></div></div>';
+
+    var summary = '<div class="cb-card cb-summary"><div class="cb-summary-l">' + gauge(r.score.total, r.score.grade) +
+      '<div class="cb-verdict"><div class="cb-struct-label ' + biasClass(r.structure && r.structure.trend) + '">' + esc(r.structure ? r.structure.label : '—') + '</div>' +
+      componentsHTML(r.score.components) + '</div></div>' +
+      '<div class="cb-why"><div class="cb-sub-h">What the brain sees</div><ul>' + (r.reasons || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' +
+      '<div class="cb-sub-h cb-red">Risks / invalidation</div><ul class="cb-risks">' + (r.risks || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div></div>';
+
+    return '<div class="cb-wrap" data-cb-ver="' + VERSION + '">' + head +
+      '<div class="cb-grid cb-grid-top">' + summary + confluenceHTML(meta.confluence) + '</div>' +
+      '<div class="cb-grid">' + planHTML(r.plan) + structureHTML(r.structure) + '</div>' +
+      '<div class="cb-grid cb-grid-3">' + levelsHTML(r.levels) + volumeHTML(r.volume) + momentumHTML(r.momentum) + '</div>' +
+      '<div class="cb-grid cb-grid-2">' + falseBreaksHTML(r.falseBreaks) + volatilityHTML(r.volatility, r.atrPct, r.atr) + '</div>' +
+      '<div class="cb-disclaimer">Chart Brain is a deterministic research &amp; decision-support model built from price/volume mathematics only. It is <b>not investment advice</b>, predicts nothing with certainty, and never guarantees profit. Past structure does not guarantee future results. Real orders remain gated by the Autonomous Engine consent, risk caps and your controls.</div>' +
+      '</div>';
+  }
+
+  /* ---------------- browser controller ---------------- */
+  var UI = { version: VERSION, renderHTML: renderHTML, _core: CB };
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    var host = null, timer = null;
+    var lastSig = '', lastReport = null, lastMeta = null;
+    var histCache = new Map();
+    var mainHist = null, mtfData = null, reqToken = 0;
+    var drawOn = false, drawnLines = [];
+    var HIST_TTL = 5 * 60 * 1000;
+
+    function S() { try { return window.S || {}; } catch (e) { return {}; } }
+    function activePane() {
+      return document.body && document.body.dataset.view === 'chart' &&
+        !!document.querySelector('#tvPanes .tv-pane[data-p="brain"].on');
+    }
+    function historyUrl(s, tf) {
+      var sym = encodeURIComponent(s.sym || '');
+      if (s.ex === 'WORLD') return '/api/research/history-w/' + sym + '?tf=' + encodeURIComponent(tf);
+      return '/api/research/history/' + sym + '?tf=' + encodeURIComponent(tf) + (s.ex === 'BSE' ? '&ex=BSE' : '');
+    }
+    function fetchCandles(url) {
+      var hit = histCache.get(url);
+      if (hit && Date.now() - hit.at < HIST_TTL) return Promise.resolve(hit.candles);
+      return fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) {
+          var cs = j && j.ok && Array.isArray(j.candles) ? j.candles : null;
+          if (cs && cs.length) histCache.set(url, { at: Date.now(), candles: cs });
+          return cs;
+        })
+        .catch(function () { return null; });
+    }
+    function rawCandles(s) {
+      try { return (s.analysis && s.analysis.chart && Array.isArray(s.analysis.chart.candles)) ? s.analysis.chart.candles : []; }
+      catch (e) { return []; }
+    }
+    function mtfLadder(tf) {
+      var cur = tf || '1d';
+      var higher;
+      if (cur === '1d' || cur === '1w' || cur === '1mo') higher = ['1h', '1d', '1w'];
+      else if (cur === '4h') higher = ['1h', '4h', '1d'];
+      else higher = [cur, '1h', '1d'];
+      /* unique, current timeframe first */
+      var seen = {}, out = [];
+      [cur].concat(higher).forEach(function (t) { if (t && !seen[t]) { seen[t] = 1; out.push(t); } });
+      return out.slice(0, 4);
+    }
+    function loadDeep(s, key) {
+      var token = reqToken;
+      mainHist = null; mtfData = null;
+      var curTf = s.tf || '1d';
+      var ladder = mtfLadder(curTf);
+      Promise.all(ladder.map(function (tf) {
+        return fetchCandles(historyUrl(s, tf)).then(function (cs) { return { tf: tf, candles: cs }; });
+      })).then(function (frames) {
+        if (token !== reqToken || key !== curKey()) return;
+        var curFrame = frames.find(function (f) { return f.tf === curTf && f.candles && f.candles.length >= 30; });
+        if (curFrame) mainHist = { candles: curFrame.candles };
+        var reps = frames.filter(function (f) { return f.candles && f.candles.length >= 30; }).map(function (f) {
+          var rep = CB.analyze(f.candles, { tf: f.tf, symbol: s.sym, capital: 10000, riskPct: 0.5 });
+          return { tf: f.tf, report: rep };
+        }).filter(function (f) { return f.report.ok; });
+        mtfData = reps.length >= 2 ? CB.confluence(reps) : null;
+      }).catch(function () {});
+    }
+    var _curKey = '';
+    function curKey() { return _curKey; }
+
+    function clearLines() {
+      var s = S();
+      drawnLines.forEach(function (l) { try { (l.series || s.candleSeries).removePriceLine(l.line); } catch (e) { /* series gone */ } });
+      drawnLines = [];
+    }
+    function drawOnChart(r) {
+      clearLines();
+      var s = S();
+      var ser = s.candleSeries || (s.chartSeries && s.chartSeries.candles);
+      if (!ser || typeof ser.createPriceLine !== 'function') return;
+      function line(price, color, title, style) {
+        if (!(price > 0)) return;
+        try { var pl = ser.createPriceLine({ price: price, color: color, lineWidth: 1, lineStyle: style || 2, axisLabelVisible: true, title: title }); drawnLines.push({ series: ser, line: pl }); } catch (e) {}
+      }
+      (r.levels.support || []).slice(0, 3).forEach(function (l) { line(l.price, '#0ECB81', 'S ' + l.score); });
+      (r.levels.resistance || []).slice(0, 3).forEach(function (l) { line(l.price, '#FF6B7D', 'R ' + l.score); });
+      if (r.volume && r.volume.poc) line(r.volume.poc, '#FCD535', 'POC', 0);
+      if (r.plan && r.plan.side !== 'NONE') {
+        line(r.plan.entry, '#4A9EFF', 'ENTRY', 0);
+        line(r.plan.stop, '#FF6B7D', 'STOP', 0);
+        (r.plan.targets || []).slice(0, 2).forEach(function (t) { line(t.price, '#0ECB81', 'TGT', 0); });
+      }
+    }
+
+    function preserveDetails(fn) {
+      var open = [];
+      if (host) host.querySelectorAll('details[open]').forEach(function (d) { if (d.dataset.cbDid) open.push(d.dataset.cbDid); });
+      fn();
+      if (host) open.forEach(function (id) { var d = host.querySelector('details[data-cb-did="' + id + '"]'); if (d) d.open = true; });
+    }
+
+    function render() {
+      if (!host) return;
+      var s = S();
+      var key = (s.sym || '?') + '|' + (s.tf || '1d') + '|' + (s.ex || 'NSE');
+      if (key !== _curKey) { _curKey = key; reqToken++; loadDeep(s, key); }
+      var raw = rawCandles(s);
+      var deep = mainHist && mainHist.candles;
+      var candles = deep || raw;
+      var lastT = candles.length ? (candles[candles.length - 1].time || candles[candles.length - 1].t || '') : '';
+      var sig = key + '|' + (deep ? 'h' + deep.length : 'r' + raw.length) + '|' + candles.length + '|' + lastT + '|' + Math.floor(Date.now() / 60000);
+      if (sig === lastSig && lastReport) {
+        /* still allow draw-state changes */
+        return;
+      }
+      lastSig = sig;
+      if (!candles || candles.length < 30) {
+        lastReport = null;
+        preserveDetails(function () { host.innerHTML = renderHTML({ ok: false, reason: 'Open a symbol with at least 30 candles (current: ' + (candles ? candles.length : 0) + ').' }, { symbol: s.sym, tf: s.tf }); });
+        return;
+      }
+      var r;
+      try { r = CB.analyze(candles, { tf: s.tf, symbol: s.sym, capital: 10000, riskPct: 0.5 }); }
+      catch (e) { r = { ok: false, reason: 'Analysis error: ' + ((e && e.message) || e) }; }
+      lastReport = r;
+      lastMeta = { symbol: s.sym, tf: s.tf, history: !!deep, confluence: mtfData, drawn: drawOn };
+      preserveDetails(function () { host.innerHTML = renderHTML(r, lastMeta); });
+      if (drawOn && r.ok) drawOnChart(r);
+    }
+
+    function onClick(e) {
+      var b = e.target && e.target.closest ? e.target.closest('[data-cb-act]') : null;
+      if (!b || !host.contains(b)) return;
+      var act = b.getAttribute('data-cb-act');
+      if (act === 'refresh') {
+        histCache.clear(); mainHist = null; mtfData = null; lastSig = ''; reqToken++;
+        var s = S(); loadDeep(s, _curKey); render();
+        b.textContent = '✓ Re-analysed'; setTimeout(function () { try { b.textContent = '↻ Re-analyse'; } catch (e) {} }, 1200);
+      } else if (act === 'draw') {
+        drawOn = !drawOn;
+        if (!drawOn) clearLines();
+        if (drawOn && lastReport && lastReport.ok) drawOnChart(lastReport);
+        lastSig = ''; /* re-render to flip button label */
+        render();
+      }
+    }
+
+    function boot() {
+      host = document.getElementById('chartBrainHost');
+      if (!host) return false;
+      if (host.__cbWired) return true;
+      host.__cbWired = true;
+      host.addEventListener('click', onClick);
+      timer = setInterval(function () {
+        try {
+          var on = activePane();
+          var panesEl = document.getElementById('tvPanes');
+          if (panesEl) panesEl.classList.toggle('cb-open', on);
+          if (on) render();
+        } catch (e) { /* never break the chart tab */ }
+      }, 1200);
+      if (timer.unref) timer.unref();
+      /* re-render promptly after a chart rebuild / visibility event */
+      try { window.addEventListener('sr:ind-visibility', function () { if (activePane()) { lastSig = ''; render(); } }); } catch (e) {}
+      document.addEventListener('visibilitychange', function () { if (!document.hidden && activePane()) { lastSig = ''; render(); } });
+      render();
+      return true;
+    }
+    var tries = 0;
+    var bootTimer = setInterval(function () {
+      tries++;
+      if (boot() || tries > 80) clearInterval(bootTimer);
+    }, 500);
+    if (bootTimer.unref) bootTimer.unref();
+
+    /* test/debug hook */
+    UI._controller = { render: render, setHost: function (h) { host = h; }, analyze: function (c, o) { return CB.analyze(c, o); } };
+  }
+
+  return UI;
+});
