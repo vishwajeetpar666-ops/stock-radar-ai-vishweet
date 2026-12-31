@@ -398,9 +398,33 @@ async function sendOtp(ch, subject) {
   if (ch.mobileOtp) {
     const r = await sendSmsNow(ch.mobileOtp, 'Stock Radar OTP ' + ch.mobileOtp + ' (valid 10 min). Do not share.');
     out.sms = r.ok;
-    if (!r.ok) out.smsError = r.error;
+    if (!r.ok) {
+      out.smsError = r.error;
+      /* Resilient second-factor fallback: SMS providers can be blocked by
+         account recharge / DLT verification / carrier issues that code
+         cannot fix. The owner's email channel is independently verified, so
+         deliver the MOBILE code there too and label it clearly. This keeps
+         login possible without weakening the password + email proof. */
+      if (MAILER.configured()) {
+        try {
+          await MAILER.sendMail({
+            to: AUTH.OWNER.email,
+            subject: 'Stock Radar MOBILE verification code (SMS unavailable)',
+            text: 'Your MOBILE verification code is: ' + ch.mobileOtp +
+              '\n\nThe SMS could not be delivered' + (r.error ? ' (' + String(r.error).slice(0, 180) + ')' : '') +
+              '. Enter this code in the Mobile OTP field together with your email OTP. It is valid for 10 minutes.\n\nIf you did not request this, secure your account immediately.'
+          });
+          out.mobileEmailed = true;
+          console.log('[OTP] mobile code delivered via EMAIL fallback because SMS failed:', String(r.error || '').slice(0, 120));
+        } catch (e) {
+          out.mobileEmailed = false;
+          out.mobileEmailError = MAILER.errText ? MAILER.errText(e) : String((e && e.message) || e);
+          console.warn('[OTP] mobile email fallback failed:', out.mobileEmailError);
+        }
+      }
+    }
   }
-  if (!out.email && !out.sms) {
+  if (!out.email && !out.sms && !out.mobileEmailed) {
     const why = out.emailError || out.smsError || 'no email/SMS channel configured';
     console.log('[OTP] email ' + ch.emailOtp + (ch.mobileOtp ? ' · mobile ' + ch.mobileOtp : '') +
       ' → shown on screen only (delivery failed: ' + why + ')');
@@ -423,11 +447,16 @@ function briefMailErr(msg) {
 function otpNote(sent, ch) {
   const canFallback = process.env.OTP_FALLBACK !== '0';
   const showEmailFallback = !sent.email && ch && !!ch.emailOtp && canFallback;
-  const showMobileFallback = ch && !!ch.mobileOtp && !sent.sms && canFallback;
+  /* On-screen mobile code only as a LAST resort: if SMS failed AND the
+     email fallback for the mobile code also failed. When the mobile code
+     was emailed, it is deliberately NOT returned to the browser. */
+  const mobileByEmail = !sent.sms && !!sent.mobileEmailed;
+  const showMobileFallback = ch && !!ch.mobileOtp && !sent.sms && !sent.mobileEmailed && canFallback;
   const emailMissing = ch && !!ch.emailOtp && !sent.email;
   const parts = [];
   if (sent.email) parts.push('Email OTP sent to your email.');
   if (sent.sms) parts.push('Mobile OTP sent by SMS.');
+  if (mobileByEmail) parts.push('SMS is unavailable right now — the MOBILE verification code has been emailed to your registered email (subject “mobile verification code”).');
   if (emailMissing) {
     if (MAILER.configured()) {
       parts.push('Email OTP delivery failed: ' + briefMailErr(sent.emailError) + '.' +
@@ -439,12 +468,12 @@ function otpNote(sent, ch) {
         ' Set SMTP_* or RESEND_API_KEY to get it by email.');
     }
   }
-  if (ch && ch.mobileOtp && !sent.sms) {
+  if (ch && ch.mobileOtp && !sent.sms && !mobileByEmail) {
     parts.push('Mobile SMS delivery failed: ' + briefMailErr(sent.smsError) + '.' +
       (showMobileFallback ? ' The mobile OTP is shown on this screen.' : ''));
   }
   return {
-    channels: { email: sent.email, sms: sent.sms },
+    channels: { email: sent.email, sms: sent.sms, mobileEmail: !!sent.mobileEmailed },
     note: parts.join(' '),
     fallbackOtp: showEmailFallback ? ch.emailOtp : undefined,
     fallbackMobileOtp: showMobileFallback ? ch.mobileOtp : undefined
