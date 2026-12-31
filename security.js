@@ -8,6 +8,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const CORE = require('./security-core');
 
 const CFG = {
   windowMs: 60 * 1000,
@@ -20,6 +21,7 @@ const CFG = {
   authFailLimit: 10,
   reqPerMinLimit: 150,        // only counts mutating (non-GET) calls per minute
   integrityEveryMs: 5 * 60 * 1000,
+  auditChainFile: process.env.SECURITY_AUDIT_FILE || path.join(__dirname, 'data', 'security-audit.jsonl'),
 };
 
 const S = {
@@ -30,10 +32,53 @@ const S = {
   fails: new Map(),           // ip -> [timestamps]
   reqs: new Map(),            // ip -> { t, n }
   audit: [],                  // ring buffer, newest last
-  integrity: { at: 0, ok: true, changed: [], files: 0 },
+  integrity: { at: 0, ok: true, changed: [], files: 0, compromised: false },
   blocked: 0,
   lastThreatAt: 0,
+  chain: { ok: true, count: 0, brokenAt: -1, tailHash: null, loaded: false },
 };
+
+/* -------- tamper-evident persistent audit chain --------
+   Security events are appended to data/security-audit.jsonl as a SHA-256
+   hash chain. The in-memory ring stays fast; the file survives restarts and
+   any edit/delete/reorder of an old line is detectable via verifyAuditChain. */
+let chainTail = null;
+function loadAuditChain() {
+  try {
+    if (!fs.existsSync(CFG.auditChainFile)) { S.chain.loaded = true; return; }
+    const lines = fs.readFileSync(CFG.auditChainFile, 'utf8').split(/\r?\n/).filter(Boolean);
+    const entries = [];
+    for (const ln of lines) { try { entries.push(JSON.parse(ln)); } catch (e) { /* skip corrupt line */ } }
+    const v = CORE.verifyChain(entries);
+    S.chain.ok = v.ok; S.chain.count = entries.length; S.chain.brokenAt = v.brokenAt; S.chain.tailHash = v.tailHash || null;
+    chainTail = entries.length ? entries[entries.length - 1].hash : null;
+    S.chain.loaded = true;
+    if (!v.ok) console.log('[SEC] AUDIT CHAIN TAMPER at line', v.brokenAt, '-', v.reason);
+  } catch (e) { S.chain.loaded = true; /* data dir may be read-only */ }
+}
+function appendAuditChain(e) {
+  try {
+    fs.mkdirSync(path.dirname(CFG.auditChainFile), { recursive: true });
+    const seq = S.chain.count + 1;
+    const sealed = CORE.sealEntry(chainTail, {
+      seq: seq, ts: e.ts, time: e.time, type: e.type, detail: e.detail, ip: e.ip || ''
+    });
+    fs.appendFileSync(CFG.auditChainFile, JSON.stringify(sealed) + '\n', { mode: 0o600 });
+    try { fs.chmodSync(CFG.auditChainFile, 0o600); } catch (er) { /* windows */ }
+    chainTail = sealed.hash;
+    S.chain.count = seq; S.chain.tailHash = sealed.hash; S.chain.ok = true; S.chain.brokenAt = -1;
+  } catch (er) { /* never break the security path over audit persistence */ }
+}
+function verifyAuditChain() {
+  try {
+    if (!fs.existsSync(CFG.auditChainFile)) return { ok: true, count: 0, brokenAt: -1, reason: 'no audit file yet' };
+    const entries = fs.readFileSync(CFG.auditChainFile, 'utf8').split(/\r?\n/).filter(Boolean).map(ln => { try { return JSON.parse(ln); } catch (e) { return null; } }).filter(Boolean);
+    const v = CORE.verifyChain(entries);
+    S.chain.ok = v.ok; S.chain.count = entries.length; S.chain.brokenAt = v.brokenAt; S.chain.tailHash = v.tailHash || null;
+    return v;
+  } catch (e) { return { ok: false, count: S.chain.count, brokenAt: -1, reason: e.message }; }
+}
+loadAuditChain();
 
 /* -------- small helpers -------- */
 function istNow() { return new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST'; }
@@ -41,7 +86,10 @@ function log(type, detail, ip) {
   const e = { ts: Date.now(), time: istNow(), type: String(type || 'INFO'), detail: String(detail || '').slice(0, 240), ip: ip ? String(ip).slice(0, 64) : '' };
   S.audit.push(e);
   if (S.audit.length > CFG.maxAudit) S.audit.splice(0, S.audit.length - CFG.maxAudit);
-  if (type !== 'REQUEST') console.log('[SEC]', e.time, e.type, e.detail, e.ip ? 'ip=' + e.ip : '');
+  if (type !== 'REQUEST') {
+    appendAuditChain(e);
+    console.log('[SEC]', e.time, e.type, e.detail, e.ip ? 'ip=' + e.ip : '');
+  }
 }
 
 function decay() {
@@ -231,14 +279,36 @@ function safeModeGuard(req, res, next) {
 }
 
 /* -------- 4. Extra security headers -------- */
+function isHttpsReq(req) {
+  try {
+    return !!(req && req.headers && (String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https' || req.secure));
+  } catch (e) { return false; }
+}
 function headers(req, res, next) {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
   res.setHeader('Origin-Agent-Cluster', '?1');
+  /* Clickjacking + MIME + powerful-feature lockdown */
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
+  /* Defence-in-depth against injected third-party script/object domains.
+     'unsafe-inline' stays because the app ships a few inline bootstrap
+     snippets and many inline style attributes; external script hosts are
+     still blocked. */
+  res.setHeader('Content-Security-Policy', CORE.buildCsp());
+  if (isHttpsReq(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
   next();
+}
+
+/* The single question the trading engines ask before opening a NEW position.
+   Exits/stops never call this, so protection always remains active. */
+function tradingAllowed() {
+  return !S.safe.active && !S.integrity.compromised;
 }
 
 /* -------- 5. File-integrity monitor -------- */
@@ -274,10 +344,24 @@ function checkIntegrity() {
   S.integrity.ok = changed.length === 0;
   S.integrity.changed = changed;
   if (changed.length) {
-    log('INTEGRITY', 'Modified files detected: ' + changed.join(', '));
-    addSuspicion(3, { type: 'INTEGRITY_CHANGE', detail: 'File change detected: ' + changed.join(', ') });
-    for (const f of criticalFiles()) { const h = hashFile(f); if (h) integrityBaseline.set(f, h); }
+    /* A runtime code change is treated as a possible breach: record it,
+       mark integrity compromised and immediately isolate sensitive trading
+       via AUTO-SAFE. We deliberately do NOT auto-trust the new file — the
+       owner must acknowledge after verifying the change (e.g. a deploy). */
+    S.integrity.compromised = true;
+    log('INTEGRITY_BREACH', 'Unauthorized/modified critical file(s): ' + changed.join(', '));
+    try { activateSafe({ auto: true, type: 'INTEGRITY_BREACH', detail: 'Code integrity check failed: ' + changed.join(', ') }); } catch (e) { /* never throw from monitor */ }
   }
+  return S.integrity;
+}
+/* Owner-verified recovery: re-hash the current files as the trusted baseline
+   and clear the compromised flag. Trading stays off until the owner also
+   clears Auto-Safe via the normal control. */
+function acknowledgeIntegrity(meta) {
+  initIntegrity();
+  S.integrity.compromised = false;
+  S.integrity.changed = [];
+  log('INTEGRITY_ACK', 'Owner acknowledged current file set as trusted baseline', meta && meta.ip);
   return S.integrity;
 }
 
@@ -286,16 +370,20 @@ function status(full) {
   checkExpiry();
   const base = {
     ok: true,
-    version: '1.1',
+    version: '2.0',
     safeMode: { active: S.safe.active, since: S.safe.since, reason: S.safe.reason, auto: S.safe.auto },
     threatScore: Math.round(S.score * 10) / 10,
     threshold: CFG.scoreThreshold,
     blockedRequests: S.blocked,
     bannedIps: S.bans.size,
     incidents: S.audit.filter(e => e.type !== 'REQUEST').length,
-    integrity: { ok: S.integrity.ok, at: S.integrity.at, files: S.integrity.files, changed: S.integrity.changed },
-    layers: ['CSP+HSTS+security headers', 'CSRF same-origin guard', 'per-IP rate limiting', 'threat signature filter (SQLi/XSS/traversal/cmd/nosql/ssti)', 'auth-failure brute-force detection', 'auto-safe-mode isolation', 'file-integrity monitor', 'audit log'],
-    note: 'Hardened defence with automatic containment. Not claimed 100% unhackable.',
+    integrity: { ok: S.integrity.ok, at: S.integrity.at, files: S.integrity.files, changed: S.integrity.changed, compromised: !!S.integrity.compromised },
+    auditChain: { ok: S.chain.ok, count: S.chain.count, brokenAt: S.chain.brokenAt, loaded: S.chain.loaded },
+    sessionPolicy: { idleHours: CORE.SESSION_IDLE_MS / 3600000, absoluteDays: CORE.SESSION_ABSOLUTE_DAYS, binding: 'UA + /24 IP fingerprint' },
+    csp: true,
+    tradingAllowed: tradingAllowed(),
+    layers: ['CSP + HSTS + security headers', 'CSRF same-origin guard', 'per-IP rate limiting', 'threat signature filter (SQLi/XSS/traversal/cmd/nosql/ssti)', 'auth-failure brute-force + escalating lockout', 'scrypt password hashing + email/mobile OTP + TOTP MFA', 'session fingerprint binding + idle timeout + revocation', 'AES-256-GCM broker credential vault', 'auto-safe-mode isolation (HTTP + background trading)', 'file-integrity monitor with breach auto-safe', 'tamper-evident hash-chained audit log'],
+    note: 'Layered defence with automatic containment and tamper-evident audit. Not claimed 100% unhackable.',
   };
   if (full) base.audit = S.audit.slice(-80).reverse();
   return base;
@@ -320,6 +408,7 @@ try { initIntegrity(); } catch (e) { /* ignore */ }
 
 module.exports = {
   headers, threatScan, safeModeGuard, status, auditLog, setSafeMode,
-  initIntegrity, checkIntegrity, initIntegrityLoop, activateSafe, deactivateSafe,
-  log, clientIp, CFG, _state: S,
+  initIntegrity, checkIntegrity, acknowledgeIntegrity, initIntegrityLoop,
+  activateSafe, deactivateSafe, tradingAllowed,
+  verifyAuditChain, log, clientIp, CFG, CORE, _state: S,
 };
