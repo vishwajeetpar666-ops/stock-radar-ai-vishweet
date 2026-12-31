@@ -34,7 +34,7 @@
   function round(v, d) { var m = Math.pow(10, d == null ? 2 : d); return Math.round((num(v, 0) + Number.EPSILON) * m) / m; }
   function pct(a, b) { return b > 0 ? (a / b) * 100 : 0; }
 
-  var VERSION = '1.0';
+  var VERSION = '1.1';
 
   var HARD = Object.freeze({
     maxDailyLossPct: 2,
@@ -705,12 +705,251 @@
     };
   }
 
+  /* ---------- Built-in self test (runs in browser AND on the server) ----------
+     One deterministic, dependency-free assertion suite covering every safety
+     guarantee. The dashboard "Run Self-Test" button and the server route
+     /api/autonomous/self-test both call this exact function, so the owner can
+     verify the deployed brain without trusting our word for it. */
+  function selfTest() {
+    var results = [];
+    function check(name, cond, detail) { results.push({ n: name, ok: cond === true, d: detail == null ? '' : String(detail).slice(0, 180) }); }
+    function eq(a, b, name) { check(name, a === b, 'got ' + JSON.stringify(a) + ' want ' + JSON.stringify(b)); }
+    function near(a, b, eps, name) { check(name, Math.abs(Number(a) - Number(b)) <= (eps == null ? 0.01 : eps), 'got ' + a + ' want ~' + b); }
+    function has(arr, sub, name) { check(name, Array.isArray(arr) && arr.some(function (x) { return String(x).indexOf(sub) >= 0; }), 'missing "' + sub + '"'); }
+    function section(name, fn) { try { fn(); } catch (e) { check(name + ' · no throw', false, (e && e.message) || String(e)); } }
+
+    function cfg(over) { return clampConfig(Object.assign({ enabled: true }, over || {})); }
+    function cand(over) {
+      return Object.assign({ market: 'stocks', symbol: 'RELIANCE', side: 'LONG', price: 100, stop: 98, target: 106, confidence: 75, sector: 'Energy', source: 'selftest' }, over || {});
+    }
+    function baseCtx(over) {
+      var base = {
+        cfg: cfg(), emergencyStop: false, consent: true,
+        now: { at: 1000000, minute: 600, dayKey: '2026-12-31', marketOpen: { stocks: true, crypto: true } },
+        today: { startCapital: 10000, realizedPnl: 0, openPnl: 0, peakEquity: 10000, trades: 0, halted: false, haltReason: '' },
+        portfolio: { open: [], equity: 10000, cash: 10000 },
+        connections: { exec: true, cx: true, cryptoReal: true, brokerLabel: 'Kite', exchangeLabel: 'CoinDCX' },
+        learning: { minConfAdjust: 0, sizeFactor: 1, cooldownUntil: 0 },
+        regimeBlock: null
+      };
+      var o = over || {};
+      return Object.assign({}, base, o, {
+        today: Object.assign({}, base.today, o.today || {}),
+        portfolio: Object.assign({}, base.portfolio, o.portfolio || {}),
+        connections: Object.assign({}, base.connections, o.connections || {}),
+        learning: Object.assign({}, base.learning, o.learning || {}),
+        now: Object.assign({}, base.now, o.now || {}, { marketOpen: Object.assign({}, base.now.marketOpen, (o.now && o.now.marketOpen) || {}) })
+      });
+    }
+
+    section('hard policy & market registry', function () {
+      eq(HARD.maxDailyLossPct, 2, 'hard daily loss cap is 2%');
+      eq(HARD.autoBookPct, 7, 'hard auto-book is 7%');
+      eq(HARD.minRR, 1.2, 'hard minimum R:R is 1.2');
+      eq(HARD.stockCutoffMin, 908, 'stock cutoff 15:08 IST');
+      eq(HARD.cryptoNoNewMin, 1380, 'crypto no-new 23:00 IST');
+      eq(HARD.cryptoCloseMin, 1410, 'crypto auto-close 23:30 IST');
+      eq(HARD.noLeverage, true, 'leverage prohibited');
+      eq(HARD.noDerivatives, true, 'derivatives prohibited');
+      eq(HARD.noWithdrawals, true, 'withdrawals never permitted');
+      eq(MARKETS.length, 6, 'six market definitions');
+      eq(MARKETS.filter(function (m) { return m.executable; }).map(function (m) { return m.id; }).join(','), 'stocks,crypto', 'only stocks + crypto executable');
+      ['options', 'forex', 'commodities', 'indices'].forEach(function (id) {
+        var m = marketInfo(id);
+        check(id + ' is non-executable with an honest reason', !!m && !m.executable && !!(m.blocked || m.note));
+      });
+    });
+
+    section('config clamps (owner can never raise hard caps)', function () {
+      var d = clampConfig({});
+      eq(d.enabled, false, 'engine ships disabled');
+      eq(d.dailyLossPct, 2, 'default loss cap 2');
+      eq(d.autoBookPct, 7, 'default auto-book 7');
+      eq(d.minRR, 1.5, 'default minRR 1.5');
+      var c1 = clampConfig({ dailyLossPct: 25, autoBookPct: 50, minRR: 0.1, maxRiskPerTradePct: 9, maxOpen: 99, maxTradesPerDay: 500, minConfidence: 5 });
+      eq(c1.dailyLossPct, 2, 'loss cap clamped to 2');
+      eq(c1.autoBookPct, 7, 'auto-book clamped to 7');
+      eq(c1.minRR, 1.2, 'minRR floored at 1.2');
+      eq(c1.maxRiskPerTradePct, 1, 'risk/trade clamped to 1%');
+      eq(c1.maxOpen, 5, 'max open clamped to 5');
+      eq(c1.maxTradesPerDay, 10, 'trades/day clamped to 10');
+      eq(c1.minConfidence, 50, 'confidence floor 50');
+      var c3 = clampConfig({ markets: { options: true, forex: true, commodities: true, indices: true, stocks: false } });
+      eq(c3.markets.options, false, 'options can never be enabled');
+      eq(c3.markets.forex, false, 'forex can never be enabled');
+      eq(c3.markets.commodities, false, 'commodities can never be enabled');
+      eq(c3.markets.indices, false, 'indices can never be enabled');
+      eq(c3.markets.stocks, false, 'stocks permission can be switched off');
+      eq(clampConfig(null).dailyLossPct, 2, 'null config is safe');
+      eq(clampConfig('garbage').minRR, 1.5, 'garbage config is safe');
+    });
+
+    section('position sizing (capital first)', function () {
+      var s1 = sizePosition({ cfg: cfg(), capital: 10000, freeCapital: 10000, openInvested: 0, openRisk: 0, price: 100, stop: 98, target: 106, side: 'LONG' });
+      eq(s1.ok, true, 'clean size accepted');
+      eq(s1.qty, 25, 'qty = risk budget / stop distance');
+      near(s1.riskAmount, 50, 0.01, 'risk amount ₹50');
+      near(s1.riskPct, 0.5, 0.001, 'risk 0.5% of capital');
+      near(s1.rr, 3, 0.01, 'R:R 3');
+      var s2 = sizePosition({ cfg: cfg({ maxExposurePct: 10 }), capital: 10000, freeCapital: 10000, openInvested: 0, openRisk: 0, price: 100, stop: 98, target: 106, side: 'LONG' });
+      eq(s2.qty, 10, 'exposure cap binds quantity');
+      var s3 = sizePosition({ cfg: cfg(), capital: 10000, freeCapital: 500, openInvested: 0, openRisk: 0, price: 100, stop: 99.9, target: 106, side: 'LONG' });
+      eq(s3.qty, 5, 'available cash binds quantity');
+      var s4 = sizePosition({ cfg: cfg(), capital: 10000, freeCapital: 10000, openInvested: 0, openRisk: 0, price: 100, stop: 105, target: 90, side: 'LONG' });
+      eq(s4.ok, false, 'wrong-side stop rejected');
+      var s6 = sizePosition({ cfg: cfg(), capital: 10000, freeCapital: 10000, openInvested: 0, openRisk: 0, price: 100, stop: 0, target: 106, side: 'LONG' });
+      eq(s6.ok, false, 'missing stop rejected');
+      var s8 = sizePosition({ cfg: cfg(), capital: 10000, freeCapital: 10000, openInvested: 0, openRisk: 150, price: 100, stop: 98, target: 106, side: 'LONG' });
+      eq(s8.ok, false, 'full portfolio-risk budget rejects');
+      var f1 = sizePosition({ cfg: cfg(), capital: 10000, freeCapital: 10000, openInvested: 0, openRisk: 0, price: 100, stop: 97, target: 106, side: 'LONG', fractional: true });
+      eq(f1.ok, true, 'fractional crypto size accepted');
+      check('fractional qty is not floored to whole units', f1.qty > 16 && f1.qty < 17, 'qty=' + f1.qty);
+      eq(f1.fractional, true, 'fractional flag set');
+    });
+
+    section('day risk state', function () {
+      function ds(over) {
+        return dayState(Object.assign({ cfg: cfg(), dayKey: '2026-12-31', startCapital: 10000, realizedPnl: 0, openPnl: 0, peakEquity: 10000, trades: 0, halted: false, openCount: 0, openInvested: 0, openRisk: 0, emergencyStop: false }, over || {}));
+      }
+      eq(ds({ realizedPnl: -200 }).lossCapHit, true, '2% loss hits cap');
+      eq(ds({ realizedPnl: -150 }).risk.key, 'high', '75% of loss cap = high risk');
+      eq(ds({ realizedPnl: 700 }).targetHit, true, '+7% hits auto-book target');
+      eq(ds({ realizedPnl: -300, peakEquity: 10500 }).drawdownHit, true, 'drawdown protection at >4%');
+      eq(ds({}).risk.key, 'low', 'idle day = low risk');
+      eq(ds({ emergencyStop: true }).risk.key, 'critical', 'emergency = critical');
+      eq(ds({ trades: 3 }).risk.label, 'HIGH', 'full trade count = HIGH');
+      eq(ds({ startCapital: 0, realizedPnl: -1000 }).lossCapHit, false, 'zero capital never false-flags cap');
+    });
+
+    section('entry gate decisions', function () {
+      eq(evaluateEntry(cand(), baseCtx()).allow, true, 'clean setup allowed');
+      eq(evaluateEntry(cand(), baseCtx({ emergencyStop: true })).allow, false, 'emergency blocks');
+      eq(evaluateEntry(cand(), baseCtx({ cfg: clampConfig({ enabled: false }) })).allow, false, 'disabled engine blocks');
+      var noConsentReal = evaluateEntry(cand(), baseCtx({ consent: false }));
+      eq(noConsentReal.allow, false, 'real path without consent blocked');
+      var paper = evaluateEntry(cand(), baseCtx({ consent: false, connections: { exec: false } }));
+      eq(paper.allow, true, 'paper analysis allowed without consent');
+      eq(paper.willBeReal, false, 'paper path never real');
+      var shortReal = evaluateEntry(cand({ market: 'crypto', symbol: 'BTC', side: 'SHORT', stop: 102, target: 94, confidence: 80 }), baseCtx());
+      eq(shortReal.allow, false, 'real crypto short blocked');
+      has(shortReal.blockers, 'cannot short', 'crypto short reason');
+      eq(evaluateEntry(cand({ market: 'forex' }), baseCtx()).allow, false, 'forex blocked');
+      eq(evaluateEntry(cand({ market: 'options' }), baseCtx()).allow, false, 'options blocked');
+      eq(evaluateEntry(cand(), baseCtx({ today: { realizedPnl: -200 } })).allow, false, 'daily loss cap blocks entries');
+      eq(evaluateEntry(cand(), baseCtx({ today: { realizedPnl: 700 } })).allow, false, 'profit target blocks new entries');
+      eq(evaluateEntry(cand(), baseCtx({ now: { minute: 908 } })).allow, false, '15:08 cutoff blocks stocks');
+      eq(evaluateEntry(cand({ market: 'crypto', symbol: 'BTC', confidence: 80 }), baseCtx({ now: { minute: 1380 } })).allow, false, '23:00 crypto cutoff blocks');
+      eq(evaluateEntry(cand(), baseCtx({ today: { trades: 3 } })).allow, false, 'trade frequency cap blocks');
+      var open3 = [{ symbol: 'A', market: 'stocks', invested: 1000, riskAmount: 10, sector: 'IT' }, { symbol: 'B', market: 'stocks', invested: 1000, riskAmount: 10, sector: 'Auto' }, { symbol: 'C', market: 'stocks', invested: 1000, riskAmount: 10, sector: 'FMCG' }];
+      eq(evaluateEntry(cand(), baseCtx({ portfolio: { open: open3 } })).allow, false, 'max open positions blocks');
+      eq(evaluateEntry(cand({ sector: 'IT' }), baseCtx({ portfolio: { open: [{ symbol: 'TCS', market: 'stocks', invested: 1000, riskAmount: 10, sector: 'IT' }] } })).allow, false, 'sector concentration blocks');
+      eq(evaluateEntry(cand({ confidence: 59 }), baseCtx()).allow, false, 'low confidence blocks');
+      eq(evaluateEntry(cand({ confidence: 65 }), baseCtx({ learning: { minConfAdjust: 6 } })).allow, false, 'learning can raise confidence floor');
+      eq(evaluateEntry(cand({ atrPct: 12 }), baseCtx()).allow, false, 'abnormal volatility blocks');
+      eq(evaluateEntry(cand({ spreadPct: 1.2 }), baseCtx()).allow, false, 'wide spread blocks');
+      eq(evaluateEntry(cand({ stale: true }), baseCtx()).allow, false, 'stale data blocks');
+      eq(evaluateEntry(cand({ target: 101 }), baseCtx()).allow, false, 'thin reward:risk blocks');
+      eq(evaluateEntry(cand({}), baseCtx({ learning: { cooldownUntil: 1000000 + 300000 } })).allow, false, 'loss cooldown blocks');
+      var shrunk = evaluateEntry(cand(), baseCtx({ learning: { sizeFactor: 0.75 } }));
+      var normal = evaluateEntry(cand(), baseCtx());
+      check('learning size factor never increases risk', shrunk.riskAmount <= normal.riskAmount + 1e-9, shrunk.riskAmount + ' vs ' + normal.riskAmount);
+    });
+
+    section('exit brain (exits are never relaxed)', function () {
+      function pos(over) { return Object.assign({ market: 'stocks', side: 'LONG', entry: 100, stop: 98, target: 106, last: 100 }, over || {}); }
+      function exCtx(over) { return Object.assign({ cfg: cfg(), now: { minute: 600 }, emergencyStop: false }, over || {}); }
+      eq(evaluateExit(pos(), { price: 97.5 }, exCtx()).label, 'STOP-LOSS', 'stop-loss fires');
+      eq(evaluateExit(pos(), { price: 106.2 }, exCtx()).label, 'TARGET', 'target fires');
+      eq(evaluateExit(pos({ target: 130 }), { price: 107 }, exCtx()).label, 'AUTO-BOOK', '7% auto-book fires');
+      eq(evaluateExit(pos({ target: 130 }), { price: 106.5, peakPct: 10 }, exCtx()).label, 'PROFIT LOCK', 'profit lock after peak');
+      eq(evaluateExit(pos(), { price: 102.5, peakPct: 4 }, exCtx()).label, 'TRAIL', 'trailing stop fires');
+      eq(evaluateExit(pos({ market: 'crypto' }), { price: 101 }, exCtx({ now: { minute: 1410 } })).label, 'CRYPTO 23:30', 'crypto 23:30 close');
+      eq(evaluateExit(pos(), { price: 101 }, exCtx({ now: { minute: 908 } })).label, 'CUTOFF 15:08', 'stock 15:08 cutoff');
+      eq(evaluateExit(pos(), { price: 101 }, exCtx({ emergencyStop: true })).label, 'EMERGENCY STOP', 'emergency exit');
+      eq(evaluateExit(pos({ side: 'SHORT', stop: 102, target: 94 }), { price: 102.5 }, exCtx()).label, 'STOP-LOSS', 'short stop fires');
+      eq(evaluateExit(pos(), { price: 99 }, exCtx()).exit, false, 'normal position holds');
+    });
+
+    section('self-learning hygiene', function () {
+      var empty = learnFromTrades([], cfg());
+      eq(empty.n, 0, 'empty history safe');
+      eq(empty.adjustments.sizeFactor, 1, 'no size change without data');
+      var losers = [];
+      for (var i = 0; i < 8; i++) losers.push({ market: 'stocks', symbol: 'L' + i, pct: -1.2, pnl: -120, conf: 60, why: 'STOP HIT' });
+      var l2 = learnFromTrades(losers, cfg());
+      eq(l2.winRate, 0, 'all losers win rate 0');
+      check('losers shrink size (never grow)', l2.adjustments.sizeFactor < 1, 'sizeFactor=' + l2.adjustments.sizeFactor);
+      check('losers raise confidence floor', l2.adjustments.minConfAdjust >= 6, 'adj=' + l2.adjustments.minConfAdjust);
+      var winners = [];
+      for (var j = 0; j < 12; j++) winners.push({ market: 'stocks', symbol: 'W' + j, pct: 2.2, pnl: 220, conf: 80, why: 'TARGET HIT' });
+      var l3 = learnFromTrades(winners, cfg());
+      eq(l3.winRate, 100, 'all winners win rate 100');
+      eq(l3.adjustments.sizeFactor, 1, 'winners never lever size up');
+      var dirty = learnFromTrades([
+        { market: 'stocks', symbol: 'BAD', pct: 982.7, pnl: 100, conf: 70, why: 'X' },
+        { market: 'stocks', pct: -1, pnl: -10, conf: 70, why: 'STOP HIT' },
+        { market: 'stocks', pct: 2, pnl: 20, conf: 70, why: 'TARGET HIT' },
+        { market: 'stocks', pct: -150, pnl: -10, conf: 70, why: 'STOP HIT' }
+      ], cfg());
+      eq(dirty.n, 2, 'corrupt outlier rows excluded');
+      eq(dirty.excluded, 2, 'excluded count reported');
+      near(dirty.winRate, 50, 0.01, 'win rate ignores outliers');
+      var invalid = learnFromTrades([null, { foo: 1 }, { pct: 'x' }], cfg());
+      eq(invalid.n, 0, 'invalid rows filtered');
+    });
+
+    section('regime classification', function () {
+      eq(classifyRegime({ adx: 30, atrPct: 1.5, trendPct: 2 }).key, 'trend', 'trend regime');
+      eq(classifyRegime({ adx: 12, atrPct: 1.5 }).key, 'range', 'range regime');
+      eq(classifyRegime({ adx: 30, atrPct: 7 }).key, 'volatile', 'volatile regime');
+      eq(classifyRegime(null).key, 'mixed', 'null regime = mixed (never crashes)');
+    });
+
+    section('full decision pass', function () {
+      function passInput(over) {
+        var o = over || {};
+        return Object.assign({
+          at: 1000000, cfg: cfg(), consent: true, emergencyStop: false,
+          now: { at: 1000000, minute: 600, dayKey: '2026-12-31', marketOpen: { stocks: true, crypto: true } },
+          today: { startCapital: 10000, realizedPnl: 0, openPnl: 0, peakEquity: 10000, trades: 0, halted: false, haltReason: '' },
+          portfolio: { open: [], equity: 10000, cash: 10000 },
+          connections: { exec: true, cx: true, cryptoReal: true },
+          learning: { minConfAdjust: 0, sizeFactor: 1, cooldownUntil: 0 },
+          regimeBlock: null,
+          candidates: [cand({ symbol: 'AAA' }), cand({ symbol: 'BBB', confidence: 40 })]
+        }, o, { today: Object.assign({ startCapital: 10000, realizedPnl: 0, openPnl: 0, peakEquity: 10000, trades: 0, halted: false, haltReason: '' }, o.today || {}) });
+      }
+      var p1 = evaluatePass(passInput());
+      eq(p1.action, 'SELECTIVE', 'one good + one weak → SELECTIVE');
+      eq(p1.allowedCount, 1, 'exactly one allowed');
+      eq(p1.decisions.length, 2, 'every candidate gets a decision');
+      check('thinking lines produced', p1.thinking.length >= 3);
+      check('strategies listed', p1.strategies.length >= 5);
+      var p2 = evaluatePass(passInput({ candidates: [cand({ confidence: 10 })] }));
+      eq(p2.action, 'NO-TRADE', 'all weak → NO-TRADE');
+      var p3 = evaluatePass(passInput({ cfg: clampConfig({ enabled: false }) }));
+      eq(p3.action, 'NO-TRADE', 'disabled → NO-TRADE');
+      has(p3.globalBlocks, 'Auto Trading is OFF', 'disabled block recorded');
+      var p4 = evaluatePass(passInput({ emergencyStop: true }));
+      eq(p4.action, 'HALTED', 'emergency → HALTED');
+      var p5 = evaluatePass(passInput({ today: { realizedPnl: -250 } }));
+      eq(p5.action, 'HALTED', 'loss cap → HALTED');
+      var p7 = evaluatePass(passInput({ candidates: [] }));
+      eq(p7.action, 'NO-TRADE', 'no candidates → NO-TRADE');
+      has([p7.headline], 'SCANNING', 'scanning headline');
+    });
+
+    var passed = results.filter(function (r) { return r.ok; }).length;
+    return { version: VERSION, at: Date.now(), total: results.length, passed: passed, failed: results.length - passed, results: results };
+  }
+
   return {
     version: VERSION, HARD: HARD, MARKETS: MARKETS, DEFAULTS: DEFAULTS,
     clampConfig: clampConfig, marketInfo: marketInfo, riskLevel: riskLevel,
     dayState: dayState, sizePosition: sizePosition, evaluateEntry: evaluateEntry,
     evaluateExit: evaluateExit, learnFromTrades: learnFromTrades,
     classifyRegime: classifyRegime, evaluatePass: evaluatePass,
+    selfTest: selfTest,
     clamp: clamp, round: round
   };
 });
