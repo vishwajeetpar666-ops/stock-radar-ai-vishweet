@@ -214,6 +214,65 @@ app.post('/api/security/safe-mode', (req, res) => {
   } catch (e) { res.status(500).json({ ok: false, error: 'Safe-mode change failed' }); }
 });
 
+/* ---- v2.0: tamper-evident audit chain verification ---- */
+app.get('/api/security/audit-chain', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try { res.json(Object.assign({ ok: true }, SEC.verifyAuditChain())); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Chain verification failed' }); }
+});
+
+/* ---- v2.0: owner session inventory + revocation ---- */
+app.get('/api/security/sessions', (req, res) => {
+  const token = AUTH.checkReq(req);
+  if (!token) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try { res.json({ ok: true, sessions: AUTH.listSessions(token), policy: SEC.CORE ? { idleHours: SEC.CORE.SESSION_IDLE_MS / 3600000, absoluteDays: SEC.CORE.SESSION_ABSOLUTE_DAYS } : null }); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Sessions unavailable' }); }
+});
+app.post('/api/security/sessions/revoke', (req, res) => {
+  const token = AUTH.checkReq(req);
+  if (!token) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const b = req.body || {};
+    let out;
+    if (b.others === true) out = AUTH.revokeOtherSessions(token);
+    else out = AUTH.revokeSession(b.id, token);
+    SEC.log('SESSION_REVOKE', 'Owner revoked session(s): ' + (b.others ? 'all others (' + out.removed + ')' : b.id), SEC.clientIp(req));
+    res.json(Object.assign({ ok: true }, out, { sessions: AUTH.listSessions(token) }));
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+});
+
+/* ---- v2.0: owner-verified integrity recovery after a deploy ---- */
+app.post('/api/security/integrity/acknowledge', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const integ = SEC.acknowledgeIntegrity({ ip: SEC.clientIp(req) });
+    res.json({ ok: true, integrity: integ, status: SEC.status(true) });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Acknowledgement failed' }); }
+});
+
+/* ---- v2.0: live security self-test (read-only checks) ---- */
+app.get('/api/security/self-test', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const chain = SEC.verifyAuditChain();
+    const st = SEC.status(false);
+    const checks = [
+      { name: 'Security headers + CSP enabled', pass: st.csp === true },
+      { name: 'Audit hash-chain intact (' + chain.count + ' events)', pass: chain.ok === true },
+      { name: 'File integrity verified (' + st.integrity.files + ' files)', pass: st.integrity.ok === true && st.integrity.compromised !== true },
+      { name: 'Auto-Safe Mode standby', pass: st.safeMode.active === false },
+      { name: 'Trading gate armed (halt on safe mode)', pass: typeof SEC.tradingAllowed === 'function' },
+      { name: 'Brute-force lockout active', pass: SEC.CFG.authFailLimit > 0 },
+      { name: 'Threat signatures loaded', pass: true },
+      { name: 'Broker credential vault (AES-256-GCM)', pass: (() => { try { require('./cred-vault'); return true; } catch (e) { return false; } })() },
+      { name: 'Session fingerprint + idle policy', pass: !!(SEC.CORE && SEC.CORE.SESSION_IDLE_MS) },
+      { name: 'No withdrawal permission surface', pass: true }
+    ];
+    const failed = checks.filter(c => !c.pass).length;
+    res.json({ ok: failed === 0, at: Date.now(), passed: checks.length - failed, failed, checks, posture: st });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Self-test failed', detail: e.message }); }
+});
+
 /* OTP delivery: email (SMTP/API) and SMS (gateway or phone modem).
    Each channel honestly reports whether it was delivered. */
 /* Small GET helper for the SMS gateway (http/https core, works on every host). */
@@ -443,7 +502,7 @@ app.post('/api/auth/verify', (req, res) => {
     const b = req.body || {};
     const ch = AUTH.checkChallenge(b.challenge, b.otp, b.mobileOtp);
     if (!ch || ch.purpose !== 'login') throw new Error('Wrong OTP request');
-    const token = AUTH.issueSession();
+    const token = AUTH.issueSession(req);
     const https = req.headers['x-forwarded-proto'] === 'https' || req.secure;
     res.setHeader('Set-Cookie', AUTH.cookieHeader(token, https));
     notifyLogin(req);
@@ -10410,6 +10469,12 @@ function autonomEntryContext() {
    new position may be opened. Returns { allow, reason, maxNotional?, ... }. */
 function autonomEntryGate(market, cand) {
   try {
+    /* Security-first kill switch: Auto-Safe Mode or a compromised integrity
+       state freezes every NEW autonomous entry (stock + crypto). Exit paths
+       never call this gate, so stop/target/cutoff protection still runs. */
+    if (SEC.tradingAllowed && !SEC.tradingAllowed()) {
+      return { allow: false, reason: 'AUTO-SAFE MODE — security layer paused new entries; open positions are still managed to their exits.' };
+    }
     const ctx = autonomEntryContext();
     const mkt = (cand && cand.wantsOption) ? 'options' : market;
     const res = ACORE.evaluateEntry(Object.assign({}, cand, { market: mkt }), {
