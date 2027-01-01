@@ -41,6 +41,7 @@
         '<button type="button" id="secAuditBtn" class="sec-btn">Audit log</button>' +
         '<button type="button" id="secTestBtn" class="sec-btn">🧪 Self-test</button>' +
         '<button type="button" id="secSessBtn" class="sec-btn">🔑 Sessions</button>' +
+        '<button type="button" id="secDefBtn" class="sec-btn">🛡 Defense AI</button>' +
       '</div>' +
       '<div id="secAudit" style="display:none;margin-top:8px;max-height:230px;overflow:auto;font-size:10px;border-top:1px solid var(--line);padding-top:6px;"></div>' +
       '<div id="secNote" style="margin-top:6px;font-size:10px;color:var(--mut);">Layered defence with automatic containment. Not a claim of being unhackable.</div>';
@@ -59,6 +60,8 @@
     if (tb) tb.addEventListener('click', runSelfTest);
     var sb = document.getElementById('secSessBtn');
     if (sb) sb.addEventListener('click', loadSessions);
+    var db = document.getElementById('secDefBtn');
+    if (db) db.addEventListener('click', loadDefense);
     var box = document.getElementById('secAudit');
     if (box) box.addEventListener('click', onAuditClick);
   }
@@ -70,6 +73,57 @@
     if (act === 'revoke') revokeSession(b.getAttribute('data-id'));
     else if (act === 'revoke-others') revokeSession(null, true);
     else if (act === 'audit') loadAudit();
+    else if (act === 'def-recover') defenseRecover();
+    else if (act === 'def-unban') defenseUnban(b.getAttribute('data-ip'));
+  }
+
+  function defenseRecover() {
+    fetch(apiBase() + '/api/security/defense/recover', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    }).then(function (r) { return r.json(); }).then(function () { loadDefense(); refresh(); })
+      .catch(function () { showBox('<div style="color:#b91c1c;">Recovery request failed.</div>'); });
+  }
+  function defenseUnban(ip) {
+    fetch(apiBase() + '/api/security/defense/unban', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: ip })
+    }).then(function (r) { return r.json(); }).then(function () { loadDefense(); refresh(); })
+      .catch(function () { showBox('<div style="color:#b91c1c;">Unban failed.</div>'); });
+  }
+
+  function loadDefense() {
+    showBox('<div style="color:var(--mut);">Loading adaptive defense state…</div>');
+    fetch(apiBase() + '/api/security/defense', { cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        if (!res.ok) { showBox('<div style="color:#b91c1c;">Owner login required to view AUTO DEFENSE.</div>'); return; }
+        var d = (res.j && res.j.defense) || {};
+        var col = d.level === 'lockdown' ? '#b91c1c' : d.level === 'defense' ? '#dc2626' : d.level === 'watch' ? '#b45309' : '#15803d';
+        var h = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">' +
+          '<b>🛡 AUTO DEFENSE AI</b><span class="sec-badge" style="background:' + col + ';color:#fff;">' + String(d.level || 'normal').toUpperCase() + (d.lockdown ? ' · LOCKDOWN' : '') + '</span></div>';
+        var t = d.totals || {};
+        h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;font-size:10.5px;margin-bottom:6px;">' +
+          '<span>Events blocked: <b>' + (t.blocked || 0) + '</b></span><span>Escalating bans: <b>' + (t.bans || 0) + '</b></span>' +
+          '<span>Evasions learned: <b>' + (t.evasions || 0) + '</b></span><span>Auto recoveries: <b>' + (t.recoveries || 0) + '</b></span>' +
+          '<span>Active bans: <b>' + (d.activeBans || 0) + '</b></span><span>Known attackers: <b>' + (d.knownAttackers || 0) + '</b></span></div>';
+        h += '<div style="font-size:10px;color:var(--mut);margin-bottom:6px;">Repeated or signature-rotating attackers get 10m → 1h → 24h bans. 4+ coordinated IPs trigger LOCKDOWN. Auto-recovery runs after 3 quiet minutes with healthy integrity + audit chain.</div>';
+        var list = d.attackers || [];
+        if (list.length) {
+          h += '<div style="border-top:1px solid var(--line);padding-top:5px;">';
+          list.slice(0, 8).forEach(function (a) {
+            var banned = a.banUntil > Date.now();
+            h += '<div style="display:flex;justify-content:space-between;gap:6px;align-items:center;padding:3px 0;border-bottom:1px solid var(--line);font-size:10.5px;">' +
+              '<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b>' + esc(a.ip) + '</b> · ' + a.strikes + ' strikes · ' + a.distinctSigs + ' sig' + (a.evasions ? ' · 🧠 evasion' : '') + (banned ? ' · <span style="color:#b91c1c;font-weight:800;">BANNED</span>' : '') + '</span>' +
+              (banned ? '<button type="button" class="sec-btn" style="flex:0 0 auto;min-width:0;padding:2px 7px;" data-sec-act="def-unban" data-ip="' + esc(a.ip) + '">Unban</button>' : '') +
+              '</div>';
+          });
+          h += '</div>';
+        } else {
+          h += '<div style="color:var(--mut);font-size:10.5px;">No attackers recorded yet.</div>';
+        }
+        h += '<button type="button" class="sec-btn" style="margin-top:8px;width:100%;" data-sec-act="def-recover">↻ Force recovery to NORMAL (owner override)</button>';
+        showBox(h);
+      })
+      .catch(function () { showBox('<div style="color:#b91c1c;">Defense state unavailable.</div>'); });
   }
 
   function showBox(html) {
@@ -156,8 +210,10 @@
     badge.style.color = '#fff';
     var integ = (st && st.integrity) || {};
     var chain = (st && st.auditChain) || {};
+    var def = (st && st.defense) || {};
     var rows = [
       ['Safe mode', safe ? 'ACTIVE' : 'standby'],
+      ['AUTO DEFENSE', String(def.level || 'normal').toUpperCase() + (def.lockdown ? ' · LOCKDOWN' : '') + (def.activeBans ? ' · ' + def.activeBans + ' ban' : '')],
       ['Threat score', (st && st.threatScore != null ? st.threatScore : 0) + ' / ' + (st && st.threshold != null ? st.threshold : '—')],
       ['Blocked requests', st && st.blockedRequests != null ? st.blockedRequests : 0],
       ['Blocked IPs', st && st.bannedIps != null ? st.bannedIps : 0],
