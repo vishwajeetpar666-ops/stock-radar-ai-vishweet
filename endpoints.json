@@ -1,0 +1,6 @@
+{
+  "_comment": "Stock Radar AI failover portal endpoint list. Add mirror deployments here. The portal health-checks each /api/health and opens a healthy one.",
+  "endpoints": [
+    { "name": "Stock Radar AI — Production (Railway)", "url": "https://stock-radar-ai-vishweet-production.up.railway.app", "provider": "Railway Cloud", "primary": true }
+  ]
+}
