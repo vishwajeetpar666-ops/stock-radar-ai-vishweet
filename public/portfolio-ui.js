@@ -186,25 +186,36 @@
       return true;
     }
     function setMsg(t, bad) { var el = host && host.querySelector('#pbMsg'); if (el) { el.textContent = t || ''; el.style.color = bad ? '#ff6b7d' : '#f0c14b'; } }
+    var loadedAt = 0, busy = false, shownView = '';
     function load(force) {
-      if (!host) return;
+      if (!host || busy) return;
       if (!document.body || document.body.dataset.view !== 'trade') return;
+      if (!force && Date.now() - loadedAt < 30000) return;
+      busy = true;
       if (force) setMsg('Refreshing portfolio state…');
       fetch(api() + '/api/autonomous/portfolio', { credentials: 'same-origin', cache: 'no-store' })
         .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
         .then(function (res) {
+          busy = false; loadedAt = Date.now();
           if (res.ok && res.j && res.j.ok) { host.innerHTML = cardHTML(res.j); }
           else { host.innerHTML = '<div class="pb-wrap"><div class="pb-h"><b>🧠 Portfolio Brain</b></div><div class="pb-msg">Owner login required to view the portfolio risk book. Sign in on the Trading tab.</div></div>'; }
         })
-        .catch(function () { setMsg('Portfolio refresh failed — will retry.', true); });
+        .catch(function () { busy = false; loadedAt = Date.now() - 20000; setMsg('Portfolio refresh failed — will retry.', true); });
+    }
+    function tick() {
+      if (!host) return;
+      var v = document.body && document.body.dataset ? document.body.dataset.view : '';
+      if (v !== 'trade') { shownView = ''; return; }
+      if (shownView !== 'trade') { shownView = 'trade'; load(true); return; }
+      load(false);
     }
     function boot() {
       var tries = 0;
       var t = setInterval(function () {
         tries++;
-        if (mount()) { clearInterval(t); load(); timer = setInterval(load, 45000); if (timer.unref) timer.unref(); }
+        if (mount()) { clearInterval(t); tick(); timer = setInterval(tick, 1200); if (timer.unref) timer.unref(); }
         else if (tries > 80) clearInterval(t);
-      }, 600);
+      }, 500);
       if (t.unref) t.unref();
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
