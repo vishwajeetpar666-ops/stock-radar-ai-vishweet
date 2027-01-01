@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const CORE = require('./security-core');
+const DEF = require('./defense-core');
 
 const CFG = {
   windowMs: 60 * 1000,
@@ -80,6 +81,106 @@ function verifyAuditChain() {
 }
 loadAuditChain();
 
+/* -------- adaptive defense state (persistent attacker memory) -------- */
+const DEF_FILE = process.env.DEFENSE_STATE_FILE || path.join(__dirname, 'data', 'defense.json');
+let defense = DEF.createState();
+let defenseSaveTimer = null;
+function loadDefense() {
+  try {
+    const j = JSON.parse(fs.readFileSync(DEF_FILE, 'utf8'));
+    if (j && j.attackers) {
+      defense = Object.assign(DEF.createState(), j);
+      defense.events = [];              // sliding window starts fresh
+      defense.level = 'normal';         // active level/bans are runtime decisions
+      defense.lockdown = false;
+      Object.keys(defense.attackers).forEach(ip => { const a = defense.attackers[ip]; if (a) a.banUntil = 0; });
+    }
+  } catch (e) { /* first run */ }
+}
+function saveDefenseSoon() {
+  try {
+    if (defenseSaveTimer) return;
+    defenseSaveTimer = setTimeout(() => {
+      defenseSaveTimer = null;
+      try {
+        const persist = {
+          version: defense.version, totals: defense.totals,
+          attackers: defense.attackers, updatedAt: Date.now()
+        };
+        fs.mkdirSync(path.dirname(DEF_FILE), { recursive: true });
+        fs.writeFileSync(DEF_FILE, JSON.stringify(persist, null, 2), { mode: 0o600 });
+      } catch (e) { /* read-only fs */ }
+    }, 1500);
+    if (defenseSaveTimer.unref) defenseSaveTimer.unref();
+  } catch (e) { /* timer optional */ }
+}
+loadDefense();
+
+/* Feed a threat event into the adaptive brain and enforce its decision. */
+function defenseObserve(meta, weight) {
+  try {
+    const ip = meta && meta.ip ? String(meta.ip) : '';
+    if (!ip) return null;
+    const decision = DEF.observe(defense, {
+      ip: ip, sig: (meta && (meta.type || meta.sig)) || 'THREAT',
+      weight: weight || 1, blocked: true, now: Date.now()
+    });
+    if (decision.banMs > 0) banIp(ip, 'Adaptive defense: ' + decision.reasons.join('; ').slice(0, 180), decision.banMs);
+    saveDefenseSoon();
+    return decision;
+  } catch (e) { return null; }
+}
+function defensePressure() {
+  try {
+    const level = DEF.setPressure(defense, S.score, Date.now());
+    if (level === 'lockdown' && !S.safe.active) {
+      activateSafe({ auto: true, type: 'LOCKDOWN', detail: 'Coordinated / high-pressure attack — AUTO DEFENSE LOCKDOWN' });
+    }
+    saveDefenseSoon();
+    return level;
+  } catch (e) { return 'normal'; }
+}
+/* Self-recovery tick: step the defense down only when quiet AND the audit
+   chain + file integrity are healthy. An integrity breach waits for owner. */
+function defenseRecoveryTick() {
+  try {
+    if (defense.level === 'normal' && !S.safe.active) return;
+    const chain = verifyAuditChain();
+    const integ = S.integrity;
+    const decision = DEF.recoveryDecision(defense, {
+      now: Date.now(), quietMs: DEF.QUIET_MS,
+      integrityOk: integ && integ.ok && !integ.compromised,
+      chainOk: chain.ok
+    });
+    if (!decision.recover) return;
+    defense.level = decision.to;
+    if (decision.to === 'normal') {
+      defense.lockdown = false; defense.since = 0;
+      if (S.safe.active && S.safe.auto) deactivateSafe({ detail: 'AUTO SELF-RECOVERY: quiet window + integrity/audit healthy' });
+      defense.totals.recoveries++;
+      log('AUTO_RECOVERY', 'Defense returned to NORMAL after verified quiet period');
+    } else {
+      log('DEFENSE_STEPDOWN', 'Defense level → ' + decision.to + ' (' + decision.reasons.join('; ') + ')');
+    }
+    saveDefenseSoon();
+  } catch (e) { /* never break the timer */ }
+}
+function defenseSummary() { return DEF.summarize(defense); }
+function defenseForceRecover() {
+  defense.level = 'normal'; defense.lockdown = false; defense.since = 0;
+  defense.recovery = { state: 'recovered', at: Date.now(), reason: 'owner forced' };
+  deactivateSafe({ detail: 'Owner forced defense recovery' });
+  saveDefenseSoon();
+  return defenseSummary();
+}
+function defenseUnban(ip) {
+  const key = String(ip || '').trim();
+  S.bans.delete(key);
+  if (defense.attackers[key]) { defense.attackers[key].banUntil = 0; defense.attackers[key].bans = 0; }
+  saveDefenseSoon();
+  return defenseSummary();
+}
+
 /* -------- small helpers -------- */
 function istNow() { return new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST'; }
 function log(type, detail, ip) {
@@ -105,6 +206,9 @@ function addSuspicion(n, meta) {
   S.lastThreatAt = Date.now();
   if (meta) log(meta.type || 'THREAT', meta.detail || '', meta.ip);
   if (S.score >= CFG.scoreThreshold) activateSafe(meta || {});
+  /* Adaptive brain: remember the attacker, escalate bans, detect coordinated
+     campaigns and drive watch/defense/lockdown levels. */
+  try { defenseObserve(meta || {}, Number(n) || 1); defensePressure(); } catch (e) { /* defense never breaks request path */ }
   return S.score;
 }
 
@@ -124,9 +228,14 @@ function activateSafe(meta) {
   banIfAuto();
 }
 function deactivateSafe(meta) {
-  if (!S.safe.active) return;
+  if (!S.safe.active) {
+    /* owner can still reset the adaptive level even if safe flag was off */
+    if (meta && meta.ownerReset && defense.level !== 'normal') { defense.level = 'normal'; defense.lockdown = false; defense.since = 0; saveDefenseSoon(); }
+    return;
+  }
   S.safe = { active: false, since: 0, reason: '', auto: false, level: 0 };
   S.score = 0; S.scoreAt = Date.now();
+  try { defense.level = 'normal'; defense.lockdown = false; defense.since = 0; saveDefenseSoon(); } catch (e) { /* noop */ }
   log('SAFE_MODE_OFF', (meta && meta.detail) || 'Safe mode cleared', meta && meta.ip);
 }
 function checkExpiry() {
@@ -137,9 +246,10 @@ function checkExpiry() {
   for (const [ip, b] of S.bans) { if (b.until <= now) S.bans.delete(ip); }
 }
 
-function banIp(ip, reason) {
+function banIp(ip, reason, durationMs) {
   if (!ip) return;
-  S.bans.set(String(ip), { until: Date.now() + CFG.banMs, reason: String(reason || 'Suspicious activity') });
+  const ms = Math.max(1000, Number(durationMs) || CFG.banMs);
+  S.bans.set(String(ip), { until: Date.now() + ms, reason: String(reason || 'Suspicious activity') });
 }
 
 function clientIp(req) {
@@ -379,6 +489,11 @@ function status(full) {
     incidents: S.audit.filter(e => e.type !== 'REQUEST').length,
     integrity: { ok: S.integrity.ok, at: S.integrity.at, files: S.integrity.files, changed: S.integrity.changed, compromised: !!S.integrity.compromised },
     auditChain: { ok: S.chain.ok, count: S.chain.count, brokenAt: S.chain.brokenAt, loaded: S.chain.loaded },
+    defense: (function () {
+      const ds = defenseSummary();
+      if (!full) { ds.attackers = (ds.attackers || []).map(a => Object.assign({}, a, { ip: DEF.maskIp(a.ip) })); }
+      return ds;
+    })(),
     sessionPolicy: { idleHours: CORE.SESSION_IDLE_MS / 3600000, absoluteDays: CORE.SESSION_ABSOLUTE_DAYS, binding: 'UA + /24 IP fingerprint' },
     csp: true,
     tradingAllowed: tradingAllowed(),
@@ -401,6 +516,10 @@ function initIntegrityLoop() {
   initIntegrity();
   const t = setInterval(checkIntegrity, CFG.integrityEveryMs);
   if (t.unref) t.unref();
+  /* Self-recovery brain checks every 60s: quiet period + healthy integrity
+     and audit chain => step defense down automatically. */
+  const r = setInterval(defenseRecoveryTick, 60 * 1000);
+  if (r.unref) r.unref();
 }
 
 /* auto-start integrity monitor when required by server */
@@ -410,5 +529,7 @@ module.exports = {
   headers, threatScan, safeModeGuard, status, auditLog, setSafeMode,
   initIntegrity, checkIntegrity, acknowledgeIntegrity, initIntegrityLoop,
   activateSafe, deactivateSafe, tradingAllowed,
-  verifyAuditChain, log, clientIp, CFG, CORE, _state: S,
+  verifyAuditChain, log, clientIp, CFG, CORE, DEF,
+  defenseSummary, defenseForceRecover, defenseUnban, defenseRecoveryTick,
+  _state: S,
 };
