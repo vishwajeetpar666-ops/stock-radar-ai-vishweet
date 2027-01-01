@@ -30,12 +30,12 @@ const KITE = require('./kite');
 const vault = require('./cred-vault');
 
 const SECRET_FIELDS = ['apiKey', 'apiSecret', 'accessToken'];
-const FILE = path.join(__dirname, 'data', 'upstox.json');
-const INST_FILE = path.join(__dirname, 'data', 'upstox-instruments.json');
-const API = 'https://api.upstox.com';
-const HFT = 'https://api-hft.upstox.com';
-const LOGIN = 'https://api.upstox.com/v2/login/authorization/dialog';
-const ASSETS = 'https://assets.upstox.com/market-quote/instruments/exchange/';
+const FILE = process.env.UPSTOX_STATE_FILE || path.join(__dirname, 'data', 'upstox.json');
+const INST_FILE = process.env.UPSTOX_INST_FILE || path.join(__dirname, 'data', 'upstox-instruments.json');
+const API = String(process.env.UPSTOX_API_BASE || 'https://api.upstox.com').replace(/\/+$/, '');
+const HFT = String(process.env.UPSTOX_HFT_BASE || 'https://api-hft.upstox.com').replace(/\/+$/, '');
+const LOGIN = API + '/v2/login/authorization/dialog';
+const ASSETS = String(process.env.UPSTOX_ASSETS_BASE || 'https://assets.upstox.com/market-quote/instruments/exchange').replace(/\/+$/, '') + '/';
 const TIMEOUT_MS = 15000;
 const INST_MAX_AGE = 12 * 3600 * 1000;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -151,7 +151,11 @@ async function http(pathname, opts) {
       const e = new Error(msg);
       e.code = (errs[0] && errs[0].errorCode) || 'UPSTOX_ERROR';
       e.status = r.status;
-      if (r.status === 401 || /token|unauthor/i.test(String(e.code) + ' ' + msg)) {
+      /* v254: errors from the token exchange itself are configuration / code
+         problems (bad API key, secret or auth code), not an expired session.
+         Keep the broker's message so the cause is visible. */
+      const tokenExchange = pathname === '/v2/login/authorization/token';
+      if (!tokenExchange && (r.status === 401 || /token|unauthor/i.test(String(e.code) + ' ' + msg))) {
         e.message = 'Upstox login expired. Reconnect Upstox (daily login needed).';
         e.code = 'UPSTOX_LOGIN';
       }
@@ -495,9 +499,15 @@ async function waitFill(orderId, ms) {
   if (!last) return null;
   const raw = String(last.status || '').toLowerCase();
   const status = raw === 'complete' ? 'COMPLETE' : raw === 'rejected' ? 'REJECTED' : raw === 'cancelled' ? 'CANCELLED' : raw.toUpperCase();
+  /* v254: filled_quantity 0 on an open / trigger-pending order must stay 0;
+     ordered quantity is only a valid "filled" number once the order is COMPLETE. */
+  const fq = Number(last.filled_quantity);
+  const filled = Number.isFinite(fq) && last.filled_quantity !== undefined && last.filled_quantity !== null
+    ? fq
+    : (status === 'COMPLETE' ? Number(last.quantity || 0) : 0);
   return {
     status,
-    filled: Number(last.filled_quantity || last.quantity || 0),
+    filled,
     average: Number(last.average_price || 0) || null,
     message: last.status_message || ''
   };
