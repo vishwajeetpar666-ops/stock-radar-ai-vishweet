@@ -10399,6 +10399,22 @@ function autonomLearningTrades() {
     if (!c) return;
     rows.push({ market: 'crypto', symbol: c.short, side: c.side, pct: Number(c.pct), pnl: Number(c.pnlInr), conf: null, why: c.why || '', at: Number(c.at) || 0 });
   });
+  /* v251: Global Markets PAPER sleeve trades feed the same self-learning loop */
+  try {
+    (Array.isArray(GP_STATE.closed) ? GP_STATE.closed : []).forEach(g => {
+      if (!g) return;
+      const entry = Number(g.entry), exit = Number(g.exit);
+      if (!(entry > 0) || !(exit > 0)) return;
+      const movePct = g.side === 'SHORT' ? (entry - exit) / entry * 100 : (exit - entry) / entry * 100;
+      if (!isFinite(movePct)) return;
+      rows.push({
+        market: g.market || 'forex', symbol: g.id || '', side: g.side || '',
+        pct: Math.round(movePct * 100) / 100, pnl: Number(g.pnlUsd) || 0,
+        conf: g.score == null ? null : Number(g.score), why: 'paper · ' + (g.reason || ''),
+        at: Number(g.closedAt) || 0
+      });
+    });
+  } catch (e) { /* GP store not ready yet — never block learning */ }
   rows.sort((a, b) => (a.at || 0) - (b.at || 0));
   return rows;
 }
@@ -10916,13 +10932,76 @@ setTimeout(() => { autonomTick(); }, 3500).unref();
    Isolated store + timer; never touches the stock/crypto order gates.
    ==================================================================== */
 const GP_CORE = require('./public/global-paper.js');
+const PCORE = require('./public/portfolio-core.js');
 const GP_FILE = path.join(__dirname, 'data', 'global-paper.json');
 let GP_STATE = (() => { try { return Object.assign(GP_CORE.createState(), JSON.parse(fs.readFileSync(GP_FILE, 'utf8'))); } catch (e) { return GP_CORE.createState(); } })();
+if (!Array.isArray(GP_STATE.equityCurve) || !GP_STATE.equityCurve.length) GP_STATE.equityCurve = [{ t: Date.now(), equity: Number(GP_STATE.equityUsd) || 100000 }];
 let gpSaveTimer = null;
 function gpSave() {
   try { fs.mkdirSync(path.dirname(GP_FILE), { recursive: true }); fs.writeFileSync(GP_FILE, JSON.stringify(GP_STATE, null, 2), { mode: 0o600 }); } catch (e) { /* read-only fs */ }
 }
 function gpSaveSoon() { clearTimeout(gpSaveTimer); gpSaveTimer = setTimeout(gpSave, 800); if (gpSaveTimer.unref) gpSaveTimer.unref(); }
+/* Safety: paper entries freeze on owner Emergency Stop or Security Auto-Safe; exits still run. */
+function gpEntriesAllowed() {
+  try {
+    if (AUTONOM && AUTONOM.emergencyStop) return false;
+    if (SEC && typeof SEC.tradingAllowed === 'function' && !SEC.tradingAllowed()) return false;
+    return true;
+  } catch (e) { return false; }
+}
+function gpSafety() {
+  let safeMode = false, emergencyStop = false;
+  try { safeMode = !!(SEC && typeof SEC.tradingAllowed === 'function' && !SEC.tradingAllowed()); } catch (e) {}
+  try { emergencyStop = !!(AUTONOM && AUTONOM.emergencyStop); } catch (e) {}
+  return { safeMode: safeMode, emergencyStop: emergencyStop, entriesAllowed: gpEntriesAllowed() };
+}
+function gpPeakEquity(st) {
+  let peak = Number(st.startEquityUsd) || 0;
+  if (Number(st.equityUsd) > peak) peak = Number(st.equityUsd);
+  ((st && st.equityCurve) || []).forEach(p => { const v = Number(p && p.equity); if (isFinite(v) && v > peak) peak = v; });
+  return peak;
+}
+function gpMeta(id) { for (const u of GP_CORE.UNIVERSE) if (u.id === id) return u; return null; }
+function gpBookPositions(st) {
+  const out = [];
+  Object.values((st && st.positions) || {}).forEach(p => {
+    if (!p) return;
+    const meta = gpMeta(p.id) || {};
+    const f = Number(meta.usdFactor) || 1;
+    const last = Number(p.last != null ? p.last : p.entry) || 0;
+    const qty = Number(p.qty) || 0;
+    out.push({
+      symbol: p.id, id: p.id, market: p.market || meta.market || 'forex', side: p.side === 'SHORT' ? 'SHORT' : 'LONG',
+      value: Math.abs(qty * last) * f, risk: Math.abs((Number(p.entry) || 0) - (Number(p.stop) || 0)) * qty * f,
+      label: p.label || p.id
+    });
+  });
+  return out;
+}
+function gpCorrRowsFromFeed(feed) {
+  const sm = {};
+  Object.keys(feed || {}).forEach(id => {
+    const cs = (feed[id] && feed[id].candles) || [];
+    if (cs.length >= 30) sm[id] = cs.map(c => Number(c.close));
+  });
+  const cm = PCORE.correlationMatrix(sm, 120);
+  return { rows: cm.lookup, symbols: cm.symbols, matrix: cm.matrix, clusters: PCORE.clusters(cm.symbols, cm.matrix, PCORE.DEFAULTS.clusterThreshold), pairs: PCORE.topPairs(cm.symbols, cm.matrix, 6) };
+}
+function gpReviewCandidate(cand, st, corrRows) {
+  try {
+    const equity = Number(st.equityUsd) || 0;
+    const price = Number(cand.price) || 0, stop = Number(cand.stop) || 0;
+    const riskDist = Math.abs(price - stop);
+    const value = riskDist > 0 ? (Number(cand.riskUsd) || 0) * price / riskDist : 0;
+    const rev = PCORE.entryReview({
+      equity: equity, peakEquity: gpPeakEquity(st),
+      positions: gpBookPositions(st),
+      candidate: { symbol: cand.id, market: cand.market, side: cand.side, riskAmount: cand.riskUsd, value: value },
+      correlations: corrRows || null
+    });
+    return { allow: rev.allow, riskMultiplier: rev.riskMultiplier, reasons: rev.blockers.concat(rev.warnings) };
+  } catch (e) { return { allow: true, riskMultiplier: 1 }; }
+}
 function gpPublic() {
   return {
     ok: true, version: GP_CORE.VERSION, enabled: !!GP_STATE.enabled,
@@ -10931,6 +11010,7 @@ function gpPublic() {
     closed: (GP_STATE.closed || []).slice(0, 12),
     events: (GP_STATE.events || []).slice(0, 8),
     equityCurve: (GP_STATE.equityCurve || []).slice(-120),
+    safety: gpSafety(),
     universe: GP_CORE.UNIVERSE.map(u => ({ id: u.id, market: u.market, label: u.label, yahoo: u.yahoo, decimals: u.decimals }))
   };
 }
@@ -10944,18 +11024,26 @@ async function gpCandles(meta) {
   if (GP_FEED_CACHE.size > 30) GP_FEED_CACHE.clear();
   return cs;
 }
+async function gpFreshFeed() {
+  const feed = {};
+  await Promise.all(GP_CORE.UNIVERSE.map(async m => {
+    try { feed[m.id] = { candles: await gpCandles(m) }; }
+    catch (e) { feed[m.id] = { candles: [] }; }
+  }));
+  return feed;
+}
 let GP_BUSY = false;
 async function globalPaperTick(force) {
   if (GP_BUSY) return;
   if (!force && !GP_STATE.enabled && Object.keys(GP_STATE.positions).length === 0) return;
   GP_BUSY = true;
   try {
-    const feed = {};
-    for (const m of GP_CORE.UNIVERSE) {
-      try { feed[m.id] = { candles: await gpCandles(m) }; }
-      catch (e) { feed[m.id] = { candles: [] }; }
-    }
-    GP_CORE.step(GP_STATE, feed, { now: Date.now() });
+    const feed = await gpFreshFeed();
+    const corr = gpCorrRowsFromFeed(feed);
+    GP_CORE.step(GP_STATE, feed, {
+      now: Date.now(), allowEntries: gpEntriesAllowed(),
+      portfolioReview: (cand, st) => gpReviewCandidate(cand, st, corr.rows)
+    });
     gpSaveSoon();
   } catch (e) { /* paper sleeve must never break the server */ }
   finally { GP_BUSY = false; }
@@ -10972,6 +11060,57 @@ app.post('/api/autonomous/global/run', async (req, res) => {
 app.post('/api/autonomous/global/reset', (req, res) => {
   try { const en = !!GP_STATE.enabled; GP_STATE = GP_CORE.createState(); GP_STATE.enabled = en; gpSave(); res.json(gpPublic()); }
   catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+/* Portfolio Brain — cross-book exposure, risk heat, concentration, drawdown throttle,
+   correlation clusters and unified self-learning stats. Advisory read-only. */
+app.get('/api/autonomous/portfolio', async (req, res) => {
+  try {
+    let inrBook = null, learn = null;
+    try {
+      const openPos = autonomOpenPositions();
+      const today = autonomToday(openPos);
+      const positions = openPos.map(p => ({
+        symbol: p.symbol, market: p.market || 'stocks', side: p.side,
+        value: Number(p.invested) || 0, risk: Number(p.riskAmount) || 0, label: p.name || p.symbol
+      }));
+      const eq = Number(today.equity || today.capital || today.startCapital) || 0;
+      const inrHealth = PCORE.health({ equity: eq, peakEquity: Math.max(Number(AUTONOM.equityPeak) || 0, eq), positions: positions });
+      inrBook = {
+        label: 'Stocks · Crypto · Options — INR book', currency: 'INR', health: inrHealth,
+        positions: positions.map(p => ({ symbol: p.symbol, market: p.market, side: p.side, value: Math.round(p.value), risk: Math.round(p.risk) }))
+      };
+      const l = autonomLearning();
+      learn = {
+        n: l.n, wins: l.wins, losses: l.losses, winRate: l.winRate, expectancyPct: l.expectancyPct,
+        profitFactor: l.profitFactor, byMarket: l.byMarket, bySide: l.bySide,
+        adjustments: l.adjustments, mistakes: (l.mistakes || []).slice(0, 5), cooldownUntil: l.cooldownUntil || 0
+      };
+    } catch (e) {
+      inrBook = { label: 'Stocks · Crypto · Options — INR book', currency: 'INR', health: null, error: e.message };
+    }
+    const gPos = gpBookPositions(GP_STATE);
+    const gEq = Number(GP_STATE.equityUsd) || 0;
+    const gHealth = PCORE.health({ equity: gEq, peakEquity: gpPeakEquity(GP_STATE), positions: gPos });
+    const usdBook = {
+      label: 'Forex · Commodities · Indices — USD paper book', currency: 'USD', paperOnly: true, health: gHealth,
+      safety: gpSafety(),
+      positions: gPos.map(p => ({ symbol: p.symbol, market: p.market, side: p.side, value: Math.round(p.value), risk: Math.round(p.risk) }))
+    };
+    let corr = { symbols: [], clusters: [], pairs: [], rows: {} };
+    try { corr = gpCorrRowsFromFeed(await gpFreshFeed()); } catch (e) {}
+    res.json({
+      ok: true, version: PCORE.VERSION, at: Date.now(),
+      books: { inr: inrBook, usd: usdBook },
+      learning: learn,
+      correlations: { symbols: corr.symbols, clusters: corr.clusters, pairs: corr.pairs, threshold: PCORE.DEFAULTS.clusterThreshold, windowBars: 120 },
+      limits: {
+        heatCapPct: PCORE.DEFAULTS.heatCapPct, drawdownHaltPct: PCORE.DEFAULTS.drawdownHaltPct,
+        drawdownHalfPct: PCORE.DEFAULTS.drawdownHalfPct, drawdownTrimPct: PCORE.DEFAULTS.drawdownTrimPct,
+        corrThreshold: PCORE.DEFAULTS.corrThreshold, maxSinglePct: PCORE.DEFAULTS.maxSinglePct, marketCaps: PCORE.DEFAULTS.marketCaps
+      },
+      note: 'Global book is PAPER only — no real broker bridge. INR book mirrors the Autonomous Engine (real orders only after owner consent + connection). Portfolio Brain can only reduce risk; it never increases it. Not investment advice.'
+    });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Portfolio intelligence failed', detail: e.message }); }
 });
 const GP_TIMER = setInterval(() => { globalPaperTick(false).catch(() => {}); }, 30 * 60 * 1000);
 if (GP_TIMER.unref) GP_TIMER.unref();
