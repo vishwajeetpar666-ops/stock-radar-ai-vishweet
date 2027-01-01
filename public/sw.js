@@ -5,7 +5,7 @@
      waking up, last saved copy is shown immediately and refreshed by itself
      as soon as the server answers.
    - Live prices, login, trading and streaming endpoints are NEVER cached. */
-const VERSION = 'stockradar-v248';
+const VERSION = 'stockradar-v249';
 const SHELL_CACHE = VERSION;
 const DATA_CACHE = 'stockradar-data-v1';
 const SHELL = ['/', '/index.html', '/login.html', '/login.js', '/styles.css', '/app.js',
@@ -14,7 +14,7 @@ const SHELL = ['/', '/index.html', '/login.html', '/login.js', '/styles.css', '/
   '/vendor/lightweight-charts.js',
   '/ai-engine.js', '/patterns.js', '/chart-intel.js', '/multi-tf.js', '/risk-engine.js',
   '/alert-engine.js', '/market-regime.js', '/alpha-lab.js', '/decision-desk.js',
-  '/chart-overlays.js', '/chart-brain.js', '/brain-backtest.js', '/chart-brain-ui.js', '/backtest-lab.js', '/autonomous-core.js', '/autonomous-engine.js', '/security-center.js'];
+  '/chart-overlays.js', '/chart-brain.js', '/brain-backtest.js', '/chart-brain-ui.js', '/backtest-lab.js', '/autonomous-core.js', '/autonomous-engine.js', '/global-paper.js', '/global-paper-ui.js', '/security-center.js'];
 
 /* Only read-only market data is cached; live ticks, auth, trade, options live feed,
    SSE stream and health checks always go straight to the network. */
