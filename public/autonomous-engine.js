@@ -278,6 +278,7 @@
       '<small class="ae-acct-d">' + detail + '</small>' +
       '<div class="ae-acct-act">' +
         '<button type="button" class="ae-btn primary" data-ae-act="toggle-form" data-form="aeCryptoForm">' + (cx.connected ? 'Manage / rotate keys' : 'Connect exchange') + '</button>' +
+        (cx.connected ? '<button type="button" class="ae-btn' + (cx.autoReal ? ' danger' : '') + '" data-ae-act="crypto-real" data-on="' + (cx.autoReal ? '0' : '1') + '">' + (cx.autoReal ? 'Turn real auto OFF (paper)' : 'Turn real auto ON') + '</button>' : '') +
         (cx.connected ? '<button type="button" class="ae-btn danger" data-ae-act="disconnect-crypto">Disconnect</button>' : '') +
       '</div>' +
       '<div class="ae-conn-form" id="aeCryptoForm" hidden>' +
@@ -615,6 +616,20 @@
     if (act === 'connect-broker') { connectBroker(b.getAttribute('data-broker')); return; }
     if (act === 'save-broker') { saveBrokerKeys(b.getAttribute('data-broker'), b); return; }
     if (act === 'save-crypto') { saveCryptoKeys(b); return; }
+    if (act === 'crypto-real') {
+      var cOn = b.getAttribute('data-on') === '1';
+      if (cOn && typeof confirm === 'function' && !confirm('Allow the crypto engine to place REAL spot BUY/SELL orders on your connected exchange (withdrawals disabled) up to the configured trade size? Still gated by owner consent, Auto Trading ON, risk limits and 23:00/23:30 IST cutoffs. No leverage, no shorts.')) return;
+      if (_busy) return;
+      _busy = true;
+      post('/api/crypto/exchange/auto', { real: cOn }).then(function (r) {
+        _busy = false;
+        if (r.status === 401) { _authNeeded = true; _st = null; renderDyn(null, true); return; }
+        if (!r.ok) { _err = (r.body && (r.body.error || r.body.code)) || ('Request failed (HTTP ' + r.status + ')'); toast(_err, 6000); return; }
+        toast(cOn ? 'Crypto REAL auto-trading ON — enter/exit orders will be live on the exchange' : 'Crypto real auto OFF — crypto engine is analysis/paper only');
+        load(true);
+      }).catch(function (e) { _busy = false; toast('Network error: ' + ((e && e.message) || e), 6000); });
+      return;
+    }
     if (act === 'perm') {
       var mkt = b.getAttribute('data-market'), on = b.getAttribute('data-on') === '1';
       var body = { markets: {} }; body.markets[mkt] = on;
