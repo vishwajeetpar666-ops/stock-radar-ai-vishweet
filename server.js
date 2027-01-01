@@ -250,6 +250,31 @@ app.post('/api/security/integrity/acknowledge', (req, res) => {
   } catch (e) { res.status(500).json({ ok: false, error: 'Acknowledgement failed' }); }
 });
 
+/* ---- v3.0: adaptive AUTO DEFENSE status / recovery / unban ---- */
+app.get('/api/security/defense', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try { res.json({ ok: true, defense: SEC.defenseSummary() }); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Defense status unavailable' }); }
+});
+app.post('/api/security/defense/recover', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const d = SEC.defenseForceRecover();
+    SEC.log('DEFENSE_RECOVER', 'Owner forced AUTO DEFENSE recovery to NORMAL', SEC.clientIp(req));
+    res.json({ ok: true, defense: d, status: SEC.status(true) });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Recovery failed' }); }
+});
+app.post('/api/security/defense/unban', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const ip = String((req.body && req.body.ip) || '').trim();
+    if (!ip) return res.status(400).json({ ok: false, error: 'ip required' });
+    const d = SEC.defenseUnban(ip);
+    SEC.log('DEFENSE_UNBAN', 'Owner unbanned ' + ip, SEC.clientIp(req));
+    res.json({ ok: true, defense: d });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Unban failed' }); }
+});
+
 /* ---- v2.0: live security self-test (read-only checks) ---- */
 app.get('/api/security/self-test', (req, res) => {
   if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
