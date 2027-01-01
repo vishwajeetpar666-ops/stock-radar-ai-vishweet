@@ -31,6 +31,29 @@ const UNIVERSE = require('./libdata/universe');
 const INDUSTRY = require('./libdata/industry');
 const FUNDAMENTALS = require('./libdata/fundamentals');
 
+/* v253 REAL TRADING BRIDGE: audit ledger for every real order + final hard
+   guard re-checked right before an autonomous entry order leaves the app. */
+const RBCORE = require('./public/real-bridge.js');
+const REAL_LEDGER = require('./real-ledger');
+function realLedgerAdd(e) { try { return REAL_LEDGER.record(e); } catch (err) { return null; } }
+function realOrderGuard(market, order, opts) {
+  try {
+    const cfg = AUTONOM.cfg;
+    let autoSafe = false;
+    try { autoSafe = !!(SEC && typeof SEC.tradingAllowed === 'function' && !SEC.tradingAllowed()); } catch (e) { autoSafe = false; }
+    let marketOpen = true;
+    if (market === 'stocks') { try { marketOpen = !!EXEC.marketOpen(); } catch (e) { marketOpen = false; } }
+    return RBCORE.orderGuard({
+      market, cfg, consent: AUTONOM.consent, emergencyStop: AUTONOM.emergencyStop, autoSafe,
+      minute: istMinute(), marketOpen, order: order || {},
+      maxOrderValue: market === 'stocks' ? EXEC.MAX_ORDER_VALUE : 0,
+      exit: !!(opts && opts.exit)
+    });
+  } catch (e) {
+    return { allow: false, exit: !!(opts && opts.exit), reasons: ['Real-order guard error: ' + ((e && e.message) || e)], blockers: [] };
+  }
+}
+
 /* Cloud bootstrap (Render etc.): if the account file is missing and OWNER_PASSWORD
    is set in the environment, the owner account is created automatically on first run.
    On the local PC the account already exists, so nothing happens. */
@@ -4966,8 +4989,10 @@ app.post('/api/kite/order', async (req, res) => {
       orderType: b.orderType, product: b.product, price: b.price, triggerPrice: b.triggerPrice
     }, 'kite');
     tradeLog('KITE', 'Manual order sent: ' + (b.side || '') + ' ' + (b.symbol || '') + ' qty ' + (b.qty || ''));
+    realLedgerAdd({ venue: 'stocks', broker: 'Kite', action: String(b.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY', symbol: String(b.symbol || ''), exchange: String(b.exchange || 'NSE').toUpperCase(), qty: Number(b.qty) || 0, price: Number(b.price) || 0, orderId: (r && r.orderId) || '', status: 'SENT', reason: 'Manual order via owner order ticket · ' + String(b.orderType || 'MARKET').toUpperCase() + (b.product ? ' · ' + b.product : ''), source: 'manual' });
     res.json({ ok: true, order: r });
   } catch (e) {
+    realLedgerAdd({ venue: 'stocks', broker: 'Kite', action: String((req.body && req.body.side) || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY', symbol: String((req.body && req.body.symbol) || ''), exchange: String((req.body && req.body.exchange) || 'NSE').toUpperCase(), qty: Number(req.body && req.body.qty) || 0, price: Number(req.body && req.body.price) || 0, status: 'FAILED', reason: 'Manual Kite order failed: ' + e.message, source: 'manual' });
     res.status(400).json({ error: e.message, code: e.code || 'KITE_ORDER' });
   }
 });
@@ -5068,8 +5093,10 @@ app.post('/api/upstox/order', async (req, res) => {
       orderType: b.orderType, product: b.product, price: b.price, triggerPrice: b.triggerPrice
     }, 'upstox');
     tradeLog('UPSTOX', 'Manual order sent: ' + (b.side || '') + ' ' + (b.symbol || '') + ' qty ' + (b.qty || ''));
+    realLedgerAdd({ venue: 'stocks', broker: 'Upstox', action: String(b.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY', symbol: String(b.symbol || ''), exchange: String(b.exchange || 'NSE').toUpperCase(), qty: Number(b.qty) || 0, price: Number(b.price) || 0, orderId: (r && r.orderId) || '', status: 'SENT', reason: 'Manual order via owner order ticket · ' + String(b.orderType || 'MARKET').toUpperCase() + (b.product ? ' · ' + b.product : ''), source: 'manual' });
     res.json({ ok: true, order: r });
   } catch (e) {
+    realLedgerAdd({ venue: 'stocks', broker: 'Upstox', action: String((req.body && req.body.side) || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY', symbol: String((req.body && req.body.symbol) || ''), exchange: String((req.body && req.body.exchange) || 'NSE').toUpperCase(), qty: Number(req.body && req.body.qty) || 0, price: Number(req.body && req.body.price) || 0, status: 'FAILED', reason: 'Manual Upstox order failed: ' + e.message, source: 'manual' });
     res.status(400).json({ error: e.message, code: e.code || 'UPSTOX_ORDER' });
   }
 });
@@ -5178,8 +5205,10 @@ app.post('/api/broker/order', async (req, res) => {
     if (fill && fill.status) {
       tradeLog(label.toUpperCase(), 'Manual order ' + r.orderId + ' → ' + fill.status + (fill.average ? ' @ ₹' + fill.average : '') + (fill.message ? ' · ' + fill.message : ''));
     }
+    realLedgerAdd({ venue: 'stocks', broker: label, action: side, symbol, exchange, qty: Number(b.qty) || 0, price: (fill && fill.average) || Number(b.price) || 0, orderId: (r && r.orderId) || '', status: (fill && fill.status) || 'SENT', reason: 'Manual order via owner order ticket · ' + orderType + (product ? ' · ' + product : ''), source: 'manual' });
     res.json({ ok: true, broker: EXEC.activeName(), brokerLabel: label, order: r, fill });
   } catch (e) {
+    realLedgerAdd({ venue: 'stocks', broker: (() => { try { return EXEC.brokerLabel(); } catch (e2) { return ''; } })(), action: String((req.body && req.body.side) || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY', symbol: String((req.body && req.body.symbol) || ''), exchange: String((req.body && req.body.exchange) || 'NSE').toUpperCase(), qty: Number(req.body && req.body.qty) || 0, price: Number(req.body && req.body.price) || 0, status: 'FAILED', reason: 'Manual order failed: ' + e.message, source: 'manual' });
     res.status(400).json({ ok: false, error: e.message, code: e.code || 'BROKER_ORDER' });
   }
 });
@@ -6198,12 +6227,22 @@ async function autoOpenSignal(pick, slotCapital) {
           return;
         }
       } catch (e) { /* funds unreadable: continue */ }
+      /* v253 final safety re-check at the moment of order placement: consent,
+         emergency stop, Auto-Safe Mode or limits may have changed while the
+         AI debate / LTP calls were awaiting. */
+      const rbG = realOrderGuard('stocks', { side, qty, notionalInr: qty * lv.entry, product: 'MIS', orderType: 'MARKET' });
+      if (!rbG.allow) {
+        autoLog('REAL ORDER BLOCKED ' + pick.symbol + ' — ' + rbG.reasons.join(' '));
+        realLedgerAdd({ venue: 'stocks', broker: EXEC.brokerLabel(), action: side, symbol: pick.symbol, exchange: pick.exchange, qty, price: lv.entry, status: 'BLOCKED', reason: 'Safety guard blocked the real entry: ' + rbG.reasons.join(' '), source: 'autonomous' });
+        return;
+      }
       const ord = await EXEC.placeOrder({
         symbol: pick.symbol, exchange: pick.exchange, side, qty, orderType: 'MARKET', product: 'MIS'
       });
       const fill = await EXEC.waitFill(ord.orderId, 8000);
       if (!fill || fill.status !== 'COMPLETE' || !(fill.average > 0)) {
         autoLog('REAL ORDER NOT FILLED (' + ((fill && fill.status) || 'no reply') + ') — no position opened, trying next setup.');
+        realLedgerAdd({ venue: 'stocks', broker: EXEC.brokerLabel(), action: side, symbol: pick.symbol, exchange: pick.exchange, qty, price: (fill && fill.average) || lv.entry, orderId: ord.orderId, status: (fill && fill.status) || 'NO_REPLY', reason: 'Real entry order not filled — no position opened.', source: 'autonomous' });
         return;
       }
       real = {
@@ -6216,6 +6255,13 @@ async function autoOpenSignal(pick, slotCapital) {
       qty = real.qty;
       autoLog('REAL ' + side + ' FILLED · ' + pick.symbol + ' (' + pick.exchange + ') qty ' + qty +
         ' @ ₹' + real.entry + ' · ' + EXEC.brokerLabel() + ' order ' + ord.orderId + ' · intraday (MIS)');
+      realLedgerAdd({
+        venue: 'stocks', broker: EXEC.brokerLabel(), action: side, symbol: pick.symbol, exchange: pick.exchange,
+        qty, price: real.entry, orderId: ord.orderId, status: 'COMPLETE',
+        reason: 'Autonomous stock entry · ' + (aeGate.reason || 'risk gate passed') + ' · conf ' + (pick.ai && pick.ai.confidence != null ? pick.ai.confidence + '%' : '—') +
+          ' · stop ₹' + lv.stop + ' · target ₹' + lv.t2 + (aeGate.reasons && aeGate.reasons.length ? ' · ' + aeGate.reasons.slice(0, 3).join('; ') : ''),
+        source: 'autonomous'
+      });
       // Broker-side protection: if this app dies, the stop still exists at the broker.
       try {
         const sl = await EXEC.placeOrder({
@@ -6225,11 +6271,14 @@ async function autoOpenSignal(pick, slotCapital) {
         });
         real.slOrderId = sl.orderId;
         autoLog('BROKER STOP PLACED @ ₹' + lv.stop + ' · ' + EXEC.brokerLabel() + ' order ' + sl.orderId);
+        realLedgerAdd({ venue: 'stocks', broker: EXEC.brokerLabel(), action: 'SL', symbol: pick.symbol, exchange: pick.exchange, qty, price: +lv.stop.toFixed(2), orderId: sl.orderId, status: 'PLACED', reason: 'Broker disaster stop-loss (SL-M) @ ₹' + lv.stop + ' protecting the ' + side + ' position.', source: 'autonomous' });
       } catch (e) {
         autoLog('BROKER STOP FAILED: ' + e.message + ' — engine stop is still active, exits will be sent from here.');
+        realLedgerAdd({ venue: 'stocks', broker: EXEC.brokerLabel(), action: 'SL', symbol: pick.symbol, exchange: pick.exchange, qty, price: +lv.stop.toFixed(2), status: 'FAILED', reason: 'Broker stop failed: ' + e.message + ' — engine exit is still active.', source: 'autonomous' });
       }
     } catch (e) {
       autoLog('REAL ORDER FAILED: ' + e.message + ' — no position opened.');
+      realLedgerAdd({ venue: 'stocks', broker: (() => { try { return EXEC.brokerLabel(); } catch (e2) { return ''; } })(), action: side, symbol: pick.symbol, exchange: pick.exchange, qty, price: lv.entry, status: 'FAILED', reason: 'Real order failed: ' + e.message, source: 'autonomous' });
       return;
     }
   }
@@ -6354,6 +6403,7 @@ async function netPosition(symbol, exchange, upKey) {
 async function autoClose(sig, pct, text) {
   let realExit = '';
   let optExitPx = 0;
+  let realLedgerEvent = null;
   if (sig.real) {
     const net = await netPosition(
       sig.real && sig.real.opt ? sig.real.tradingsymbol : sig.symbol,
@@ -6395,6 +6445,13 @@ async function autoClose(sig, pct, text) {
       realExit = 'POSITION ALREADY FLAT AT ' + EXEC.brokerLabel().toUpperCase() + ' · ' + (sig.real.opt ? sig.real.tradingsymbol : sig.symbol) +
         ' @ ₹' + px + (how ? ' (' + how + ')' : '') + ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%.';
       autoLog(realExit);
+      realLedgerEvent = {
+        venue: 'stocks', broker: EXEC.brokerLabel(), action: 'EXIT',
+        symbol: sig.real.opt ? sig.real.tradingsymbol : sig.symbol,
+        exchange: sig.real.opt ? 'NFO' : sig.exchange,
+        qty: Number(sig.real.qty || sig.qty) || 0, price: px, orderId: '', status: 'ALREADY_FLAT',
+        reason: realExit + ' ' + String(text || '').slice(0, 120), source: 'autonomous'
+      };
     } else {
       const side = net > 0 ? 'SELL' : 'BUY';
       try {
@@ -6421,8 +6478,22 @@ async function autoClose(sig, pct, text) {
         realExit = 'REAL EXIT FILLED · ' + (sig.real.opt ? sig.real.tradingsymbol : sig.symbol) + ' @ ₹' + exitPx +
           ' · ' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '% · ' + EXEC.brokerLabel() + ' order ' + ord.orderId + '.';
         autoLog(realExit);
+        realLedgerEvent = {
+          venue: 'stocks', broker: EXEC.brokerLabel(), action: 'EXIT',
+          symbol: sig.real.opt ? sig.real.tradingsymbol : sig.symbol,
+          exchange: sig.real.opt ? 'NFO' : sig.exchange,
+          qty: Math.abs(net), price: exitPx, orderId: ord.orderId, status: 'COMPLETE',
+          reason: realExit + ' ' + String(text || '').slice(0, 120), source: 'autonomous'
+        };
       } catch (e) {
         autoLog('REAL EXIT FAILED: ' + e.message + ' — retrying next tick.');
+        realLedgerAdd({
+          venue: 'stocks', broker: EXEC.brokerLabel(), action: 'EXIT',
+          symbol: sig.real.opt ? sig.real.tradingsymbol : sig.symbol,
+          exchange: sig.real.opt ? 'NFO' : sig.exchange,
+          qty: Number(sig.real.qty || sig.qty) || 0, price: Number(sig.last) || Number(sig.stop) || 0, status: 'FAILED',
+          reason: 'Real exit failed: ' + e.message + ' — retrying next tick. ' + String(text || '').slice(0, 100), source: 'autonomous'
+        });
         return false;
       }
     }
@@ -6455,6 +6526,10 @@ async function autoClose(sig, pct, text) {
     autoLog((pnl >= 0 ? 'PROFIT BOOKED ₹' : 'LOSS BOOKED ₹') + Math.abs(pnl).toFixed(2) +
       ' — recorded capital now ₹' + LEDGER.capital.toFixed(2) +
       (sig.real ? ' (the real money is in your ' + EXEC.brokerLabel() + ' account).' : ' (auto-compounded). No money moved.'));
+  }
+  if (realLedgerEvent) {
+    realLedgerEvent.pnlInr = (isFinite(pnl) && pnl) ? pnl : 0;
+    realLedgerAdd(realLedgerEvent);
   }
   if (!Array.isArray(AUTO.closedTrades)) AUTO.closedTrades = [];
   AUTO.closedTrades.push({
@@ -8014,12 +8089,21 @@ async function cryptoTick() {
                 if (o.status === 'FILLED' || o.status === 'OPEN' || o.status === 'PARTIAL') {
                   sig.real.exit = { at: Date.now(), orderId: o.orderId, status: o.status, qty: o.filledQty || sellQty, avgPrice: o.avgPrice || 0 };
                   cryptoLog('CRYPTO REAL SELL ' + sig.short + ' · ' + (o.filledQty || sellQty) + ' ' + sig.short + ' on ' + o.label + ' · ' + o.status + (o.avgPrice ? ' @ ' + o.avgPrice + ' ' + o.quote : '') + ' · order ' + o.orderId + (o.status === 'OPEN' ? ' (exit limit order is open at the exchange — check it there)' : ''));
+                  realLedgerAdd({
+                    venue: 'crypto', broker: o.label || CX.exchangeLabel(), action: 'SELL', symbol: sig.short,
+                    qty: o.filledQty || sellQty, price: o.avgPrice || px, quote: o.quote || sig.real.quote || 'INR',
+                    orderId: o.orderId, status: o.status || 'UNKNOWN',
+                    reason: 'Autonomous crypto real exit · ' + why + ' · entry $' + sig.entry + ' · exit $' + (o.avgPrice || px),
+                    source: 'autonomous'
+                  });
                   closed = true;
                 } else {
                   cryptoLog('CRYPTO REAL SELL NOT FILLED ' + sig.short + ' (' + o.status + ') — will retry on the next tick.');
+                  realLedgerAdd({ venue: 'crypto', broker: CX.exchangeLabel(), action: 'SELL', symbol: sig.short, qty: sellQty, price: px, quote: sig.real.quote || 'INR', orderId: o.orderId || '', status: o.status || 'NOT_FILLED', reason: 'Real crypto SELL not filled — will retry next tick. ' + why, source: 'autonomous' });
                 }
               } catch (e) {
                 cryptoLog('CRYPTO REAL SELL FAILED ' + sig.short + ': ' + e.message + ' — will retry on the next tick.');
+                realLedgerAdd({ venue: 'crypto', broker: CX.exchangeLabel(), action: 'SELL', symbol: sig.short, qty: Number(sig.real.qty) || 0, price: px, quote: sig.real.quote || 'INR', status: 'FAILED', reason: 'Real crypto SELL failed: ' + e.message + ' — retrying next tick. ' + why, source: 'autonomous' });
               }
             } else {
               cryptoLog('CRYPTO REAL EXIT PENDING ' + sig.short + ': exchange is disconnected or AUTO REAL TRADES is off — reconnect to sell. Will retry.');
@@ -8266,6 +8350,13 @@ async function cryptoTick() {
               }
             } catch (e) { /* balance unreadable: the exchange still rejects an unfunded order */ }
             if (cashOk) {
+              /* v253 final safety re-check right before the real spot order. */
+              const rbFx = qCcy === 'INR' ? 1 : CRYPTO_USD_INR;
+              const rbG = realOrderGuard('crypto', { side: 'BUY', qty: quoteAmt, notionalInr: quoteAmt * rbFx, product: 'SPOT', orderType: 'MARKET' });
+              if (!rbG.allow) {
+                cryptoLog('CRYPTO REAL ORDER BLOCKED ' + best.short + ' — ' + rbG.reasons.join(' ') + ' — signal stays analysis only.');
+                realLedgerAdd({ venue: 'crypto', broker: CX.exchangeLabel(), action: 'BUY', symbol: best.short, qty: quoteAmt, price: best.price, quote: qCcy, status: 'BLOCKED', reason: 'Safety guard blocked the real crypto entry: ' + rbG.reasons.join(' '), source: 'autonomous' });
+              } else {
               try {
                 const o = await CX.placeOrder({ side: 'BUY', coin: best.short, quoteAmount: quoteAmt, orderType: 'MARKET' });
                 sig.real = {
@@ -8274,8 +8365,17 @@ async function cryptoTick() {
                   quote: o.quote, quoteLabel: o.quoteLabel, at: o.at
                 };
                 cryptoLog('CRYPTO REAL BUY ' + best.short + ' on ' + o.label + ' · ' + o.status + ' · ' + (o.filledQty || 0) + ' ' + best.short + (o.avgPrice ? ' @ ' + o.avgPrice + ' ' + o.quote : '') + ' · order ' + o.orderId);
+                realLedgerAdd({
+                  venue: 'crypto', broker: o.label || CX.exchangeLabel(), action: 'BUY', symbol: best.short,
+                  qty: o.filledQty || o.qty || 0, price: o.avgPrice || best.price, quote: o.quote || qCcy,
+                  orderId: o.orderId, status: o.status || 'UNKNOWN',
+                  reason: 'Autonomous crypto spot entry · ' + String(best.signal.reason || 'signal').slice(0, 160) + ' · conf ' + best.signal.conf + '% · stop $' + best.signal.stop + ' · target $' + best.signal.target,
+                  source: 'autonomous'
+                });
               } catch (e) {
                 cryptoLog('CRYPTO REAL BUY FAILED ' + best.short + ': ' + e.message + ' — signal stays analysis only.');
+                realLedgerAdd({ venue: 'crypto', broker: CX.exchangeLabel(), action: 'BUY', symbol: best.short, qty: quoteAmt, price: best.price, quote: qCcy, status: 'FAILED', reason: 'Real crypto BUY failed: ' + e.message, source: 'autonomous' });
+              }
               }
             }
           } else {
@@ -8828,9 +8928,11 @@ app.post('/api/crypto/exchange/order', async (req, res) => {
     });
     cryptoLog('CRYPTO MANUAL ' + o.side + ' ' + o.coin + ' on ' + o.label + ' · ' + o.status + ' · ' + (o.filledQty || 0) + ' ' + o.coin + (o.avgPrice ? ' @ ' + o.avgPrice + ' ' + o.quote : '') + (o.price ? ' · limit ' + o.price : '') + ' · order ' + o.orderId);
     saveCryptoAuto();
+    realLedgerAdd({ venue: 'crypto', broker: o.label || CX.exchangeLabel(), action: o.side === 'SELL' ? 'SELL' : 'BUY', symbol: o.coin || (req.body && req.body.coin) || '', qty: o.filledQty || o.qty || 0, price: o.avgPrice || o.price || 0, quote: o.quote || CX.quote(), orderId: o.orderId || '', status: o.status || 'SENT', reason: 'Manual crypto order via owner order ticket · ' + String((req.body && req.body.orderType) || 'MARKET').toUpperCase(), source: 'manual' });
     res.json({ ok: true, order: o, status: await CX.overview(false).catch(() => null) });
   } catch (e) {
     cryptoLog('CRYPTO MANUAL ORDER FAILED: ' + ((e && e.message) || 'unknown error'));
+    realLedgerAdd({ venue: 'crypto', broker: CX.exchangeLabel(), action: String((req.body && req.body.side) || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY', symbol: String((req.body && req.body.coin) || ''), qty: Number((req.body && (req.body.qty || req.body.quoteAmount)) || 0) || 0, price: Number((req.body && req.body.price) || 0) || 0, quote: CX.quote(), status: 'FAILED', reason: 'Manual crypto order failed: ' + ((e && e.message) || 'unknown error'), source: 'manual' });
     saveCryptoAuto();
     cxFail(res, e, { order: null });
   }
@@ -11112,6 +11214,108 @@ app.get('/api/autonomous/portfolio', async (req, res) => {
     });
   } catch (e) { res.status(500).json({ ok: false, error: 'Portfolio intelligence failed', detail: e.message }); }
 });
+/* ====================================================================
+   v253 REAL TRADING BRIDGE — go-live readiness, broker sync, audit ledger
+   All owner-protected under /api/autonomous/* and blocked by Auto-Safe Mode.
+   Read-only: none of these routes place, modify or cancel any order.
+   ==================================================================== */
+function rbReadinessInput() {
+  const conn = autonomConnectionInfo();
+  const now = autonomNow(conn);
+  let autoSafe = false, integrityOk = true;
+  try { autoSafe = !!(SEC && typeof SEC.tradingAllowed === 'function' && !SEC.tradingAllowed()); } catch (e) { autoSafe = false; }
+  let activeBroker = null;
+  try { const ab = conn.stocks.activeBroker || ''; activeBroker = (conn.stocks.brokers && conn.stocks.brokers[ab]) || null; } catch (e) { activeBroker = null; }
+  const stocksConn = Object.assign({}, conn.stocks, { tokenExpiresAt: Number(activeBroker && activeBroker.tokenExpiresAt) || 0 });
+  return {
+    at: now.at, minute: now.minute, cfg: AUTONOM.cfg, consent: AUTONOM.consent,
+    emergencyStop: AUTONOM.emergencyStop, autoSafe, integrityOk,
+    connections: { stocks: stocksConn, crypto: conn.crypto },
+    marketOpen: !!conn.stocks.marketOpen,
+    fundsKnown: false, fundsCash: null
+  };
+}
+app.get('/api/autonomous/readiness', (req, res) => {
+  try {
+    const input = rbReadinessInput();
+    const r = RBCORE.preflightAll(input);
+    res.json({
+      ok: true, version: RBCORE.VERSION, at: input.at,
+      stocks: r.stocks, crypto: r.crypto, summary: r.summary,
+      engineEnabled: !!AUTONOM.cfg.enabled, consent: AUTONOM.consent, emergencyStop: AUTONOM.emergencyStop, autoSafe: input.autoSafe,
+      ledger: REAL_LEDGER.stats(),
+      withdrawalPolicy: 'No withdrawal API is called anywhere. Broker API keys are trade-only (Kite/Upstox have no withdrawal endpoint here); crypto exchange keys must be created with withdrawals disabled.'
+    });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Readiness check failed', detail: e.message }); }
+});
+let rbSyncCache = { at: 0, data: null };
+function rbSettle(p, ms) {
+  return Promise.race([
+    Promise.resolve(p).then(v => ({ ok: true, v: v })).catch(e => ({ ok: false, e: e })),
+    new Promise(resolve => { const t = setTimeout(() => resolve({ ok: false, e: new Error('Broker reply timeout') }), ms || 9000); if (t.unref) t.unref(); })
+  ]);
+}
+app.get('/api/autonomous/broker-sync', async (req, res) => {
+  try {
+    const force = String(req.query.force || '') === '1';
+    if (!force && rbSyncCache.data && Date.now() - rbSyncCache.at < 15000) return res.json(rbSyncCache.data);
+    const conn = autonomConnectionInfo();
+    const engineReal = (Array.isArray(AUTO.positions) ? AUTO.positions : []).filter(p => p && p.real).map(p => ({
+      symbol: (p.real && p.real.tradingsymbol) || p.symbol,
+      exchange: (p.real && p.real.opt) ? 'NFO' : p.exchange,
+      side: p.side === 'SHORT' ? 'SHORT' : 'LONG',
+      qty: Number(p.qty) || 0, entry: Number(p.entry) || 0,
+      stop: Number(p.stop) || 0, target: Number(p.t2) || Number(p.t1) || 0,
+      orderId: (p.real && p.real.entryOrderId) || '', slOrderId: (p.real && p.real.slOrderId) || ''
+    }));
+    const out = {
+      ok: true, at: Date.now(), connected: !!conn.stocks.connected,
+      broker: conn.stocks.brokerLabel || '', brokerKey: conn.stocks.broker || '', mode: conn.stocks.mode || 'signal',
+      engineReal: engineReal, brokerPositions: [], brokerOrders: [], brokerHoldings: 0, funds: null,
+      reconcile: RBCORE.reconcile(engineReal, []), errors: [],
+      crypto: {
+        connected: !!conn.crypto.connected, autoReal: !!conn.crypto.autoReal, exchange: conn.crypto.exchangeLabel || '',
+        open: CRYPTO_AUTO.open ? {
+          short: CRYPTO_AUTO.open.short, real: !!CRYPTO_AUTO.open.real, entry: Number(CRYPTO_AUTO.open.entry) || 0,
+          qty: Number((CRYPTO_AUTO.open.real && CRYPTO_AUTO.open.real.qty) || 0) || 0,
+          orderId: (CRYPTO_AUTO.open.real && CRYPTO_AUTO.open.real.orderId) || '',
+          exitPending: !!CRYPTO_AUTO.open.exitPending
+        } : null
+      }
+    };
+    if (conn.stocks.connected) {
+      const brokerName = (() => { try { return EXEC.activeName(); } catch (e) { return ''; } })();
+      const rs = await Promise.all([
+        rbSettle(EXEC.positions(), 9000),
+        rbSettle(EXEC.orders(), 9000),
+        rbSettle(EXEC.funds(), 9000),
+        rbSettle(EXEC.holdings(), 9000)
+      ]);
+      const posR = rs[0], ordR = rs[1], fundR = rs[2], holdR = rs[3];
+      if (posR.ok) {
+        out.brokerPositions = RBCORE.normalizeBrokerPositions(posR.v, brokerName);
+      } else if (posR.e) { out.errors.push('Positions: ' + (posR.e.message || posR.e)); }
+      if (ordR.ok) {
+        out.brokerOrders = RBCORE.normalizeBrokerOrders(ordR.v, brokerName).slice(0, 25);
+      } else if (ordR.e) { out.errors.push('Orders: ' + (ordR.e.message || ordR.e)); }
+      if (fundR.ok && fundR.v) { out.funds = { cash: Number(fundR.v.cash) || 0, net: Number(fundR.v.net != null ? fundR.v.net : fundR.v.liveBalance) || 0, utilised: Number(fundR.v.utilised) || 0 }; }
+      else if (fundR.e) { out.errors.push('Funds: ' + (fundR.e.message || fundR.e)); }
+      if (holdR.ok && Array.isArray(holdR.v)) out.brokerHoldings = holdR.v.length;
+      else if (holdR.e) { out.errors.push('Holdings: ' + (holdR.e.message || holdR.e)); }
+      out.reconcile = RBCORE.reconcile(engineReal, out.brokerPositions);
+      if (out.errors.length) out.ok = out.reconcile.ok !== false;
+    }
+    rbSyncCache = { at: Date.now(), data: out };
+    res.json(out);
+  } catch (e) { res.status(500).json({ ok: false, error: 'Broker sync failed', detail: e.message }); }
+});
+app.get('/api/autonomous/real-ledger', (req, res) => {
+  try {
+    const lim = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+    res.json({ ok: true, at: Date.now(), stats: REAL_LEDGER.stats(), items: REAL_LEDGER.list(lim) });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Real-order ledger unavailable', detail: e.message }); }
+});
+
 const GP_TIMER = setInterval(() => { globalPaperTick(false).catch(() => {}); }, 30 * 60 * 1000);
 if (GP_TIMER.unref) GP_TIMER.unref();
 
