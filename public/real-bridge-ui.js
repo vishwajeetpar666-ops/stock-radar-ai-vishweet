@@ -208,6 +208,10 @@
     var anyBlocked = sum.stocksMode === 'blocked' || sum.cryptoMode === 'blocked';
     var head = anyLive ? { cls: 'rb-live', text: 'LIVE · ORDERS ARMED' } : anyArmed ? { cls: 'rb-armed', text: 'ARMED · WAITING WINDOW' } : anyBlocked ? { cls: 'rb-block', text: 'CHECKLIST INCOMPLETE' } : { cls: 'rb-paper', text: 'PAPER MODE' };
     var led = d.ledger || { stats: r.ledger || {}, items: [] };
+    var w = r.watch || {};
+    var watchLine = '🛡 Drift watchdog: every ' + n(w.everyMin || 5) + ' min · scans ' + n(w.scans) + ' · alerts ' + n(w.alerts) +
+      ' · last scan ' + (w.at ? clock(w.at) : 'not yet') +
+      (w.last && w.last.counts ? ' · engine ' + n(w.last.counts.engine) + ' vs broker ' + n(w.last.counts.broker) : '');
     return '<div class="rb-h"><b>🔌 Real Trading Bridge</b>' +
         '<span class="rb-badge">GO-LIVE · READINESS · BROKER SYNC</span>' +
         '<span class="rb-pill ' + head.cls + '">' + head.text + '</span>' +
@@ -215,6 +219,7 @@
         '<button class="rb-btn" type="button" data-rb-act="sync">⇄ Sync broker</button>' +
       '</div>' +
       '<div class="rb-sub">Exactly what stands between you and real orders on your own broker / exchange account — checked live against server-side safety gates. Read-only panel: it never places or cancels orders.</div>' +
+      '<div class="rb-sub" style="margin-top:3px;color:#f0c14b;">' + esc(watchLine) + '</div>' +
       '<div class="rb-msg" id="rbMsg"></div>' +
       '<div class="rb-grid2">' +
         preflightHTML(r.stocks, 'Stocks · Kite / Upstox', '🇮🇳') +
