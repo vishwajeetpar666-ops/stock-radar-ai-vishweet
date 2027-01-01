@@ -8,7 +8,7 @@ const S = {
   secTf: 'd1', secPerf: null, secPerfTime: 0, secBaseMeta: '', secOpen: new Set(),
   spSym: '', spEx: 'NSE', spChart: null, spRO: null, spLockY: 0, spFrom: null, idxKey: '',
   spTf: '1d', spNav: null, optEx: 'NSE', optChain: null,
-  indOn: new Set(['vw', 'ema20', 'ema50', 'rsi', 'desk']),
+  indOn: new Set(['vw', 'ema20', 'ema50', 'rsi', 'desk', 'vol', '_v2']),
   cache: new Map(), vwSeries: null, vwMarkers: [], candleSeries: null, lastCandle: null, liveTimer: null,
   dtCharts: [], liveRecoverAt: 0, prefetching: new Set(), chartRetryAt: 0, fullPrev: null,
   stream: null, streamOk: false, streamErr: 0, liveKey: null, tickCount: 0, priceLine: null, live: null, lastTickAt: 0, polling: false, chartTf: '',
@@ -257,7 +257,11 @@ function loadSettings() {
   } catch (e) { /* defaults */ }
   try {
     const ind = JSON.parse(localStorage.getItem('sr-ind') || 'null');
-    if (Array.isArray(ind)) S.indOn = new Set(ind);
+    if (Array.isArray(ind)) {
+      S.indOn = new Set(ind);
+      /* v250: existing users get the new volume overlay once; _v2 remembers they saw it */
+      if (!S.indOn.has('_v2')) { S.indOn.add('vol'); S.indOn.add('_v2'); }
+    }
   } catch (e) { /* defaults */ }
   applySettings();
   document.querySelectorAll('#indToggles button').forEach(b => b.classList.toggle('on', S.indOn.has(b.dataset.ind)));
@@ -569,11 +573,16 @@ function applyTickCandle(d) {
     if (S.lastCandle && c.time < S.lastCandle.time) c = { ...c, time: S.lastCandle.time };
     S.lastCandle = c;
     try { cs.update(c); } catch (e) { /* chart gone / not ready */ }
+    try {
+      if (S.volSeries && isFinite(Number(c.volume))) {
+        S.volSeries.update({ time: c.time, value: Number(c.volume), color: c.close >= c.open ? 'rgba(14,203,129,.38)' : 'rgba(246,70,93,.38)' });
+      }
+    } catch (e) { /* volume overlay gone */ }
   };
 
   if (!last) {
     // tick timeframe: the first live candle is still forming
-    push({ time: ts, open: price, high: price, low: price, close: price });
+    push({ time: ts, open: price, high: price, low: price, close: price, volume: 0 });
     S.liveKey = bucketKeyOf(ts, meta);
     updatePriceLine(price);
     return;
@@ -583,7 +592,7 @@ function applyTickCandle(d) {
     S.tickCount = (S.tickCount || 0) + 1;
     if (S.tickCount >= meta.n) {
       S.tickCount = 0;
-      push({ time: Math.max(last.time + 1, ts), open: price, high: price, low: price, close: price });
+      push({ time: Math.max(last.time + 1, ts), open: price, high: price, low: price, close: price, volume: 0 });
       S.liveKey = null;
     } else {
       push({ ...last, close: price, high: Math.max(last.high, price), low: Math.min(last.low, price) });
@@ -603,7 +612,7 @@ function applyTickCandle(d) {
     if (meta.kind === 'day') t = Math.max(last.time + 86400, ts);
     else if (meta.kind === 'week' || meta.kind === 'month') t = Math.max(last.time + 86400, ts);
     else t = Math.max(last.time + 1, ts);
-    push({ time: t, open: price, high: price, low: price, close: price });
+    push({ time: t, open: price, high: price, low: price, close: price, volume: 0 });
   }
   updatePriceLine(price);
 }
@@ -1499,7 +1508,7 @@ function clearCharts() {
   S.charts.forEach(c => { if (!keep.has(c)) { try { c.remove(); } catch (e) { /* gone */ } } });
   S.charts = (S.charts || []).filter(c => keep.has(c));
   S.subCharts = {};
-  S.vwSeries = null; S.candleSeries = null; S.lastCandle = null; S.priceLine = null; S.liveKey = null; S.tickCount = 0;
+  S.vwSeries = null; S.volSeries = null; S.candleSeries = null; S.lastCandle = null; S.priceLine = null; S.liveKey = null; S.tickCount = 0;
 }
 
 /* Give LightweightCharts only clean, time-ascending data.
@@ -1514,7 +1523,10 @@ function cleanCandles(arr) {
     if (!isFinite(t) || t <= last) continue;
     if (!isFinite(o) || !isFinite(h) || !isFinite(l) || !isFinite(cl)) continue;
     if (o <= 0 || cl <= 0) continue;
-    out.push({ time: t, open: o, high: Math.max(h, o, cl), low: Math.min(l, o, cl), close: cl });
+    const vol = Number(c.volume);
+    const bar = { time: t, open: o, high: Math.max(h, o, cl), low: Math.min(l, o, cl), close: cl };
+    if (isFinite(vol) && vol >= 0) bar.volume = vol;
+    out.push(bar);
     last = t;
   }
   return out;
@@ -1614,6 +1626,24 @@ function renderChart() {
     S.chart = c1;
     const cs = c1.addCandlestickSeries({ upColor: '#1e7a40', downColor: '#b03030', borderUpColor: '#1e7a40', borderDownColor: '#b03030', wickUpColor: '#1e7a40', wickDownColor: '#b03030' });
     if (candles.length) cs.setData(candles);
+    // v250 volume histogram overlay — own price scale, drawn in the bottom band
+    S.volSeries = null;
+    try {
+      if (typeof c1.addHistogramSeries === 'function') {
+        const vdata = candles.filter(c => c.volume != null).map(c => ({
+          time: c.time, value: c.volume,
+          color: c.close >= c.open ? 'rgba(14,203,129,.38)' : 'rgba(246,70,93,.38)'
+        }));
+        if (vdata.length) {
+          const vs = c1.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'vol', lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
+          vs.setData(vdata);
+          try { c1.priceScale('vol').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } }); } catch (e2) { /* overlay scale */ }
+          try { c1.priceScale('right').applyOptions({ scaleMargins: { top: 0.06, bottom: 0.2 } }); } catch (e2) { /* older lib */ }
+          S.volSeries = vs;
+          S.chartSeries.vol = vs;
+        }
+      }
+    } catch (e) { console.warn('volume overlay failed:', e && e.message); }
     // Vishwajeet buy/sell markers
     S.candleSeries = cs;
     S.lastCandle = candles.length ? { ...candles[candles.length - 1] } : null;
