@@ -25,6 +25,7 @@
     });
   }
   function fp(v, d) { var n = Number(v); if (!isFinite(n)) return '—'; return n.toFixed(d == null ? 2 : d); }
+  function sg(v, d) { var n = Number(v); if (!isFinite(n)) return '—'; return (n > 0 ? '+' : '') + n.toFixed(d == null ? 2 : d); }
   function fm(v) {
     var n = Number(v); if (!isFinite(n)) return '—';
     var neg = n < 0, a = Math.abs(n);
@@ -215,7 +216,7 @@
   }
   function btSeg(label, seg) {
     if (!seg) return '';
-    return '<div class="cb-bt-seg"><b>' + label + '</b><span>' + seg.count + ' trades · ' + fmtNum(seg.winRate, 0) + '% win</span>' +
+    return '<div class="cb-bt-seg"><b>' + label + '</b><span>' + seg.count + ' trades · ' + fp(seg.winRate, 0) + '% win</span>' +
       '<span style="color:' + (seg.expectancyR >= 0 ? 'var(--grn)' : 'var(--red)') + ';">' + sg(seg.expectancyR, 2) + 'R/trade</span>' +
       '<span>Σ ' + sg(seg.totalR, 1) + 'R</span></div>';
   }
@@ -224,17 +225,17 @@
     var a = bt.all;
     var col = a.totalR >= 0 ? 'var(--grn)' : 'var(--red)';
     var recent = (a.trades || []).slice(-6).reverse().map(function (t) {
-      return '<tr><td>' + esc(t.side) + '</td><td>' + fmtNum(t.entry, 2) + '</td><td>' + fmtNum(t.exit, 2) + '</td>' +
+      return '<tr><td>' + esc(t.side) + '</td><td>' + fp(t.entry, 2) + '</td><td>' + fp(t.exit, 2) + '</td>' +
         '<td style="color:' + (t.r >= 0 ? 'var(--grn)' : 'var(--red)') + ';"><b>' + sg(t.r, 2) + 'R</b></td><td>' + esc(t.reason) + '</td><td>' + t.bars + 'b</td></tr>';
     }).join('');
     return '<div class="cb-card cb-bt"><div class="cb-card-h">📈 Brain strategy backtest <small>fixed rules · next-bar / limit-fill · costs included · no optimisation</small></div>' +
       '<div class="cb-bt-kpis">' +
         '<div><small>Total</small><b style="color:' + col + ';">' + sg(a.totalR, 1) + 'R</b></div>' +
         '<div><small>Expectancy</small><b>' + sg(a.expectancyR, 2) + 'R</b></div>' +
-        '<div><small>Win rate</small><b>' + fmtNum(a.winRate, 0) + '%</b></div>' +
+        '<div><small>Win rate</small><b>' + fp(a.winRate, 0) + '%</b></div>' +
         '<div><small>Trades</small><b>' + a.count + '</b></div>' +
-        '<div><small>Profit factor</small><b>' + fmtNum(a.profitFactor, 2) + '</b></div>' +
-        '<div><small>Max DD</small><b style="color:var(--red);">' + fmtNum(a.maxDrawdownR, 1) + 'R</b></div>' +
+        '<div><small>Profit factor</small><b>' + fp(a.profitFactor, 2) + '</b></div>' +
+        '<div><small>Max DD</small><b style="color:var(--red);">' + fp(a.maxDrawdownR, 1) + 'R</b></div>' +
       '</div>' +
       btSpark(a.equity) +
       '<div class="cb-bt-segs">' + btSeg('In-sample 60%', bt.inSample) + btSeg('Out-of-sample 40%', bt.outSample) + '</div>' +
