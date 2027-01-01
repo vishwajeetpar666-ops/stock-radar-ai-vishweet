@@ -203,19 +203,41 @@
           var riskDist = Math.abs(fill - sig.stop);
           if (riskDist > 0) {
             var riskUsd = st.equityUsd * cfg.riskPct / 100;
-            var riskQuote = riskUsd / meta.usdFactor;
-            var qty = riskQuote / riskDist;
-            var costQuote = qty * fill * cfg.costPct;
-            var p = {
-              id: meta.id, market: meta.market, symbol: meta.yahoo, label: meta.label,
-              side: sig.side, qty: rnd(qty, 6), entry: rnd(fill, meta.decimals),
-              stop: sig.stop, target: sig.target, riskDist: rnd(riskDist, 6),
-              score: sig.score, reason: sig.reason, openedAt: now, entryBarTime: barKey,
-              barsHeld: 0, costQuote: rnd(costQuote, 4), last: rnd(fill, meta.decimals)
-            };
-            st.positions[meta.id] = p;
-            st.tradesToday++;
-            addEvent(st, 'OPEN', meta.id, sig.side + ' ' + meta.label + ' @ ' + p.entry + ' · ' + sig.reason, { side: sig.side, score: sig.score });
+            var riskMult = 1, reviewed = false, reviewRejected = false;
+            /* optional Portfolio Brain hook: can block or trim risk (never increase it) */
+            if (typeof opts.portfolioReview === 'function') {
+              var rev = null;
+              try {
+                rev = opts.portfolioReview({
+                  id: meta.id, market: meta.market, symbol: meta.yahoo, side: sig.side,
+                  riskUsd: riskUsd, price: fill, stop: sig.stop, target: sig.target, score: sig.score
+                }, st);
+              } catch (e) { rev = null; }
+              if (rev && rev.allow === false) {
+                reviewRejected = true;
+                addEvent(st, 'SKIP', meta.id, sig.side + ' ' + meta.label + ' skipped by Portfolio Brain · ' + String((rev.reasons && rev.reasons[0]) || 'risk budget'));
+              } else if (rev && isFinite(Number(rev.riskMultiplier))) {
+                riskMult = Math.max(0.1, Math.min(1, Number(rev.riskMultiplier)));
+                reviewed = true;
+              }
+            }
+            if (!reviewRejected) {
+              var riskUsdFinal = riskUsd * riskMult;
+              var riskQuote = riskUsdFinal / meta.usdFactor;
+              var qty = riskQuote / riskDist;
+              var costQuote = qty * fill * cfg.costPct;
+              var p = {
+                id: meta.id, market: meta.market, symbol: meta.yahoo, label: meta.label,
+                side: sig.side, qty: rnd(qty, 6), entry: rnd(fill, meta.decimals),
+                stop: sig.stop, target: sig.target, riskDist: rnd(riskDist, 6),
+                score: sig.score, reason: sig.reason, openedAt: now, entryBarTime: barKey,
+                barsHeld: 0, costQuote: rnd(costQuote, 4), last: rnd(fill, meta.decimals),
+                riskMult: reviewed ? rnd(riskMult, 2) : 1
+              };
+              st.positions[meta.id] = p;
+              st.tradesToday++;
+              addEvent(st, 'OPEN', meta.id, sig.side + ' ' + meta.label + ' @ ' + p.entry + ' · ' + sig.reason + (riskMult < 1 ? ' · risk ×' + p.riskMult : ''), { side: sig.side, score: sig.score, riskMult: p.riskMult });
+            }
           }
         }
       }
