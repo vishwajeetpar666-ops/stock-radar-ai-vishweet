@@ -10930,6 +10930,7 @@ function gpPublic() {
     positions: Object.values(GP_STATE.positions),
     closed: (GP_STATE.closed || []).slice(0, 12),
     events: (GP_STATE.events || []).slice(0, 8),
+    equityCurve: (GP_STATE.equityCurve || []).slice(-120),
     universe: GP_CORE.UNIVERSE.map(u => ({ id: u.id, market: u.market, label: u.label, yahoo: u.yahoo, decimals: u.decimals }))
   };
 }
