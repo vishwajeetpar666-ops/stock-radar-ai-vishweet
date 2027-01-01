@@ -25,7 +25,7 @@ const CAL = require('./market-calendar');
 
 const BROKERS = { kite: KITE, upstox: UPSTOX };
 const LABELS = { kite: 'Kite', upstox: 'Upstox' };
-const ACTIVE_FILE = path.join(__dirname, 'data', 'broker.json');
+const ACTIVE_FILE = process.env.BROKER_ACTIVE_FILE || path.join(__dirname, 'data', 'broker.json');
 const activeCfg = { active: 'kite' };
 
 function loadActive() {
