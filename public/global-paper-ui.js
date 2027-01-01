@@ -64,9 +64,29 @@
     return '<div class="gp-kpi"><small>' + label + '</small><b class="' + (cls || '') + '">' + value + '</b></div>';
   }
 
+  function spark(curve, startEq) {
+    var pts = (Array.isArray(curve) ? curve : []).map(function (p) { return n(p && p.equity); }).filter(function (v) { return v > 0; });
+    if (pts.length < 2) return '';
+    var w = 560, h = 58, pad = 4;
+    var mn = Math.min.apply(null, pts), mx = Math.max.apply(null, pts);
+    if (mx - mn < 1e-6) { mx += 1; mn -= 1; }
+    var poly = pts.map(function (v, i) {
+      var x = pad + (w - pad * 2) * (i / (pts.length - 1));
+      var y = h - pad - (h - pad * 2) * ((v - mn) / (mx - mn));
+      return x.toFixed(1) + ',' + y.toFixed(1);
+    }).join(' ');
+    var up = pts[pts.length - 1] >= (startEq || pts[0]);
+    var col = up ? '#0ecb81' : '#ff6b7d';
+    return '<div class="gp-card" style="margin-bottom:10px;"><h4>Paper equity curve · ' + pts.length + ' points</h4>' +
+      '<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" style="width:100%;height:58px;display:block;">' +
+      '<polyline points="' + poly + '" fill="none" stroke="' + col + '" stroke-width="2" stroke-linejoin="round"/></svg>' +
+      '<div style="display:flex;justify-content:space-between;font-size:9px;color:#8b96b8;"><span>low ' + money(mn) + '</span><span>high ' + money(mx) + '</span></div></div>';
+  }
+
   function cardHTML(d) {
     if (!d || !d.ok) return '<div class="gp-wrap"><div class="gp-h"><b>🌍 Global Markets Paper Sleeve</b></div><div class="gp-msg">Global paper engine unavailable.</div></div>';
     var m = d.metrics || {}, pos = d.positions || [], closed = d.closed || [], ev = d.events || [], uni = d.universe || [];
+    var curve = Array.isArray(d.equityCurve) ? d.equityCurve : [];
     var openIds = {}; pos.forEach(function (p) { openIds[p.id] = p.side; });
     var kpis =
       kpi('Paper Equity', money(m.equityUsd)) +
@@ -118,6 +138,7 @@
       '<div class="gp-sub">Forex · Commodities · Indices — real Yahoo daily prices, same capital-first risk math, simulated fills only. This is research, not a broker connection.</div>' +
       '<div class="gp-msg" id="gpMsg"></div>' +
       '<div class="gp-kpis">' + kpis + '</div>' +
+      spark(curve, m.equityUsd - (m.totalPnlUsd || 0)) +
       '<div class="gp-grid">' +
         '<div class="gp-card"><h4>Open paper positions</h4><div class="gp-scroll"><table class="gp-tbl"><tr><th>Instrument</th><th>Side</th><th>Qty</th><th>Entry</th><th>Stop</th><th>Target</th><th>Last</th><th>Age</th></tr>' + posRows + '</table></div></div>' +
         '<div class="gp-card"><h4>Recent closed trades</h4><div class="gp-scroll"><table class="gp-tbl"><tr><th>Instrument</th><th>Side</th><th>Entry→Exit</th><th>R</th><th>P&amp;L</th><th>Exit</th></tr>' + closedRows + '</table></div></div>' +
