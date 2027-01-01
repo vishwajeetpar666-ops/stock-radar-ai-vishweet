@@ -190,7 +190,7 @@
 <script>
 (function () {
   var BOARD = 'https://ntfy.sh/stockradar-vishwajeet-live-9f3k2/json?poll=1&since=3h';
-  var FIXED = ['https://stock-radar-k887.onrender.com', 'https://stock-radar-ai-vishweet-production.up.railway.app'];
+  var FIXED = ['https://stock-radar-ai-vishweet-production.up.railway.app', 'https://stock-radar-k887.onrender.com'];
   var KEY = 'sr_live_v1';
   var msg = document.getElementById('msg');
   var bar = document.getElementById('bar');
@@ -318,18 +318,26 @@
      In this mode the portal never auto-redirects. */
   var STATUS_MODE = /[?&]status=1\b/.test(location.search) || location.hash === '#status';
   var psStarted = false;
+  function psVer(u) {
+    return fetch(u.replace(/\/+$/, '') + '/sw.js?z=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (t) { var m = String(t).match(/VERSION\s*=\s*['"]stockradar-v?(\d+)['"]/); return m ? Number(m[1]) : 0; })
+      .catch(function () { return 0; });
+  }
   function psProbe(u) {
     return new Promise(function (resolve) {
       var ctl = new AbortController();
       var done = false;
-      var to = setTimeout(function () { if (!done) { done = true; try { ctl.abort(); } catch (e) {} resolve({ healthy: false, status: 0, ms: 8000, error: 'timeout' }); } }, 8000);
+      var to = setTimeout(function () { if (!done) { done = true; try { ctl.abort(); } catch (e) {} resolve({ healthy: false, status: 0, ms: 8000, error: 'timeout', ver: 0 }); } }, 8000);
       var t0 = Date.now();
       fetch(u.replace(/\/+$/, '') + '/api/health?z=' + Date.now(), { signal: ctl.signal, cache: 'no-store' })
         .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) {
           if (done) return; done = true; clearTimeout(to);
-          resolve({ healthy: !!(r.ok && j && j.ok), status: r.status, ms: Date.now() - t0, up: j && j.uptimeSec });
+          var base = { healthy: !!(r.ok && j && j.ok), status: r.status, ms: Date.now() - t0, up: j && j.uptimeSec, ver: 0 };
+          if (base.healthy) { psVer(u).then(function (v) { base.ver = v; resolve(base); }); }
+          else resolve(base);
         }); })
-        .catch(function (e) { if (done) return; done = true; clearTimeout(to); resolve({ healthy: false, status: 0, ms: Date.now() - t0, error: String(e.message || e).slice(0, 80) }); });
+        .catch(function (e) { if (done) return; done = true; clearTimeout(to); resolve({ healthy: false, status: 0, ms: Date.now() - t0, error: String(e.message || e).slice(0, 80), ver: 0 }); });
     });
   }
   function psEscape(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -348,22 +356,30 @@
       if (c && c.url && urls.indexOf(c.url) < 0) urls.push(c.url);
     } catch (e) {}
     function paint(rows) {
-      var firstOk = '';
-      list.innerHTML = rows.map(function (row, i) {
+      var maxVer = 0;
+      rows.forEach(function (row) { if (row.r && row.r.healthy && row.r.ver > maxVer) maxVer = row.r.ver; });
+      var firstOk = '', firstCurrent = '';
+      var html = rows.map(function (row, i) {
         var u = row.u, r = row.r;
         if (r && r.healthy && !firstOk) firstOk = u;
+        var outdated = !!(r && r.healthy && r.ver && maxVer && r.ver < maxVer);
+        if (r && r.healthy && !outdated && !firstCurrent) firstCurrent = u;
         var cls = !r ? 'wait' : (r.healthy ? 'ok' : 'bad');
         var stat = !r ? 'probing…' : r.healthy
-          ? ('healthy · HTTP ' + r.status + ' · ' + r.ms + 'ms' + (r.up ? ' · up ' + Math.round(r.up / 60) + 'm' : ''))
+          ? ('healthy · HTTP ' + r.status + ' · ' + r.ms + 'ms' + (r.up ? ' · up ' + Math.round(r.up / 60) + 'm' : '') + (r.ver ? ' · build v' + r.ver : '') + (outdated ? ' · ⚠ older build' : ''))
           : ('unreachable' + (r.status ? ' · HTTP ' + r.status : '') + (r.error ? ' · ' + psEscape(r.error) : ''));
         var label = FIXED.indexOf(u) >= 0 ? 'Known cloud deployment' : 'Saved / mirror endpoint';
+        var badge = u === FIXED[0] ? '<span class="ps-badge">PRIMARY</span>' : '';
+        if (outdated) badge += '<span class="ps-badge" style="color:#f59e0b;border-color:rgba(245,158,11,.55)">OUTDATED BUILD</span>';
         return '<div class="ps-ep"><span class="ps-dot ' + cls + '"></span>' +
-          '<div class="ps-meta"><div class="ps-name">' + label + (u === FIXED[1] ? '<span class="ps-badge">PRIMARY</span>' : '') + '</div>' +
-          '<div class="ps-url">' + psEscape(u) + '</div><div class="ps-stat">' + stat + '</div></div>' +
+          '<div class="ps-meta"><div class="ps-name">' + label + badge + '</div>' +
+          '<div class="ps-url">' + psEscape(u) + '</div><div class="ps-stat"' + (outdated ? ' style="color:#f59e0b"' : '') + '>' + stat + '</div></div>' +
           (r && r.healthy ? '<a class="btn ps-open" href="' + psEscape(u) + '/" rel="noopener">Open →</a>' : '') +
           '</div>';
       }).join('');
-      if (firstOk && enter) { enter.href = firstOk + '/'; enter.style.display = 'inline-block'; }
+      list.innerHTML = html;
+      var target = firstCurrent || firstOk;
+      if (target && enter) { enter.href = target + '/'; enter.style.display = 'inline-block'; }
     }
     function run() {
       var rows = urls.map(function (u) { return { u: u, r: null }; });
