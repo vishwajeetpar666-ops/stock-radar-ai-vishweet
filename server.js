@@ -35,6 +35,9 @@ const FUNDAMENTALS = require('./libdata/fundamentals');
    guard re-checked right before an autonomous entry order leaves the app. */
 const RBCORE = require('./public/real-bridge.js');
 const REAL_LEDGER = require('./real-ledger');
+/* v255 PERMANENT CLOUD / DR: encrypted backups, offsite replication,
+   restore + disaster drills (owner routes under /api/autonomous/dr). */
+const CLOUD_DR = require('./cloud-dr');
 function realLedgerAdd(e) { try { return REAL_LEDGER.record(e); } catch (err) { return null; } }
 /* v254: repeated failures from a retry loop (e.g. exit retried every tick while
    the exchange is down) must not flood the 500-row audit ledger. First failure
@@ -11414,6 +11417,68 @@ app.get('/api/autonomous/real-ledger', (req, res) => {
     res.json({ ok: true, at: Date.now(), stats: REAL_LEDGER.stats(), items: REAL_LEDGER.list(lim) });
   } catch (e) { res.status(500).json({ ok: false, error: 'Real-order ledger unavailable', detail: e.message }); }
 });
+
+/* ====================================================================
+   v255 PERMANENT CLOUD / DISASTER RECOVERY
+   Owner-protected under /api/autonomous/* (also blocked by Auto-Safe).
+   These routes manage encrypted backups, offsite replication, restore
+   and DR drills. Restore requires an explicit confirmation string.
+   ==================================================================== */
+app.get('/api/autonomous/dr/status', (req, res) => {
+  try { res.json(CLOUD_DR.status(true)); }
+  catch (e) { res.status(500).json({ ok: false, error: 'DR status unavailable', detail: e.message }); }
+});
+app.get('/api/autonomous/dr/backups', (req, res) => {
+  try { res.json({ ok: true, items: CLOUD_DR.listBackups() }); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Backup list unavailable', detail: e.message }); }
+});
+app.post('/api/autonomous/dr/backup', async (req, res) => {
+  try {
+    const push = !(req.body && req.body.push === false);
+    const meta = await CLOUD_DR.createBackup({ reason: 'owner-manual', push });
+    try { autonomJournal({ kind: 'control', action: 'DR BACKUP', title: 'Owner created an encrypted DR backup', reason: 'Backup ' + meta.id + ' (' + meta.files + ' files)' + (meta.push ? ' · offsite: ' + JSON.stringify(meta.push).slice(0, 180) : ' · local only') }); } catch (e) {}
+    res.json({ ok: true, backup: meta, status: CLOUD_DR.status(false) });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Backup failed', detail: e.message }); }
+});
+app.get('/api/autonomous/dr/download', (req, res) => {
+  try {
+    const id = String(req.query.id || '');
+    if (!/^backup-[\w.-]{1,80}$/.test(id)) return res.status(400).json({ ok: false, error: 'Invalid backup id' });
+    const file = CLOUD_DR.BACKUP_DIR + require('path').sep + id + '.drb';
+    if (!require('fs').existsSync(file)) return res.status(404).json({ ok: false, error: 'Backup not found' });
+    res.download(file, id + '.drb');
+  } catch (e) { res.status(500).json({ ok: false, error: 'Download failed', detail: e.message }); }
+});
+app.post('/api/autonomous/dr/restore', (req, res) => {
+  try {
+    const b = req.body || {};
+    if (b.confirm !== 'RESTORE') return res.status(400).json({ ok: false, error: 'Send confirm:"RESTORE" to overwrite current data from a backup.' });
+    const id = String(b.id || '');
+    const out = CLOUD_DR.restoreBackup(id);
+    try { autonomJournal({ kind: 'risk', action: 'DR RESTORE', title: 'Owner restored data from encrypted backup', reason: 'Restored ' + out.count + ' files from ' + id + (out.safetyBackup ? ' · safety snapshot ' + out.safetyBackup : '') }); } catch (e) {}
+    res.json({ ok: true, restore: out });
+  } catch (e) { res.status(400).json({ ok: false, error: 'Restore failed', detail: e.message }); }
+});
+app.post('/api/autonomous/dr/drill', async (req, res) => {
+  try {
+    const report = await CLOUD_DR.runDrill({});
+    try { autonomJournal({ kind: 'risk', action: 'DR DRILL', title: report.ok ? 'Disaster-recovery drill PASSED' : 'Disaster-recovery drill FAILED', reason: 'Backup/restore ' + (report.backupRestore && report.backupRestore.ok ? 'ok' : 'FAIL') + ' · tamper ' + (report.tamperDetection && report.tamperDetection.ok ? 'ok' : 'FAIL') + ' · traversal ' + (report.pathTraversal && report.pathTraversal.ok ? 'ok' : 'FAIL') + ' · endpoints ' + report.endpointsHealthy + '/' + report.endpointsTotal }); } catch (e) {}
+    res.json({ ok: true, report });
+  } catch (e) { res.status(500).json({ ok: false, error: 'DR drill failed', detail: e.message }); }
+});
+app.get('/api/autonomous/dr/report', (req, res) => {
+  try { res.json({ ok: true, report: CLOUD_DR.readReport() }); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Report unavailable', detail: e.message }); }
+});
+/* Scheduled encrypted backups: every 6 h (offsite push best-effort) and a
+   local-only safety snapshot 90 s after boot. Timers never keep the
+   process alive and backup errors never break the app. */
+try {
+  const DR_TIMER = setInterval(() => { CLOUD_DR.createBackup({ reason: 'scheduled' }).catch(() => {}); }, 6 * 60 * 60 * 1000);
+  if (DR_TIMER.unref) DR_TIMER.unref();
+  const DR_BOOT = setTimeout(() => { CLOUD_DR.createBackup({ reason: 'boot-snapshot', push: false }).catch(() => {}); }, 90 * 1000);
+  if (DR_BOOT.unref) DR_BOOT.unref();
+} catch (e) { /* DR scheduling must never break boot */ }
 
 const GP_TIMER = setInterval(() => { globalPaperTick(false).catch(() => {}); }, 30 * 60 * 1000);
 if (GP_TIMER.unref) GP_TIMER.unref();
