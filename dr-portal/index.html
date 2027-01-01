@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>STOCK RADAR AI — Permanent Access &amp; Failover Portal</title>
+<meta name="description" content="Independent access portal for Stock Radar AI. Health-checks every cloud endpoint and opens a healthy one.">
+<style>
+  :root{--bg:#070b14;--card:#0e1626;--line:#1e2c47;--tx:#e8eefc;--mut:#8ea2c8;--ok:#22c55e;--bad:#ef4444;--warn:#f59e0b;--acc:#38bdf8;--gold:#f0c14b}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Segoe UI,system-ui,-apple-system,Roboto,Arial,sans-serif;background:radial-gradient(1200px 600px at 70% -10%,#12233f 0%,var(--bg) 55%);color:var(--tx);min-height:100vh}
+  .wrap{max-width:980px;margin:0 auto;padding:28px 18px 60px}
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+  .logo{width:46px;height:46px;border-radius:13px;background:linear-gradient(135deg,#0ea5e9,#6366f1);display:grid;place-items:center;font-size:24px;box-shadow:0 8px 30px rgba(56,189,248,.35)}
+  h1{font-size:21px;margin:0;letter-spacing:.3px}
+  .sub{color:var(--mut);font-size:12.5px;margin-top:3px}
+  .pill{margin-left:auto;font-size:11px;color:var(--mut);border:1px solid var(--line);padding:6px 10px;border-radius:999px;background:#0b1322}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin:18px 0}
+  .card{background:linear-gradient(180deg,rgba(255,255,255,.02),rgba(255,255,255,0)) ,var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut);margin:0 0 12px}
+  .ep{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--line);border-radius:12px;margin-bottom:10px;background:#0b1322;transition:border-color .2s,transform .15s}
+  .ep:hover{border-color:#33507f;transform:translateY(-1px)}
+  .dot{width:11px;height:11px;border-radius:50%;background:#475569;flex:0 0 auto;box-shadow:0 0 0 4px rgba(148,163,184,.12)}
+  .dot.ok{background:var(--ok);box-shadow:0 0 0 4px rgba(34,197,94,.15),0 0 14px rgba(34,197,94,.7)}
+  .dot.bad{background:var(--bad);box-shadow:0 0 0 4px rgba(239,68,68,.15),0 0 14px rgba(239,68,68,.6)}
+  .dot.wait{background:var(--warn);animation:pulse 1.1s infinite}
+  @keyframes pulse{50%{opacity:.45}}
+  .ep .meta{min-width:0;flex:1}
+  .ep .name{font-weight:700;font-size:13.5px}
+  .ep .url{font-size:11.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ep .stat{font-size:11px;color:var(--mut);margin-top:2px}
+  .ep a.btn{flex:0 0 auto;text-decoration:none}
+  .btn{display:inline-block;border:0;cursor:pointer;border-radius:10px;padding:9px 14px;font-weight:700;font-size:12.5px;color:#04121f;background:linear-gradient(135deg,#7dd3fc,#38bdf8);box-shadow:0 6px 18px rgba(56,189,248,.28)}
+  .btn.secondary{background:#16233c;color:var(--tx);border:1px solid var(--line);box-shadow:none}
+  .btn.big{width:100%;padding:15px;font-size:15px;border-radius:14px}
+  .banner{display:none;border-radius:14px;padding:14px 16px;margin:14px 0;font-size:13.5px;line-height:1.55;border:1px solid}
+  .banner.show{display:block}
+  .banner.bad{background:rgba(239,68,68,.1);border-color:rgba(239,68,68,.45)}
+  .banner.ok{background:rgba(34,197,94,.08);border-color:rgba(34,197,94,.4)}
+  .banner.warn{background:rgba(245,158,11,.09);border-color:rgba(245,158,11,.4)}
+  .count{font-variant-numeric:tabular-nums;font-weight:800}
+  .steps{font-size:12.5px;line-height:1.75;color:#c7d5f2}
+  .steps code{background:#0a1220;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:11.5px;color:#9fd8ff}
+  .steps ol{margin:6px 0 0;padding-left:20px}
+  .note{font-size:11.5px;color:var(--mut);line-height:1.65}
+  .tag{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.6px;padding:2px 7px;border-radius:999px;border:1px solid var(--line);color:var(--mut);margin-left:6px}
+  .tag.primary{color:#06283d;background:#7dd3fc;border-color:#7dd3fc}
+  footer{margin-top:26px;font-size:11px;color:var(--mut);text-align:center;line-height:1.7}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">📈</div>
+    <div>
+      <h1>STOCK RADAR AI <span style="color:var(--acc)">Permanent Access Portal</span></h1>
+      <div class="sub">Independent failover entry point · this page is static and can live on GitHub Pages / Netlify / Cloudflare — separate from the trading server.</div>
+    </div>
+    <div class="pill" id="updated">checking endpoints…</div>
+  </header>
+
+  <div id="alert" class="banner"></div>
+
+  <div class="grid">
+    <div class="card" style="grid-column:1/-1">
+      <h2>Cloud endpoints health</h2>
+      <div id="endpoints"><div class="note">Probing all known cloud endpoints…</div></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn secondary" id="recheck">↻ Re-check now</button>
+        <span class="note">Health check = <code style="background:#0a1220;border:1px solid var(--line);border-radius:6px;padding:1px 6px">/api/health</code> on each deployment. No login, no secrets are used by this portal.</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Open the application</h2>
+      <div id="openArea"><div class="note">Waiting for health results…</div></div>
+      <div class="note" style="margin-top:10px">Your login, broker keys and trading data stay inside the app. This portal only redirects to a verified-healthy deployment.</div>
+    </div>
+
+    <div class="card">
+      <h2>If a server is destroyed</h2>
+      <div class="steps">
+        <ol>
+          <li>Open this portal from any device — it is hosted independently of the trading server.</li>
+          <li>Choose any <b style="color:var(--ok)">healthy</b> endpoint.</li>
+          <li>After total data loss, the owner restores from an encrypted <code>.drb</code> backup in <b>Settings → ☁️ Cloud &amp; DR</b> (or via the owner API), using the separate recovery key.</li>
+          <li>Broker/exchange sessions are re-logged daily (Kite/Upstox OAuth) — this is normal, not data loss.</li>
+        </ol>
+      </div>
+    </div>
+
+    <div class="card" style="grid-column:1/-1">
+      <h2>Add a second cloud provider / region (owner setup)</h2>
+      <div class="steps">
+        <ol>
+          <li>Deploy the same repository to a second host (e.g. another Railway project, Render, Fly.io or a second region) with the same environment variables and the same <code>DR_KEY</code> secret.</li>
+          <li>Attach persistent storage at <code>/app/data</code> on each host, <b>or</b> set <code>DR_GH_REPO</code> + <code>DR_GH_TOKEN</code> (or <code>DR_REMOTE_URL</code>) so encrypted backups replicate offsite automatically.</li>
+          <li>Add the new URL to <code>endpoints.json</code> next to this page (or to <code>DEFAULT_ENDPOINTS</code> in this file) and re-publish the portal.</li>
+          <li>Run <b>Settings → ☁️ Cloud &amp; DR → 🧪 Run DR drill</b> on every deployment and save the green report.</li>
+        </ol>
+      </div>
+      <div class="note" style="margin-top:8px">Honest limit: this portal proves which deployments are alive and gives one-click failover. Active-active multi-region compute and automatic DNS switching still require a second hosting account + DNS/load-balancer configuration. No system can promise 100% uptime.</div>
+    </div>
+  </div>
+
+  <footer>
+    STOCK RADAR AI · Permanent Cloud &amp; Disaster Recovery layer v1.0<br>
+    Static portal · no cookies · no tracking · no credentials · <span id="yr"></span>
+  </footer>
+</div>
+
+<script>
+(function(){
+  'use strict';
+  document.getElementById('yr').textContent = new Date().getFullYear();
+
+  /* Default endpoints. endpoints.json next to this file can add mirrors
+     without editing HTML: { "endpoints": [ {"name":"...","url":"https://...","provider":"...","primary":true} ] } */
+  var DEFAULT_ENDPOINTS = [
+    { name: 'Stock Radar AI — Production', url: 'https://stock-radar-ai-vishweet-production.up.railway.app', provider: 'Railway Cloud', primary: true }
+  ];
+  var endpoints = DEFAULT_ENDPOINTS.slice();
+  var results = {};
+  var autoTimer = null;
+
+  function $(id){ return document.getElementById(id); }
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+  function healthUrl(u){ return u.replace(/\/+$/,'') + '/api/health?z=' + Date.now(); }
+
+  function loadExternalConfig(){
+    return fetch('endpoints.json?z=' + Date.now(), { cache:'no-store' })
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(j){
+        if (j && Array.isArray(j.endpoints) && j.endpoints.length) {
+          endpoints = j.endpoints.filter(function(e){ return e && /^https?:\/\//.test(e.url); });
+        }
+      })
+      .catch(function(){ /* file optional */ });
+  }
+
+  function probe(ep){
+    var started = Date.now();
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var to = ctrl ? setTimeout(function(){ try{ctrl.abort();}catch(e){} }, 8000) : null;
+    return fetch(healthUrl(ep.url), { cache:'no-store', signal: ctrl ? ctrl.signal : undefined, mode:'cors' })
+      .then(function(r){ return r.json().catch(function(){return {};}).then(function(j){
+        return { ok:r.ok, status:r.status, ms:Date.now()-started, healthy: !!(r.ok && j && j.ok), info:j };
+      });})
+      .catch(function(e){ return { ok:false, status:0, ms:Date.now()-started, healthy:false, error:String(e.message||e).slice(0,120) }; })
+      .then(function(res){ if(to) clearTimeout(to); results[ep.url] = res; return res; });
+  }
+
+  function render(){
+    var box = $('endpoints');
+    var anyHealthy = false, primaryHealthy = false, firstHealthy = null;
+    var html = '';
+    endpoints.forEach(function(ep){
+      var r = results[ep.url];
+      var cls = !r ? 'wait' : (r.healthy ? 'ok' : 'bad');
+      if (r && r.healthy){ anyHealthy = true; if(!firstHealthy) firstHealthy = ep; if(ep.primary) primaryHealthy = true; }
+      var stat = !r ? 'probing…'
+        : r.healthy ? ('healthy · HTTP ' + r.status + ' · ' + r.ms + 'ms' + (r.info && r.info.uptimeSec ? ' · up ' + Math.round(r.info.uptimeSec/60) + 'm' : ''))
+        : ('unreachable' + (r.status ? ' · HTTP ' + r.status : '') + (r.error ? ' · ' + esc(r.error) : ''));
+      html += '<div class="ep">' +
+        '<span class="dot ' + cls + '"></span>' +
+        '<div class="meta"><div class="name">' + esc(ep.name) + (ep.primary ? '<span class="tag primary">PRIMARY</span>' : '<span class="tag">MIRROR</span>') + '</div>' +
+        '<div class="url">' + esc(ep.url) + '</div>' +
+        '<div class="stat">' + stat + (ep.provider ? ' · ' + esc(ep.provider) : '') + '</div></div>' +
+        (r && r.healthy ? '<a class="btn" href="' + esc(ep.url) + '/" rel="noopener">Open →</a>' : '') +
+      '</div>';
+    });
+    box.innerHTML = html;
+
+    var alert = $('alert'), open = $('openArea');
+    alert.className = 'banner';
+    if (!Object.keys(results).length) { /* still probing */ }
+    else if (primaryHealthy) {
+      alert.classList.add('show','ok');
+      alert.innerHTML = '✅ <b>Primary cloud is healthy.</b> Everything is running normally — no failover needed.';
+      open.innerHTML = '<a class="btn big" href="' + esc(endpoints.filter(function(e){return e.primary;})[0].url) + '/" rel="noopener">🚀 Open STOCK RADAR AI</a>' +
+        '<div class="note" style="margin-top:8px">If the button is blocked, use the “Open →” action on the primary endpoint above.</div>';
+    } else if (anyHealthy) {
+      alert.classList.add('show','bad');
+      alert.innerHTML = '🚨 <b>Primary endpoint is down</b> (server/host/region failure or redeploy). A healthy mirror was found — you can continue there. This portal stays available because it is hosted separately.';
+      open.innerHTML = '<a class="btn big" id="autoOpen" href="' + esc(firstHealthy.url) + '/" rel="noopener">⚠ Open backup site: ' + esc(firstHealthy.name) + '</a>' +
+        '<div class="row" style="margin-top:10px;justify-content:space-between"><span class="note">Auto-opening in <span class="count" id="cd">6</span>s…</span>' +
+        '<button class="btn secondary" id="cancelAuto">Cancel auto-open</button></div>';
+      startCountdown(firstHealthy.url);
+    } else {
+      alert.classList.add('show','warn');
+      alert.innerHTML = '⏳ <b>No endpoint answered yet.</b> A redeploy can take 1–3 minutes — press “Re-check now”. If every endpoint stays down, the issue is likely the hosting provider; the owner can restore service from an encrypted DR backup on a new host using the recovery key.';
+      open.innerHTML = '<button class="btn big" disabled style="opacity:.6">No healthy endpoint right now</button>';
+    }
+    $('updated').textContent = 'last check ' + new Date().toLocaleTimeString();
+  }
+
+  function startCountdown(url){
+    if (autoTimer) clearInterval(autoTimer);
+    var n = 6;
+    var cd = $('cd');
+    autoTimer = setInterval(function(){
+      n--;
+      if (cd) cd.textContent = n;
+      if (n <= 0){ clearInterval(autoTimer); window.location.href = url + '/'; }
+    }, 1000);
+    var c = $('cancelAuto');
+    if (c) c.addEventListener('click', function(){ clearInterval(autoTimer); var a=$('autoOpen'); if(a) a.removeAttribute('id'); c.remove(); var cd2=$('cd'); if(cd2) cd2.parentElement.innerHTML='Auto-open cancelled — use the button above.'; });
+  }
+
+  function checkAll(){
+    $('updated').textContent = 'checking endpoints…';
+    return Promise.all(endpoints.map(probe)).then(render);
+  }
+
+  $('recheck').addEventListener('click', checkAll);
+  loadExternalConfig().then(checkAll);
+  setInterval(checkAll, 60000);
+})();
+</script>
+</body>
+</html>
