@@ -244,6 +244,75 @@
     '</div>';
   }
 
+  function scPx(v) { var x = Number(v); return isFinite(x) ? (Math.abs(x) >= 1 ? x.toFixed(2) : x.toFixed(4)) : '—'; }
+  function scPct(x) { var n = Number(x); return isFinite(n) ? (n * 100).toFixed(1) + '%' : '—'; }
+  function scChart(sc) {
+    var W = 460, Hh = 150, padL = 8, padR = 62, padT = 12, padB = 18;
+    var P = Number(sc.lastPrice), bands = sc.bands || [];
+    if (!(P > 0) || !bands.length) return '';
+    var f05 = [P], f25 = [P], f50 = [P], f75 = [P], f95 = [P];
+    bands.forEach(function (b) { f05.push(b.p05); f25.push(b.p25); f50.push(b.p50); f75.push(b.p75); f95.push(b.p95); });
+    var lo = Math.min.apply(null, f05), hi = Math.max.apply(null, f95);
+    var pl = sc.plan || {}, tgt = pl.target, stp = pl.stop;
+    var span = Math.max(hi - lo, P * 1e-6);
+    if (tgt > 0 && tgt > lo - span * 1.2 && tgt < hi + span * 1.2) { lo = Math.min(lo, tgt); hi = Math.max(hi, tgt); }
+    if (stp > 0 && stp > lo - span * 1.2 && stp < hi + span * 1.2) { lo = Math.min(lo, stp); hi = Math.max(hi, stp); }
+    lo -= span * 0.06; hi += span * 0.06;
+    var n = bands.length;
+    function X(i) { return padL + (W - padL - padR) * (i / n); }
+    function Y(v) { return padT + (Hh - padT - padB) * (1 - (v - lo) / (hi - lo)); }
+    function poly(arr) { return arr.map(function (v, i) { return X(i).toFixed(1) + ',' + Y(v).toFixed(1); }).join(' '); }
+    var poly95 = poly(f95) + ' ' + f05.slice().reverse().map(function (v, i) { return X(n - i).toFixed(1) + ',' + Y(v).toFixed(1); }).join(' ');
+    var poly75 = poly(f75) + ' ' + f25.slice().reverse().map(function (v, i) { return X(n - i).toFixed(1) + ',' + Y(v).toFixed(1); }).join(' ');
+    var s = '<svg class="cb-sc-chart" viewBox="0 0 ' + W + ' ' + Hh + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Scenario probability cone">';
+    s += '<polygon points="' + poly95 + '" fill="rgba(124,108,255,.14)"/>';
+    s += '<polygon points="' + poly75 + '" fill="rgba(124,108,255,.24)"/>';
+    if (tgt > 0 && tgt >= lo && tgt <= hi) {
+      s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + Y(tgt).toFixed(1) + '" y2="' + Y(tgt).toFixed(1) + '" stroke="#0ECB81" stroke-width="1" stroke-dasharray="4 3" opacity=".75"/>';
+      s += '<text x="' + (W - padR + 4) + '" y="' + (Y(tgt) + 3).toFixed(1) + '" fill="#0ECB81" font-size="8.5" font-weight="800">TGT ' + scPx(tgt) + '</text>';
+    }
+    if (stp > 0 && stp >= lo && stp <= hi) {
+      s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + Y(stp).toFixed(1) + '" y2="' + Y(stp).toFixed(1) + '" stroke="#FF6B7D" stroke-width="1" stroke-dasharray="4 3" opacity=".75"/>';
+      s += '<text x="' + (W - padR + 4) + '" y="' + (Y(stp) + 3).toFixed(1) + '" fill="#FF6B7D" font-size="8.5" font-weight="800">STP ' + scPx(stp) + '</text>';
+    }
+    s += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + Y(P).toFixed(1) + '" y2="' + Y(P).toFixed(1) + '" stroke="#8b96b8" stroke-width="1" stroke-dasharray="2 3"/>';
+    s += '<polyline points="' + poly(f50) + '" fill="none" stroke="#9f92ff" stroke-width="2.2" stroke-linejoin="round"/>';
+    s += '<circle cx="' + X(0).toFixed(1) + '" cy="' + Y(P).toFixed(1) + '" r="2.6" fill="#e6ebff"/>';
+    s += '<text x="' + (W - padR + 4) + '" y="' + (Y(P) + 3).toFixed(1) + '" fill="#8b96b8" font-size="8.5" font-weight="700">NOW ' + scPx(P) + '</text>';
+    s += '<text x="' + (W - padR + 4) + '" y="' + (Y(f95[n]) + 3).toFixed(1) + '" fill="#9f92ff" font-size="8" font-weight="700">p95 ' + scPx(f95[n]) + '</text>';
+    s += '<text x="' + (W - padR + 4) + '" y="' + (Y(f05[n]) + 3).toFixed(1) + '" fill="#9f92ff" font-size="8" font-weight="700">p05 ' + scPx(f05[n]) + '</text>';
+    s += '<text x="' + padL + '" y="' + (Hh - 4) + '" fill="#8b96b8" font-size="8.5">now</text>';
+    s += '<text x="' + (W - padR) + '" y="' + (Hh - 4) + '" text-anchor="end" fill="#8b96b8" font-size="8.5">+' + n + ' bars</text>';
+    s += '</svg>';
+    return s;
+  }
+  function scenarioHTML(sc) {
+    if (!sc || !sc.ok) {
+      return '<div class="cb-card cb-sc"><div class="cb-card-h">🔮 Scenario cone <small>historical-analog bootstrap</small></div><div class="cb-empty-s">' + esc((sc && sc.reason) || 'Scenario not computed yet.') + '</div></div>';
+    }
+    var pl = sc.plan || {}, an = sc.analog || {};
+    var er = pl.expectedR, erCol = (er == null) ? 'var(--mut)' : (er >= 0 ? 'var(--grn)' : 'var(--red)');
+    function kpi(l, v, col) { return '<div><small>' + l + '</small><b' + (col ? ' style="color:' + col + ';"' : '') + '>' + v + '</b></div>'; }
+    var fav = pl.pFavFirst != null ? scPct(pl.pFavFirst) : scPct(pl.pTargetTouch);
+    var adv = pl.pAdvFirst != null ? scPct(pl.pAdvFirst) : scPct(pl.pStopTouch);
+    return '<div class="cb-card cb-sc"><div class="cb-card-h">🔮 Scenario cone <small>historical-analog bootstrap · close prices · weighted deterministic paths · no optimisation</small></div>' +
+      '<div class="cb-sc-kpis">' +
+        kpi('P(up)', scPct(sc.probUp), sc.probUp >= 0.5 ? 'var(--grn)' : 'var(--red)') +
+        kpi('Median end', scPx(sc.medianEnd) + ' <span style="font-weight:700;font-size:10px">(' + (sc.medianPct >= 0 ? '+' : '') + fp(sc.medianPct, 2) + '%)</span>') +
+        kpi('5–95% cone', scPx(sc.cone.p05) + ' – ' + scPx(sc.cone.p95)) +
+        kpi(pl.direction === 'short' ? 'Target-first (' + (pl.rr != null ? fp(pl.rr, 2) + 'R' : '—') + ')' : 'Target-first', fav, 'var(--grn)') +
+        kpi('Stop-first', adv, 'var(--red)') +
+        kpi('Expected R', er == null ? '—' : sg(er, 2) + 'R', erCol) +
+        kpi('Analog confidence', sc.confidence + '/100') +
+        kpi('Regime', esc(an.regime || '—')) +
+      '</div>' +
+      scChart(sc) +
+      '<div class="cb-sc-sum">' + esc(sc.summary) + '</div>' +
+      '<div class="cb-sc-meta">' + (pl.rr != null ? 'Plan ' + esc(pl.direction) + ' · ref ' + scPx(pl.ref) + ' · target ' + scPx(pl.target) + ' · stop ' + scPx(pl.stop) + (pl.source === 'vol-cone' ? ' (68%/80% vol-cone levels by default)' : ' (from Brain plan)') + ' · ' : '') +
+        sc.analog.count + ' analogs of ' + sc.analog.available + ' candidates · effective ' + sc.analog.effective + ' · avg distance ' + sc.analog.avgDistance + ' · vol percentile ' + sc.analog.volPct + ' · ' + sc.samples + ' paths</div>' +
+      '<div class="cb-foot-note">' + esc(sc.disclaimer) + '</div></div>';
+  }
+
   function renderHTML(r, meta) {
     meta = meta || {};
     if (!r || !r.ok) {
@@ -255,6 +324,7 @@
     var head = '<div class="cb-head"><div class="cb-title"><b>🧠 CHART BRAIN</b><span class="cb-sub">' + esc(sym) + ' · ' + esc(tf) + ' · ' + fp(r.price) + ' · ' + r.count + ' candles' + (meta.history ? ' · deep history' : ' · chart') + '</span></div>' +
       '<div class="cb-head-acts"><button type="button" class="cb-btn" data-cb-act="draw">' + (meta.drawn ? '🧹 Clear levels' : '📈 Draw levels') + '</button>' +
       '<button type="button" class="cb-btn" data-cb-act="backtest">📈 Backtest</button>' +
+      '<button type="button" class="cb-btn" data-cb-act="scenario">🔮 Scenario</button>' +
       '<button type="button" class="cb-btn primary" data-cb-act="refresh">↻ Re-analyse</button></div></div>';
 
     var summary = '<div class="cb-card cb-summary"><div class="cb-summary-l">' + gauge(r.score.total, r.score.grade) +
@@ -269,17 +339,19 @@
       '<div class="cb-grid cb-grid-3">' + levelsHTML(r.levels) + volumeHTML(r.volume) + momentumHTML(r.momentum) + '</div>' +
       '<div class="cb-grid cb-grid-2">' + falseBreaksHTML(r.falseBreaks) + volatilityHTML(r.volatility, r.atrPct, r.atr) + '</div>' +
       (meta.backtest ? backtestHTML(meta.backtest) : '<div id="cbBtSlot"></div>') +
+      (meta.scenario ? scenarioHTML(meta.scenario) : '') +
       '<div class="cb-disclaimer">Chart Brain is a deterministic research &amp; decision-support model built from price/volume mathematics only. It is <b>not investment advice</b>, predicts nothing with certainty, and never guarantees profit. Past structure does not guarantee future results. Real orders remain gated by the Autonomous Engine consent, risk caps and your controls.</div>' +
       '</div>';
   }
 
   /* ---------------- browser controller ---------------- */
-  var UI = { version: VERSION, renderHTML: renderHTML, _core: CB };
+  var UI = { version: VERSION, renderHTML: renderHTML, scenarioHTML: scenarioHTML, _core: CB };
 
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var host = null, timer = null;
     var lastSig = '', lastReport = null, lastMeta = null;
     var lastBt = null, lastBtKey = '', _lastCandles = null;
+    var lastSc = null, lastScKey = '';
     var histCache = new Map();
     var mainHist = null, mtfData = null, reqToken = 0;
     var drawOn = false, drawnLines = [];
@@ -378,7 +450,7 @@
       if (!host) return;
       var s = S();
       var key = (s.sym || '?') + '|' + (s.tf || '1d') + '|' + (s.ex || 'NSE');
-      if (key !== _curKey) { _curKey = key; reqToken++; lastBt = null; lastBtKey = ''; loadDeep(s, key); }
+      if (key !== _curKey) { _curKey = key; reqToken++; lastBt = null; lastBtKey = ''; lastSc = null; lastScKey = ''; loadDeep(s, key); }
       var raw = rawCandles(s);
       var deep = mainHist && mainHist.candles;
       var candles = deep || raw;
@@ -399,7 +471,7 @@
       try { r = CB.analyze(candles, { tf: s.tf, symbol: s.sym, capital: 10000, riskPct: 0.5 }); }
       catch (e) { r = { ok: false, reason: 'Analysis error: ' + ((e && e.message) || e) }; }
       lastReport = r;
-      lastMeta = { symbol: s.sym, tf: s.tf, history: !!deep, confluence: mtfData, drawn: drawOn, backtest: lastBt };
+      lastMeta = { symbol: s.sym, tf: s.tf, history: !!deep, confluence: mtfData, drawn: drawOn, backtest: lastBt, scenario: lastSc };
       preserveDetails(function () { host.innerHTML = renderHTML(r, lastMeta); });
       if (drawOn && r.ok) drawOnChart(r);
     }
@@ -432,6 +504,28 @@
           lastSig = '';
           render();
           setTimeout(function () { try { var el = host.querySelector('.cb-bt'); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {} }, 80);
+        }, 40);
+      } else if (act === 'scenario') {
+        var SE = null;
+        try { SE = (typeof window !== 'undefined' && window.ScenarioEngine) ? window.ScenarioEngine : (typeof ScenarioEngine !== 'undefined' ? ScenarioEngine : null); } catch (e) { SE = null; }
+        if (b) { b.disabled = true; b.textContent = '⏳ Simulating…'; }
+        setTimeout(function () {
+          try {
+            var minN = (SE && SE.DEFAULTS && SE.DEFAULTS.minHistory) || 80;
+            if (!SE) { lastSc = { ok: false, reason: 'Scenario engine failed to load (scenario.js).' }; }
+            else if (!_lastCandles || _lastCandles.length < minN) { lastSc = { ok: false, reason: 'Need ' + minN + '+ candles for the scenario cone (have ' + (_lastCandles ? _lastCandles.length : 0) + ').' }; }
+            else {
+              var o = { horizon: 20 };
+              var pl = lastReport && lastReport.plan;
+              if (pl && pl.side && pl.side !== 'NONE' && pl.entry > 0 && pl.stop > 0 && pl.targets && pl.targets[0] && pl.targets[0].price > 0) {
+                o.entry = pl.entry; o.stop = pl.stop; o.target = pl.targets[0].price;
+              }
+              lastSc = SE.forecast(_lastCandles, o); lastScKey = _curKey;
+            }
+          } catch (e) { lastSc = { ok: false, reason: 'Scenario error: ' + ((e && e.message) || e) }; }
+          lastSig = '';
+          render();
+          setTimeout(function () { try { var el = host.querySelector('.cb-sc'); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {} }, 80);
         }, 40);
       }
     }
