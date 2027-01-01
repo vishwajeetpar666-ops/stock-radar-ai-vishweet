@@ -10909,6 +10909,72 @@ const AUTONOM_TICK_TIMER = setInterval(() => { autonomTick(); }, 45000);
 if (AUTONOM_TICK_TIMER.unref) AUTONOM_TICK_TIMER.unref();
 setTimeout(() => { autonomTick(); }, 3500).unref();
 
+/* ====================================================================
+   GLOBAL MARKETS PAPER SLEEVE (Forex · Commodities · Indices)
+   Real Yahoo daily prices + the same risk-first math, PAPER fills only.
+   There is deliberately NO real broker/order bridge for these markets.
+   Isolated store + timer; never touches the stock/crypto order gates.
+   ==================================================================== */
+const GP_CORE = require('./public/global-paper.js');
+const GP_FILE = path.join(__dirname, 'data', 'global-paper.json');
+let GP_STATE = (() => { try { return Object.assign(GP_CORE.createState(), JSON.parse(fs.readFileSync(GP_FILE, 'utf8'))); } catch (e) { return GP_CORE.createState(); } })();
+let gpSaveTimer = null;
+function gpSave() {
+  try { fs.mkdirSync(path.dirname(GP_FILE), { recursive: true }); fs.writeFileSync(GP_FILE, JSON.stringify(GP_STATE, null, 2), { mode: 0o600 }); } catch (e) { /* read-only fs */ }
+}
+function gpSaveSoon() { clearTimeout(gpSaveTimer); gpSaveTimer = setTimeout(gpSave, 800); if (gpSaveTimer.unref) gpSaveTimer.unref(); }
+function gpPublic() {
+  return {
+    ok: true, version: GP_CORE.VERSION, enabled: !!GP_STATE.enabled,
+    metrics: GP_CORE.metrics(GP_STATE),
+    positions: Object.values(GP_STATE.positions),
+    closed: (GP_STATE.closed || []).slice(0, 12),
+    events: (GP_STATE.events || []).slice(0, 8),
+    universe: GP_CORE.UNIVERSE.map(u => ({ id: u.id, market: u.market, label: u.label, yahoo: u.yahoo, decimals: u.decimals }))
+  };
+}
+const GP_FEED_CACHE = new Map();
+async function gpCandles(meta) {
+  const hit = GP_FEED_CACHE.get(meta.id);
+  if (hit && Date.now() - hit.at < 10 * 60000) return hit.candles;
+  const d = await candlesForTf(meta.yahoo, '1d', { world: true });
+  const cs = ((d && d.candles) || []).map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }));
+  GP_FEED_CACHE.set(meta.id, { at: Date.now(), candles: cs });
+  if (GP_FEED_CACHE.size > 30) GP_FEED_CACHE.clear();
+  return cs;
+}
+let GP_BUSY = false;
+async function globalPaperTick(force) {
+  if (GP_BUSY) return;
+  if (!force && !GP_STATE.enabled && Object.keys(GP_STATE.positions).length === 0) return;
+  GP_BUSY = true;
+  try {
+    const feed = {};
+    for (const m of GP_CORE.UNIVERSE) {
+      try { feed[m.id] = { candles: await gpCandles(m) }; }
+      catch (e) { feed[m.id] = { candles: [] }; }
+    }
+    GP_CORE.step(GP_STATE, feed, { now: Date.now() });
+    gpSaveSoon();
+  } catch (e) { /* paper sleeve must never break the server */ }
+  finally { GP_BUSY = false; }
+}
+app.get('/api/autonomous/global', (req, res) => { try { res.json(gpPublic()); } catch (e) { res.status(500).json({ ok: false, error: e.message }); } });
+app.post('/api/autonomous/global/toggle', (req, res) => {
+  try { GP_STATE.enabled = !!(req.body && req.body.enabled); gpSave(); res.json(gpPublic()); }
+  catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.post('/api/autonomous/global/run', async (req, res) => {
+  try { await globalPaperTick(true); gpSave(); res.json(gpPublic()); }
+  catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.post('/api/autonomous/global/reset', (req, res) => {
+  try { const en = !!GP_STATE.enabled; GP_STATE = GP_CORE.createState(); GP_STATE.enabled = en; gpSave(); res.json(gpPublic()); }
+  catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+const GP_TIMER = setInterval(() => { globalPaperTick(false).catch(() => {}); }, 30 * 60 * 1000);
+if (GP_TIMER.unref) GP_TIMER.unref();
+
 /* Unknown API paths must answer JSON, not the HTML shell (client tries r.json()). */
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'Unknown API endpoint', path: req.originalUrl });
