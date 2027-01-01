@@ -143,6 +143,25 @@
     </div>
   </div>
 
+<section class="about" id="statusPanel" style="display:none;margin:0 0 22px;">
+    <h2>☁️ Cloud Status &amp; Disaster Recovery</h2>
+    <p class="ps-note">This page is hosted independently on GitHub Pages. It health-checks every Stock Radar cloud deployment. If the primary host is destroyed or unreachable, open any healthy endpoint below.</p>
+    <div id="psList" style="margin:12px 0 6px;"><div class="ps-note">Probing endpoints…</div></div>
+    <div class="row" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
+      <button class="btn ghost" id="psRecheck" type="button">↻ Re-check</button>
+      <a class="btn ghost" id="psEnter" href="#" style="display:none">🚀 Enter healthy app</a>
+    </div>
+    <h3>When a server / disk is destroyed</h3>
+    <ul>
+      <li>Your data is protected by encrypted <code>.drb</code> backups (AES-256-GCM) created automatically every 6 hours, plus a snapshot on every deploy boot.</li>
+      <li>Backups can replicate offsite to an independent store (GitHub backup repo / HTTPS endpoint) when <code>DR_GH_REPO</code>+<code>DR_GH_TOKEN</code> or <code>DR_REMOTE_URL</code> are set.</li>
+      <li>Owner restore: open the app → <b>Settings ⚙ → ☁️ Permanent Cloud &amp; DR → Archives → Restore</b>, or the owner API <code>/api/autonomous/dr/restore</code> with <code>{"id":"…","confirm":"RESTORE"}</code>.</li>
+      <li>The backup encryption key is separate (<code>data/.dr-key</code>, fingerprint shown in the dashboard). For total-loss recovery on a new host, set the same <code>DR_KEY</code> secret in the new host and save the recovery key offline.</li>
+      <li>Broker sessions (Kite/Upstox) expire daily and are re-connected via the broker's own OAuth login — that is normal and does not affect backups.</li>
+    </ul>
+    <p class="ps-note">Honest limit: this portal proves which deployments are alive and enables one-click failover. Active-active multi-region compute and automatic DNS switching require a second hosting account plus DNS/load-balancer setup. No system can guarantee 100% uptime or complete protection.</p>
+  </section>
+
   <section class="about">
     <h2>About Stock Radar</h2>
     <p>Stock Radar is a free, real-time market terminal for Indian investors and traders. It tracks NSE and BSE stocks, index levels, option chain data, sector performance, IPOs and the top 250 crypto coins from around the world in one screen.</p>
@@ -163,24 +182,7 @@
     <p>Retail traders who want one fast terminal for Indian stocks and world crypto, with plain English screens and no clutter. Market data comes from public sources and may be delayed; nothing here is a guarantee of profit or investment advice.</p>
   </section>
 
-  <section class="about" id="statusPanel" style="display:none;margin-top:18px;">
-    <h2>☁️ Cloud Status &amp; Disaster Recovery</h2>
-    <p class="ps-note">This page is hosted independently on GitHub Pages. It health-checks every Stock Radar cloud deployment. If the primary host is destroyed or unreachable, open any healthy endpoint below.</p>
-    <div id="psList" style="margin:12px 0 6px;"><div class="ps-note">Probing endpoints…</div></div>
-    <div class="row" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
-      <button class="btn ghost" id="psRecheck" type="button">↻ Re-check</button>
-      <a class="btn ghost" id="psEnter" href="#" style="display:none">🚀 Enter healthy app</a>
-    </div>
-    <h3>When a server / disk is destroyed</h3>
-    <ul>
-      <li>Your data is protected by encrypted <code>.drb</code> backups (AES-256-GCM) created automatically every 6 hours, plus a snapshot on every deploy boot.</li>
-      <li>Backups can replicate offsite to an independent store (GitHub backup repo / HTTPS endpoint) when <code>DR_GH_REPO</code>+<code>DR_GH_TOKEN</code> or <code>DR_REMOTE_URL</code> are set.</li>
-      <li>Owner restore: open the app → <b>Settings ⚙ → ☁️ Permanent Cloud &amp; DR → Archives → Restore</b>, or the owner API <code>/api/autonomous/dr/restore</code> with <code>{"id":"…","confirm":"RESTORE"}</code>.</li>
-      <li>The backup encryption key is separate (<code>data/.dr-key</code>, fingerprint shown in the dashboard). For total-loss recovery on a new host, set the same <code>DR_KEY</code> secret in the new host and save the recovery key offline.</li>
-      <li>Broker sessions (Kite/Upstox) expire daily and are re-connected via the broker's own OAuth login — that is normal and does not affect backups.</li>
-    </ul>
-    <p class="ps-note">Honest limit: this portal proves which deployments are alive and enables one-click failover. Active-active multi-region compute and automatic DNS switching require a second hosting account plus DNS/load-balancer setup. No system can guarantee 100% uptime or complete protection.</p>
-  </section>
+  
 
   <footer>Stock Radar · Vishwajeet Parmar Rajput · Live market data from public sources</footer>
 </div>
@@ -349,7 +351,7 @@
       var firstOk = '';
       list.innerHTML = rows.map(function (row, i) {
         var u = row.u, r = row.r;
-        if (r.healthy && !firstOk) firstOk = u;
+        if (r && r.healthy && !firstOk) firstOk = u;
         var cls = !r ? 'wait' : (r.healthy ? 'ok' : 'bad');
         var stat = !r ? 'probing…' : r.healthy
           ? ('healthy · HTTP ' + r.status + ' · ' + r.ms + 'ms' + (r.up ? ' · up ' + Math.round(r.up / 60) + 'm' : ''))
