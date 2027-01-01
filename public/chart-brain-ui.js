@@ -199,6 +199,50 @@
     }).join('') + '</div>';
   }
 
+  function btSpark(equity) {
+    var e = Array.isArray(equity) && equity.length > 1 ? equity : [0, 0];
+    var w = 320, h = 64, pad = 4;
+    var min = Math.min.apply(null, e), max = Math.max.apply(null, e);
+    if (max - min < 1e-6) { max += 1; min -= 1; }
+    var pts = e.map(function (v, i) {
+      var x = pad + (w - pad * 2) * (i / (e.length - 1));
+      var y = h - pad - (h - pad * 2) * ((v - min) / (max - min));
+      return x.toFixed(1) + ',' + y.toFixed(1);
+    }).join(' ');
+    var col = e[e.length - 1] >= 0 ? 'var(--grn)' : 'var(--red)';
+    return '<svg class="cb-bt-spark" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none">' +
+      '<polyline points="' + pts + '" fill="none" stroke="' + col + '" stroke-width="2"/></svg>';
+  }
+  function btSeg(label, seg) {
+    if (!seg) return '';
+    return '<div class="cb-bt-seg"><b>' + label + '</b><span>' + seg.count + ' trades · ' + fmtNum(seg.winRate, 0) + '% win</span>' +
+      '<span style="color:' + (seg.expectancyR >= 0 ? 'var(--grn)' : 'var(--red)') + ';">' + sg(seg.expectancyR, 2) + 'R/trade</span>' +
+      '<span>Σ ' + sg(seg.totalR, 1) + 'R</span></div>';
+  }
+  function backtestHTML(bt) {
+    if (!bt || !bt.ok) return '<div class="cb-card"><div class="cb-card-h">📈 Brain strategy backtest</div><div class="cb-empty-s">' + esc((bt && bt.reason) || 'No backtest yet.') + '</div></div>';
+    var a = bt.all;
+    var col = a.totalR >= 0 ? 'var(--grn)' : 'var(--red)';
+    var recent = (a.trades || []).slice(-6).reverse().map(function (t) {
+      return '<tr><td>' + esc(t.side) + '</td><td>' + fmtNum(t.entry, 2) + '</td><td>' + fmtNum(t.exit, 2) + '</td>' +
+        '<td style="color:' + (t.r >= 0 ? 'var(--grn)' : 'var(--red)') + ';"><b>' + sg(t.r, 2) + 'R</b></td><td>' + esc(t.reason) + '</td><td>' + t.bars + 'b</td></tr>';
+    }).join('');
+    return '<div class="cb-card cb-bt"><div class="cb-card-h">📈 Brain strategy backtest <small>fixed rules · next-bar / limit-fill · costs included · no optimisation</small></div>' +
+      '<div class="cb-bt-kpis">' +
+        '<div><small>Total</small><b style="color:' + col + ';">' + sg(a.totalR, 1) + 'R</b></div>' +
+        '<div><small>Expectancy</small><b>' + sg(a.expectancyR, 2) + 'R</b></div>' +
+        '<div><small>Win rate</small><b>' + fmtNum(a.winRate, 0) + '%</b></div>' +
+        '<div><small>Trades</small><b>' + a.count + '</b></div>' +
+        '<div><small>Profit factor</small><b>' + fmtNum(a.profitFactor, 2) + '</b></div>' +
+        '<div><small>Max DD</small><b style="color:var(--red);">' + fmtNum(a.maxDrawdownR, 1) + 'R</b></div>' +
+      '</div>' +
+      btSpark(a.equity) +
+      '<div class="cb-bt-segs">' + btSeg('In-sample 60%', bt.inSample) + btSeg('Out-of-sample 40%', bt.outSample) + '</div>' +
+      (recent ? '<div style="overflow-x:auto;"><table class="cb-tbl"><tr><th>Side</th><th>Entry</th><th>Exit</th><th>R</th><th>Exit</th><th>Hold</th></tr>' + recent + '</table></div>' : '<div class="cb-empty-s">No trades on this series — the Brain chose to stand aside.</div>') +
+      '<div class="cb-foot-note">' + esc(bt.disclaimer) + ' Synthetic/limited history can look unusually clean; validate on long real data before trusting it.</div>' +
+    '</div>';
+  }
+
   function renderHTML(r, meta) {
     meta = meta || {};
     if (!r || !r.ok) {
@@ -209,6 +253,7 @@
     var sym = meta.symbol || r.symbol || '—', tf = meta.tf || r.tf || '—';
     var head = '<div class="cb-head"><div class="cb-title"><b>🧠 CHART BRAIN</b><span class="cb-sub">' + esc(sym) + ' · ' + esc(tf) + ' · ' + fp(r.price) + ' · ' + r.count + ' candles' + (meta.history ? ' · deep history' : ' · chart') + '</span></div>' +
       '<div class="cb-head-acts"><button type="button" class="cb-btn" data-cb-act="draw">' + (meta.drawn ? '🧹 Clear levels' : '📈 Draw levels') + '</button>' +
+      '<button type="button" class="cb-btn" data-cb-act="backtest">📈 Backtest</button>' +
       '<button type="button" class="cb-btn primary" data-cb-act="refresh">↻ Re-analyse</button></div></div>';
 
     var summary = '<div class="cb-card cb-summary"><div class="cb-summary-l">' + gauge(r.score.total, r.score.grade) +
@@ -222,6 +267,7 @@
       '<div class="cb-grid">' + planHTML(r.plan) + structureHTML(r.structure) + '</div>' +
       '<div class="cb-grid cb-grid-3">' + levelsHTML(r.levels) + volumeHTML(r.volume) + momentumHTML(r.momentum) + '</div>' +
       '<div class="cb-grid cb-grid-2">' + falseBreaksHTML(r.falseBreaks) + volatilityHTML(r.volatility, r.atrPct, r.atr) + '</div>' +
+      (meta.backtest ? backtestHTML(meta.backtest) : '<div id="cbBtSlot"></div>') +
       '<div class="cb-disclaimer">Chart Brain is a deterministic research &amp; decision-support model built from price/volume mathematics only. It is <b>not investment advice</b>, predicts nothing with certainty, and never guarantees profit. Past structure does not guarantee future results. Real orders remain gated by the Autonomous Engine consent, risk caps and your controls.</div>' +
       '</div>';
   }
@@ -232,6 +278,7 @@
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     var host = null, timer = null;
     var lastSig = '', lastReport = null, lastMeta = null;
+    var lastBt = null, lastBtKey = '', _lastCandles = null;
     var histCache = new Map();
     var mainHist = null, mtfData = null, reqToken = 0;
     var drawOn = false, drawnLines = [];
@@ -330,10 +377,11 @@
       if (!host) return;
       var s = S();
       var key = (s.sym || '?') + '|' + (s.tf || '1d') + '|' + (s.ex || 'NSE');
-      if (key !== _curKey) { _curKey = key; reqToken++; loadDeep(s, key); }
+      if (key !== _curKey) { _curKey = key; reqToken++; lastBt = null; lastBtKey = ''; loadDeep(s, key); }
       var raw = rawCandles(s);
       var deep = mainHist && mainHist.candles;
       var candles = deep || raw;
+      _lastCandles = candles;
       var lastT = candles.length ? (candles[candles.length - 1].time || candles[candles.length - 1].t || '') : '';
       var sig = key + '|' + (deep ? 'h' + deep.length : 'r' + raw.length) + '|' + candles.length + '|' + lastT + '|' + Math.floor(Date.now() / 60000);
       if (sig === lastSig && lastReport) {
@@ -350,7 +398,7 @@
       try { r = CB.analyze(candles, { tf: s.tf, symbol: s.sym, capital: 10000, riskPct: 0.5 }); }
       catch (e) { r = { ok: false, reason: 'Analysis error: ' + ((e && e.message) || e) }; }
       lastReport = r;
-      lastMeta = { symbol: s.sym, tf: s.tf, history: !!deep, confluence: mtfData, drawn: drawOn };
+      lastMeta = { symbol: s.sym, tf: s.tf, history: !!deep, confluence: mtfData, drawn: drawOn, backtest: lastBt };
       preserveDetails(function () { host.innerHTML = renderHTML(r, lastMeta); });
       if (drawOn && r.ok) drawOnChart(r);
     }
@@ -369,6 +417,21 @@
         if (drawOn && lastReport && lastReport.ok) drawOnChart(lastReport);
         lastSig = ''; /* re-render to flip button label */
         render();
+      } else if (act === 'backtest') {
+        var BB = null;
+        try { BB = (typeof window !== 'undefined' && window.BrainBacktest) ? window.BrainBacktest : (typeof BrainBacktest !== 'undefined' ? BrainBacktest : null); } catch (e) { BB = null; }
+        if (b) { b.disabled = true; b.textContent = '⏳ Running…'; }
+        /* let the button paint before the synchronous rolling analysis */
+        setTimeout(function () {
+          try {
+            if (!BB) { lastBt = { ok: false, reason: 'Backtest engine failed to load (brain-backtest.js).' }; }
+            else if (!_lastCandles || _lastCandles.length < 45) { lastBt = { ok: false, reason: 'Need 45+ candles for a backtest (have ' + (_lastCandles ? _lastCandles.length : 0) + ').' }; }
+            else { lastBt = BB.backtest(_lastCandles, {}); lastBtKey = _curKey; }
+          } catch (e) { lastBt = { ok: false, reason: 'Backtest error: ' + ((e && e.message) || e) }; }
+          lastSig = '';
+          render();
+          setTimeout(function () { try { var el = host.querySelector('.cb-bt'); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {} }, 80);
+        }, 40);
       }
     }
 
