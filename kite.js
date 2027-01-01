@@ -25,9 +25,9 @@ const crypto = require('crypto');
 const vault = require('./cred-vault');
 
 const SECRET_FIELDS = ['apiKey', 'apiSecret', 'accessToken'];
-const FILE = path.join(__dirname, 'data', 'kite.json');
-const INST_FILE = path.join(__dirname, 'data', 'kite-instruments.json');
-const API = 'https://api.kite.trade';
+const FILE = process.env.KITE_STATE_FILE || path.join(__dirname, 'data', 'kite.json');
+const INST_FILE = process.env.KITE_INST_FILE || path.join(__dirname, 'data', 'kite-instruments.json');
+const API = String(process.env.KITE_API_BASE || 'https://api.kite.trade').replace(/\/+$/, '');
 const LOGIN = 'https://kite.zerodha.com/connect/login';
 const TIMEOUT_MS = 15000;
 const INST_MAX_AGE = 12 * 3600 * 1000;
@@ -139,7 +139,12 @@ async function http(pathname, opts) {
       const e = new Error(j.message || ('Kite HTTP ' + r.status));
       e.code = j.error_type || 'KITE_ERROR';
       e.status = r.status;
-      if (/token/i.test(String(e.code)) || /token/i.test(e.message) || r.status === 403) {
+      /* v254: only an already-connected session can "expire". During the token
+         exchange itself a failure means a bad API key/secret or an invalid or
+         reused request_token — keep the broker's real message so the owner
+         can fix it instead of being told to "login again" forever. */
+      const tokenExchange = pathname === '/session/token';
+      if (!tokenExchange && (/token/i.test(String(e.code)) || /token/i.test(e.message) || r.status === 403)) {
         e.message = 'Zerodha Kite login expired. Reconnect Kite (daily login needed).';
         e.code = 'KITE_LOGIN';
       }
@@ -498,9 +503,17 @@ async function waitFill(orderId, ms) {
     await new Promise(r => setTimeout(r, 700));
   }
   if (!last) return null;
+  const status = String(last.status || '').toUpperCase();
+  /* v254: an open / trigger-pending order has filled_quantity = 0. Never fall
+     back to the ordered quantity unless the order is actually COMPLETE —
+     otherwise an unfilled SL-M could be mistaken for a filled position. */
+  const fq = Number(last.filled_quantity);
+  const filled = Number.isFinite(fq) && last.filled_quantity !== undefined && last.filled_quantity !== null
+    ? fq
+    : (status === 'COMPLETE' ? Number(last.quantity || 0) : 0);
   return {
-    status: String(last.status || '').toUpperCase(),
-    filled: Number(last.filled_quantity || last.quantity || 0),
+    status,
+    filled,
     average: Number(last.average_price || 0) || null,
     message: last.status_message || ''
   };
