@@ -36,6 +36,24 @@ const FUNDAMENTALS = require('./libdata/fundamentals');
 const RBCORE = require('./public/real-bridge.js');
 const REAL_LEDGER = require('./real-ledger');
 function realLedgerAdd(e) { try { return REAL_LEDGER.record(e); } catch (err) { return null; } }
+/* v254: repeated failures from a retry loop (e.g. exit retried every tick while
+   the exchange is down) must not flood the 500-row audit ledger. First failure
+   is always recorded; identical failures are throttled to once per window. */
+const REAL_LEDGER_THROTTLE = new Map();
+function realLedgerAddThrottled(key, e, ms) {
+  try {
+    const k = String(key || '');
+    const now = Date.now();
+    const win = Math.max(30000, Number(ms) || 5 * 60 * 1000);
+    const last = REAL_LEDGER_THROTTLE.get(k) || 0;
+    if (now - last < win) return null;
+    REAL_LEDGER_THROTTLE.set(k, now);
+    if (REAL_LEDGER_THROTTLE.size > 300) {
+      for (const [kk, vv] of REAL_LEDGER_THROTTLE) { if (now - vv > 30 * 60 * 1000) REAL_LEDGER_THROTTLE.delete(kk); }
+    }
+    return realLedgerAdd(e);
+  } catch (err) { return null; }
+}
 function realOrderGuard(market, order, opts) {
   try {
     const cfg = AUTONOM.cfg;
@@ -6487,7 +6505,7 @@ async function autoClose(sig, pct, text) {
         };
       } catch (e) {
         autoLog('REAL EXIT FAILED: ' + e.message + ' — retrying next tick.');
-        realLedgerAdd({
+        realLedgerAddThrottled('exit-fail|' + (sig.real.opt ? sig.real.tradingsymbol : sig.symbol), {
           venue: 'stocks', broker: EXEC.brokerLabel(), action: 'EXIT',
           symbol: sig.real.opt ? sig.real.tradingsymbol : sig.symbol,
           exchange: sig.real.opt ? 'NFO' : sig.exchange,
@@ -8099,11 +8117,11 @@ async function cryptoTick() {
                   closed = true;
                 } else {
                   cryptoLog('CRYPTO REAL SELL NOT FILLED ' + sig.short + ' (' + o.status + ') — will retry on the next tick.');
-                  realLedgerAdd({ venue: 'crypto', broker: CX.exchangeLabel(), action: 'SELL', symbol: sig.short, qty: sellQty, price: px, quote: sig.real.quote || 'INR', orderId: o.orderId || '', status: o.status || 'NOT_FILLED', reason: 'Real crypto SELL not filled — will retry next tick. ' + why, source: 'autonomous' });
+                  realLedgerAddThrottled('crypto-sell-nf|' + sig.short + '|' + (o.orderId || ''), { venue: 'crypto', broker: CX.exchangeLabel(), action: 'SELL', symbol: sig.short, qty: sellQty, price: px, quote: sig.real.quote || 'INR', orderId: o.orderId || '', status: o.status || 'NOT_FILLED', reason: 'Real crypto SELL not filled — will retry next tick. ' + why, source: 'autonomous' });
                 }
               } catch (e) {
                 cryptoLog('CRYPTO REAL SELL FAILED ' + sig.short + ': ' + e.message + ' — will retry on the next tick.');
-                realLedgerAdd({ venue: 'crypto', broker: CX.exchangeLabel(), action: 'SELL', symbol: sig.short, qty: Number(sig.real.qty) || 0, price: px, quote: sig.real.quote || 'INR', status: 'FAILED', reason: 'Real crypto SELL failed: ' + e.message + ' — retrying next tick. ' + why, source: 'autonomous' });
+                realLedgerAddThrottled('crypto-sell-fail|' + sig.short, { venue: 'crypto', broker: CX.exchangeLabel(), action: 'SELL', symbol: sig.short, qty: Number(sig.real.qty) || 0, price: px, quote: sig.real.quote || 'INR', status: 'FAILED', reason: 'Real crypto SELL failed: ' + e.message + ' — retrying next tick. ' + why, source: 'autonomous' });
               }
             } else {
               cryptoLog('CRYPTO REAL EXIT PENDING ' + sig.short + ': exchange is disconnected or AUTO REAL TRADES is off — reconnect to sell. Will retry.');
@@ -11235,15 +11253,39 @@ function rbReadinessInput() {
     fundsKnown: false, fundsCash: null
   };
 }
-app.get('/api/autonomous/readiness', (req, res) => {
+/* v254: when a stock broker is connected, read the real cash balance (read-only
+   EXEC.funds, 5 s timeout, 15 s cache) so the funds check is a live result and
+   a fully-ready setup can show LIVE instead of stopping at ARMED. If the funds
+   call fails the check falls back to "checked live at order time" — readiness
+   itself must never hang on a slow broker. */
+let rbFundsCache = { at: 0, broker: '', ok: false, cash: null };
+async function rbReadinessInputLive() {
+  const input = rbReadinessInput();
   try {
-    const input = rbReadinessInput();
+    const st = (input.connections && input.connections.stocks) || {};
+    if (st.connected) {
+      const key = String(st.broker || '') + ':' + String(st.brokerLabel || '');
+      let got = (rbFundsCache.at && Date.now() - rbFundsCache.at < 15000 && rbFundsCache.broker === key) ? rbFundsCache : null;
+      if (!got) {
+        const r = await rbSettle(EXEC.funds(), 5000);
+        got = { at: Date.now(), broker: key, ok: !!(r.ok && r.v), cash: (r.ok && r.v) ? (Number(r.v.cash) || 0) : null };
+        rbFundsCache = got;
+      }
+      if (got.ok) { input.fundsKnown = true; input.fundsCash = got.cash; }
+    }
+  } catch (e) { /* funds unknown: the order-time cash check still applies */ }
+  return input;
+}
+app.get('/api/autonomous/readiness', async (req, res) => {
+  try {
+    const input = await rbReadinessInputLive();
     const r = RBCORE.preflightAll(input);
     res.json({
       ok: true, version: RBCORE.VERSION, at: input.at,
       stocks: r.stocks, crypto: r.crypto, summary: r.summary,
       engineEnabled: !!AUTONOM.cfg.enabled, consent: AUTONOM.consent, emergencyStop: AUTONOM.emergencyStop, autoSafe: input.autoSafe,
       ledger: REAL_LEDGER.stats(),
+      watch: { at: rbWatch.at, scans: rbWatch.scans, alerts: rbWatch.alerts, lastAlertAt: rbWatch.lastAlertAt, last: rbWatch.last, everyMin: 5 },
       withdrawalPolicy: 'No withdrawal API is called anywhere. Broker API keys are trade-only (Kite/Upstox have no withdrawal endpoint here); crypto exchange keys must be created with withdrawals disabled.'
     });
   } catch (e) { res.status(500).json({ ok: false, error: 'Readiness check failed', detail: e.message }); }
@@ -11255,10 +11297,8 @@ function rbSettle(p, ms) {
     new Promise(resolve => { const t = setTimeout(() => resolve({ ok: false, e: new Error('Broker reply timeout') }), ms || 9000); if (t.unref) t.unref(); })
   ]);
 }
-app.get('/api/autonomous/broker-sync', async (req, res) => {
-  try {
-    const force = String(req.query.force || '') === '1';
-    if (!force && rbSyncCache.data && Date.now() - rbSyncCache.at < 15000) return res.json(rbSyncCache.data);
+async function rbBrokerSync(force) {
+    if (!force && rbSyncCache.data && Date.now() - rbSyncCache.at < 15000) return rbSyncCache.data;
     const conn = autonomConnectionInfo();
     const engineReal = (Array.isArray(AUTO.positions) ? AUTO.positions : []).filter(p => p && p.real).map(p => ({
       symbol: (p.real && p.real.tradingsymbol) || p.symbol,
@@ -11306,9 +11346,68 @@ app.get('/api/autonomous/broker-sync', async (req, res) => {
       if (out.errors.length) out.ok = out.reconcile.ok !== false;
     }
     rbSyncCache = { at: Date.now(), data: out };
-    res.json(out);
+    return out;
+}
+app.get('/api/autonomous/broker-sync', async (req, res) => {
+  try {
+    const force = String(req.query.force || '') === '1';
+    res.json(await rbBrokerSync(force));
   } catch (e) { res.status(500).json({ ok: false, error: 'Broker sync failed', detail: e.message }); }
 });
+/* v254 BROKER DRIFT WATCHDOG: every 5 minutes, while a stock broker is
+   connected, the engine's real book is reconciled against the broker's net
+   book. Any new difference (mismatch / engine-only / broker-only / sync error)
+   is recorded in the decision journal once per new state — never acts on it
+   automatically (broker-only positions stay untouched). */
+let rbWatch = { at: 0, sig: 'off', scans: 0, alerts: 0, last: null, lastAlertAt: 0 };
+function rbWatchSig(sync) {
+  if (!sync || !sync.connected) return 'off';
+  const rc = sync.reconcile || {};
+  const parts = [];
+  (rc.mismatch || []).forEach(x => parts.push('mm:' + x.symbol + ':' + x.side + ':' + x.qty + ':' + x.brokerQty));
+  (rc.engineOnly || []).forEach(x => parts.push('eo:' + x.symbol + ':' + x.qty));
+  (rc.brokerOnly || []).forEach(x => parts.push('bo:' + x.symbol + ':' + x.qty));
+  if (sync.errors && sync.errors.length) parts.push('err:' + sync.errors.length + ':' + String(sync.errors[0]).slice(0, 60));
+  return parts.sort().join('|') || 'clean';
+}
+async function rbWatchTick() {
+  try {
+    const conn = autonomConnectionInfo();
+    if (!conn.stocks.connected) { rbWatch.at = Date.now(); rbWatch.sig = 'off'; rbWatch.last = null; return; }
+    if (!rbWatchBusy) {
+      rbWatchBusy = true;
+      try {
+        const sync = await rbBrokerSync(true);
+        rbWatch.at = Date.now();
+        rbWatch.scans++;
+        rbWatch.last = (sync && sync.reconcile) ? { counts: sync.reconcile.counts, ok: sync.reconcile.ok } : null;
+        const sig = rbWatchSig(sync);
+        if (sig !== rbWatch.sig && sig !== 'clean' && sig !== 'off') {
+          rbWatch.alerts++;
+          rbWatch.lastAlertAt = Date.now();
+          const parts = [];
+          const rc = sync.reconcile || {};
+          (rc.mismatch || []).forEach(x => parts.push(x.symbol + ' mismatch (engine ' + x.side + ' ' + x.qty + ' vs broker qty ' + x.brokerQty + ')'));
+          (rc.engineOnly || []).forEach(x => parts.push(x.symbol + ' engine-only (broker flat)'));
+          (rc.brokerOnly || []).forEach(x => parts.push(x.symbol + ' broker-only (left untouched)'));
+          if (sync.errors && sync.errors.length) parts.push('sync error: ' + sync.errors[0]);
+          try {
+            autonomJournal({
+              kind: 'risk', action: 'BROKER DRIFT', source: 'broker-watch', real: true,
+              title: 'Broker book differs from engine book — manual check advised',
+              reason: parts.join('; ').slice(0, 310)
+            });
+          } catch (e) { /* journal must never break the tick */ }
+          try { autoLog('BROKER DRIFT DETECTED — ' + parts.join('; ') + ' — review the Real Trading Bridge sync panel.'); } catch (e) {}
+        }
+        rbWatch.sig = sig;
+      } finally { rbWatchBusy = false; }
+    }
+  } catch (e) { rbWatch.at = Date.now(); }
+}
+let rbWatchBusy = false;
+const RB_WATCH_TIMER = setInterval(() => { if (Date.now() - rbWatch.at >= 5 * 60 * 1000) rbWatchTick(); }, 60 * 1000);
+if (RB_WATCH_TIMER.unref) RB_WATCH_TIMER.unref();
 app.get('/api/autonomous/real-ledger', (req, res) => {
   try {
     const lim = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
