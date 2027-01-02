@@ -66,7 +66,7 @@
     chk('emergency', 'Emergency stop is OFF', !i.emergencyStop, true,
       i.emergencyStop ? 'Emergency stop is active — clear it in the Autonomous Engine panel first.' : 'No emergency stop active.');
     chk('autosafe', 'Auto-Safe Mode is OFF', !i.autoSafe, true,
-      i.autoSafe ? 'Auto-Safe Mode is active — security paused sensitive trading. Clear it in Security Center.' : 'Security layer clear.');
+      i.autoSafe ? 'Auto-Safe incident isolation is active — sensitive trading paused. Open 🛡 Security in Settings and use "Verify & Resume trading". AI Defense stays ON.' : 'Security layer clear.');
     chk('consent', 'Owner consent granted for real orders', !!consent.granted, true,
       consent.granted ? 'Consent granted — real orders allowed inside your limits (no withdrawals).' : 'Grant consent in the Autonomous Engine panel (one-time owner confirmation).');
     chk('enabled', 'Auto Trading switch is ON', !!cfg.enabled, true,
