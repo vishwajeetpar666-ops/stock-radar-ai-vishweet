@@ -126,6 +126,24 @@
       '</div><div id="sdProg"></div>';
 
     html += '<div class="sd-cols">';
+
+    /* THREAT CAMPAIGNS (v261 correlation engine) — full width */
+    var camps = (d.campaigns && d.campaigns.campaigns) || [];
+    var ct = d.campaigns && d.campaigns.totals;
+    html += '<div class="sd-card" style="grid-column:1/-1;"><h4>🧨 Correlated Threat Campaigns <span class="tag">30-min window' + (ct ? ' · ' + ct.threatEvents + ' events · ' + ct.distinctIps + ' IPs' : '') + '</span></h4>';
+    if (camps.length) {
+      camps.slice(0, 6).forEach(function (c) {
+        var col = c.severity === 'critical' ? '#b91c1c' : c.severity === 'high' ? '#dc2626' : '#b45309';
+        html += '<div class="sd-row" style="align-items:flex-start;"><span class="sd-pill" style="background:' + col + '">' + esc(String(c.severity || '').toUpperCase()) + '</span>' +
+          '<div class="grow"><b>' + esc(c.kind.replace(/-/g, ' ').replace(/\b\w/g, function (ch) { return ch.toUpperCase(); })) + '</b> <span class="mut">· score ' + esc(c.score) + ' · ' + esc(c.count) + ' events · ' + esc(c.ipCount) + ' IP(s)</span>' +
+          '<div class="mut">' + esc((c.evidence || []).slice(0, 2).join(' — ')) + '</div>' +
+          ((c.ips || []).length ? '<div class="mut">IPs: ' + esc(c.ips.slice(0, 5).join(', ')) + '</div>' : '') + '</div></div>';
+      });
+    } else {
+      html += '<div class="sd-empty">✅ No multi-signal attack campaigns in the last 30 minutes. Single malicious requests are still blocked individually by the signature filter and Auto-Defense.</div>';
+    }
+    html += '<div class="mut" style="margin-top:6px;">Application-layer correlation (exploit bursts, backup/secret file enumeration, brute force, distributed scans). Not host disk-encryption detection.</div></div>';
+
     /* DEFENSE */
     var t = defense.totals || {};
     html += '<div class="sd-card"><h4>🛡 Adaptive Defense <span class="tag">' + esc(defense.level || 'normal') + (defense.lockdown ? ' · LOCKDOWN' : '') + '</span></h4>' +
@@ -198,7 +216,8 @@
       api('/api/security/sessions'),
       api('/api/security/alerts?limit=30'),
       api('/api/autonomous/dr/status'),
-      api('/api/autonomous/dr/chain')
+      api('/api/autonomous/dr/chain'),
+      api('/api/security/campaigns')
     ]).then(function (rs) {
       var d = {
         status: rs[0].ok ? rs[0].j : null,
@@ -208,6 +227,7 @@
         alerts: rs[4].ok ? rs[4].j : null,
         dr: rs[5].ok ? rs[5].j : null,
         drChain: rs[6].ok ? rs[6].j.chain : null,
+        campaigns: rs[7].ok ? rs[7].j : null,
         authFailed: rs[4].status === 401 || rs[3].status === 401
       };
       data = d; render(d);
