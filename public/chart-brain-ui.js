@@ -415,10 +415,14 @@
     var _curKey = '';
     function curKey() { return _curKey; }
 
+    function brainRegistry() {
+      try { return (window.LevelDedupe && window.LevelDedupe.registry) ? window.LevelDedupe.registry : null; } catch (e) { return null; }
+    }
     function clearLines() {
       var s = S();
       drawnLines.forEach(function (l) { try { (l.series || s.candleSeries).removePriceLine(l.line); } catch (e) { /* series gone */ } });
       drawnLines = [];
+      try { var reg0 = brainRegistry(); if (reg0) reg0.clear('brain'); } catch (e) {}
     }
     function drawOnChart(r) {
       clearLines();
@@ -456,14 +460,23 @@
         try { var pl = ser.createPriceLine({ price: spec.price, color: spec.color, lineWidth: 1, lineStyle: spec.style || 2, axisLabelVisible: true, title: spec.title }); drawnLines.push({ series: ser, line: pl }); } catch (e) {}
       }
       toDraw.forEach(line);
-      /* Trade plan lines stay engine-specific and are always drawn. */
-      if (r.plan && r.plan.side !== 'NONE') {
-        line({ price: r.plan.entry, color: '#4A9EFF', title: 'ENTRY', style: 0 });
-        line({ price: r.plan.stop, color: '#FF6B7D', title: 'STOP', style: 0 });
-        (r.plan.targets || []).slice(0, 2).forEach(function (t) { line({ price: t.price, color: '#0ECB81', title: 'TGT', style: 0 }); });
+      /* v264: coordinate trade-plan ENTRY/STOP/TARGET with the Desk overlay
+         via the shared registry so the same plan level is never drawn twice
+         at the same price. Engine-specific plan values that differ are kept. */
+      var planSkipped = 0;
+      var reg = brainRegistry();
+      function planLine(spec) {
+        if (!(spec.price > 0)) return;
+        if (reg && !reg.claim('brain', spec)) { planSkipped++; return; }
+        line(spec);
       }
-      try { lastDrawInfo = { drawn: drawnLines.length, skipped: skipped }; } catch (e) {}
-      return { drawn: drawnLines.length, skipped: skipped };
+      if (r.plan && r.plan.side !== 'NONE') {
+        planLine({ price: r.plan.entry, color: '#4A9EFF', title: 'ENTRY', style: 0, kind: 'entry' });
+        planLine({ price: r.plan.stop, color: '#FF6B7D', title: 'STOP', style: 0, kind: 'stop' });
+        (r.plan.targets || []).slice(0, 2).forEach(function (t) { planLine({ price: t.price, color: '#0ECB81', title: 'TGT', style: 0, kind: 'target' }); });
+      }
+      try { lastDrawInfo = { drawn: drawnLines.length, skipped: skipped, planSkipped: planSkipped }; } catch (e) {}
+      return { drawn: drawnLines.length, skipped: skipped, planSkipped: planSkipped };
     }
 
     function preserveDetails(fn) {
