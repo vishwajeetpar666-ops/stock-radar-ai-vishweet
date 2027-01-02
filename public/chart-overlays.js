@@ -107,11 +107,18 @@
   /* ---------------- browser drawing ---------------- */
   var _lines = [], _sig = '', _series = null, _brief = null;
 
+  function ld() {
+    try { if (typeof window !== 'undefined' && window.LevelDedupe && window.LevelDedupe.registry) return window.LevelDedupe; } catch (e) {}
+    try { return require('./level-dedupe.js'); } catch (e2) { return null; }
+  }
+  function coord() { var m = ld(); return m && m.registry ? m.registry : null; }
+
   function clear() {
     for (var i = 0; i < _lines.length; i++) {
       try { _lines[i].series.removePriceLine(_lines[i].line); } catch (e) { /* chart rebuilt */ }
     }
     _lines = [];
+    try { var r = coord(); if (r) r.clear('desk'); } catch (e) {}
     var leg = typeof document !== 'undefined' ? document.getElementById('deskLvLegend') : null;
     if (leg) leg.textContent = '';
   }
@@ -136,13 +143,22 @@
     _brief = brief;
     if (brief && brief.ok) {
       var specs = dedupeSpecs(buildOverlays(brief));
+      var LD = ld();
       for (var i = 0; i < specs.length; i++) {
+        var spec = specs[i];
+        /* v264: coordinate trade-plan lines with the Chart Brain drawer so
+           ENTRY/STOP/TARGET are never stacked twice at the same price. */
+        var pKind = LD ? LD.planKind(spec.title) : 'other';
+        if (pKind !== 'other') {
+          var reg = coord();
+          if (reg && !reg.claim('desk', { price: spec.price, kind: pKind, title: spec.title })) continue;
+        }
         try {
           var l = cs.createPriceLine({
-            price: specs[i].price, color: specs[i].color, lineWidth: specs[i].lineWidth,
-            lineStyle: specs[i].lineStyle, axisLabelVisible: specs[i].axisLabelVisible, title: specs[i].title
+            price: spec.price, color: spec.color, lineWidth: spec.lineWidth,
+            lineStyle: spec.lineStyle, axisLabelVisible: spec.axisLabelVisible, title: spec.title
           });
-          _lines.push({ series: cs, line: l, price: specs[i].price, title: specs[i].title || '' });
+          _lines.push({ series: cs, line: l, price: spec.price, title: spec.title || '', kind: pKind });
         } catch (e) { /* older lib */ }
       }
       var host = document.getElementById('candles');
