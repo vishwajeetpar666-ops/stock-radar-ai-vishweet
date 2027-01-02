@@ -119,18 +119,27 @@ const ChartIntel = (function () {
 
   /* ---- Data Extraction ---- */
   function extractChartData() {
-    if (!window.S?.candleSeries || !window.S?.analysis) return null;
+    const S0 = window.S;
+    if (!S0 || !S0.analysis) return null;
 
-    // Get OHLCV data from the candle series (LightweightCharts)
-    const seriesData = window.S.candleSeries?.data?.();
+    // Prefer the chart series' own data when the vendored Lightweight Charts
+    // build exposes the data() getter. Some versions do NOT, so fall back to
+    // the same analysis candles app.js rendered from (always present).
+    let seriesData = null;
+    try {
+      if (S0.candleSeries && typeof S0.candleSeries.data === 'function') seriesData = S0.candleSeries.data();
+    } catch (e) { seriesData = null; }
+    if (!seriesData || !seriesData.length) {
+      seriesData = (S0.analysis.chart && Array.isArray(S0.analysis.chart.candles)) ? S0.analysis.chart.candles : null;
+    }
     if (!seriesData || !seriesData.length) return null;
 
     return {
-      open: seriesData.map(c => c.open),
-      high: seriesData.map(c => c.high),
-      low: seriesData.map(c => c.low),
-      close: seriesData.map(c => c.close),
-      volume: seriesData.map(c => c.volume || 0),
+      open: seriesData.map(c => Number(c.open)),
+      high: seriesData.map(c => Number(c.high)),
+      low: seriesData.map(c => Number(c.low)),
+      close: seriesData.map(c => Number(c.close)),
+      volume: seriesData.map(c => Number(c.volume) || 0),
       time: seriesData.map(c => c.time)
     };
   }
