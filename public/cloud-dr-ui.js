@@ -52,8 +52,11 @@
         '<button type="button" id="cdrBackup" class="sec-btn">💾 Backup now</button>' +
         '<button type="button" id="cdrDrill" class="sec-btn">🧪 Run DR drill</button>' +
         '<button type="button" id="cdrList" class="sec-btn">📦 Archives</button>' +
+        '<button type="button" id="cdrChain" class="sec-btn">🔗 Verify chain</button>' +
+        '<button type="button" id="cdrCfg" class="sec-btn">☁️ Offsite copy</button>' +
         '<button type="button" id="cdrRefresh" class="sec-btn">↻ Refresh</button>' +
       '</div>' +
+      '<div id="cdrCfgBox" style="display:none;margin-top:8px;"></div>' +
       '<div id="cdrBox" style="display:none;margin-top:8px;max-height:260px;overflow:auto;font-size:10.5px;border-top:1px solid var(--line);padding-top:6px;"></div>' +
       '<div style="margin-top:6px;font-size:10px;color:var(--mut);">Encrypted AES-256-GCM backups · offsite copy optional · restore needs explicit confirmation. No system is 100% unhackable or always-up; this card shows the real state and remaining single points of failure.</div>';
     var anchor = null;
@@ -68,6 +71,8 @@
     document.getElementById('cdrBackup').addEventListener('click', doBackup);
     document.getElementById('cdrDrill').addEventListener('click', doDrill);
     document.getElementById('cdrList').addEventListener('click', function () { renderBackups(last); });
+    document.getElementById('cdrChain').addEventListener('click', verifyChain);
+    document.getElementById('cdrCfg').addEventListener('click', toggleConfig);
     document.getElementById('cdrRefresh').addEventListener('click', function () { load(true); });
     document.getElementById('cdrBox').addEventListener('click', onBoxClick);
   }
@@ -266,6 +271,82 @@
         load(true);
       })
       .catch(function (e) { busy = false; showBox('<div style="color:#b91c1c;">Restore request failed: ' + esc(e.message) + '</div>'); });
+  }
+
+  function verifyChain() {
+    showBox('<div>Verifying encrypted backup hash chain…</div>');
+    fetch(apiBase() + '/api/autonomous/dr/chain', { cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        var c = res.j && res.j.chain;
+        if (!res.ok || !c) { showBox('<div style="color:#b91c1c;">Chain check failed: ' + esc((res.j && res.j.error) || 'unavailable') + '</div>'); return; }
+        var h = '<div style="font-weight:700;margin-bottom:4px;">🔗 Backup hash chain — ' + (c.ok ? '<span style="color:#15803d;">INTACT ✓</span>' : '<span style="color:#b91c1c;">BROKEN ✗</span>') + '</div>';
+        h += '<div>Archives: <b>' + esc(c.count) + '</b> · latest seq: <b>' + esc(c.seq) + '</b></div>';
+        h += '<div style="color:var(--mut);margin:3px 0;">' + esc(c.note || '') + '</div>';
+        if (c.broken && c.broken.length) {
+          h += '<div style="border-top:1px solid var(--line);margin-top:5px;padding-top:5px;">';
+          c.broken.slice(0, 8).forEach(function (b) { h += '<div style="color:#b91c1c;">✗ ' + esc(b.id) + ' — ' + esc(b.reason) + '</div>'; });
+          h += '</div>';
+        }
+        if (c.indexNote) h += '<div style="color:var(--mut);margin-top:4px;">Index: ' + esc(c.indexNote) + (c.indexOk ? ' ✓' : ' ⚠') + '</div>';
+        showBox(h);
+      })
+      .catch(function (e) { showBox('<div style="color:#b91c1c;">Chain request failed: ' + esc(e.message) + '</div>'); });
+  }
+
+  function cfgInput(id, label, val, placeholder, type) {
+    return '<label style="display:block;margin:6px 0 2px;color:var(--mut);">' + label + '</label>' +
+      '<input id="' + id + '" type="' + (type || 'text') + '" value="' + esc(val || '') + '" placeholder="' + esc(placeholder || '') + '" ' +
+      'style="width:100%;background:#0a1220;border:1px solid var(--line);border-radius:8px;color:var(--tx);padding:7px 9px;font-size:11.5px;">';
+  }
+
+  function toggleConfig() {
+    var box = document.getElementById('cdrCfgBox');
+    if (!box) return;
+    if (box.style.display !== 'none') { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = 'block';
+    box.innerHTML = '<div style="color:var(--mut);">Loading offsite configuration…</div>';
+    fetch(apiBase() + '/api/autonomous/dr/config', { cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        if (!res.ok || !res.j.ok) { box.innerHTML = '<div style="color:#b91c1c;">Config unavailable (owner login required).</div>'; return; }
+        var c = res.j.config || {};
+        box.innerHTML =
+          '<div style="font-weight:700;margin-bottom:2px;">☁️ Offsite encrypted backup copy</div>' +
+          '<div style="color:var(--mut);margin-bottom:4px;">Backups stay AES-256 encrypted. Tokens are saved encrypted in the server vault and never returned to the page. Environment variables override these fields.</div>' +
+          cfgInput('cdrGhRepo', 'GitHub backup repo (owner/repo, ideally PRIVATE)', c.ghRepo, 'vishwajeetpar666-ops/stock-radar-dr-backups') +
+          cfgInput('cdrGhBranch', 'Branch', c.ghBranch || 'main', 'main') +
+          cfgInput('cdrGhToken', 'GitHub token' + (c.hasGhToken ? ' (saved — leave blank to keep)' : ''), '', c.hasGhToken ? '•••••••• saved' : 'fine-grained Contents: read/write on backup repo only', 'password') +
+          cfgInput('cdrRemoteUrl', 'Or generic HTTPS endpoint (PUT URL prefix)', c.remoteUrl, 'https://your-store.example.com/dr') +
+          cfgInput('cdrRemoteToken', 'HTTPS bearer token' + (c.hasRemoteToken ? ' (saved — leave blank to keep)' : ''), '', c.hasRemoteToken ? '•••••••• saved' : 'optional', 'password') +
+          '<div style="display:flex;gap:6px;margin-top:9px;flex-wrap:wrap;">' +
+            '<button type="button" class="sec-btn" id="cdrCfgSave" style="background:#15803d;color:#fff;">💾 Save offsite config</button>' +
+            '<span id="cdrCfgMsg" style="font-size:11px;align-self:center;color:var(--mut);"></span>' +
+          '</div>' +
+          '<div style="margin-top:7px;font-size:10.5px;color:var(--mut);">Current effective target: GitHub <b>' + (c.effective && c.effective.github ? 'ON' : 'off') + '</b> · HTTPS <b>' + (c.effective && c.effective.generic ? 'ON' : 'off') + '</b>' + (c.tokenFromEnv ? ' · 🔑 env-managed token' : '') + '</div>';
+        document.getElementById('cdrCfgSave').addEventListener('click', saveConfig);
+      })
+      .catch(function (e) { box.innerHTML = '<div style="color:#b91c1c;">Config load failed: ' + esc(e.message) + '</div>'; });
+  }
+
+  function saveConfig() {
+    var msg = document.getElementById('cdrCfgMsg');
+    var payload = {
+      ghRepo: (document.getElementById('cdrGhRepo') || {}).value || '',
+      ghBranch: (document.getElementById('cdrGhBranch') || {}).value || 'main',
+      ghToken: (document.getElementById('cdrGhToken') || {}).value || '',
+      remoteUrl: (document.getElementById('cdrRemoteUrl') || {}).value || '',
+      remoteToken: (document.getElementById('cdrRemoteToken') || {}).value || ''
+    };
+    if (msg) { msg.style.color = 'var(--mut)'; msg.textContent = 'Saving…'; }
+    fetch(apiBase() + '/api/autonomous/dr/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        if (res.ok && res.j.ok) { if (msg) { msg.style.color = '#15803d'; msg.textContent = '✓ Saved. The next backup copies offsite.'; } }
+        else { if (msg) { msg.style.color = '#b91c1c'; msg.textContent = (res.j && res.j.error) || 'Save failed'; } }
+      })
+      .catch(function (e) { if (msg) { msg.style.color = '#b91c1c'; msg.textContent = e.message; } });
   }
 
   function boot() {
