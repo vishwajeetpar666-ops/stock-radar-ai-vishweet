@@ -5,14 +5,14 @@
      waking up, last saved copy is shown immediately and refreshed by itself
      as soon as the server answers.
    - Live prices, login, trading and streaming endpoints are NEVER cached. */
-const VERSION = 'stockradar-v257';
+const VERSION = 'stockradar-v258';
 const SHELL_CACHE = VERSION;
 const DATA_CACHE = 'stockradar-data-v1';
 const SHELL = ['/', '/index.html', '/login.html', '/login.js', '/styles.css', '/app.js',
   '/trade.js', '/rates.js', '/worldnews.js', '/manifest.json', '/config.json', '/releases.json',
   '/icon.svg', '/icon-maskable.svg', '/icon-192.png', '/icon-512.png', '/icon-180.png', '/icon-maskable-512.png',
   '/vendor/lightweight-charts.js',
-  '/ai-engine.js', '/patterns.js', '/chart-intel.js', '/multi-tf.js', '/risk-engine.js',
+  '/ai-engine.js', '/patterns.js', '/chart-intel.js', '/risk-engine.js',
   '/alert-engine.js', '/market-regime.js', '/alpha-lab.js', '/decision-desk.js',
   '/chart-overlays.js', '/chart-brain.js', '/brain-backtest.js', '/scenario.js', '/scenario-overlay.js', '/chart-brain-ui.js', '/backtest-lab.js', '/autonomous-core.js', '/autonomous-engine.js', '/global-paper.js', '/global-paper-ui.js', '/portfolio-core.js', '/portfolio-ui.js', '/real-bridge.js', '/real-bridge-ui.js', '/security-center.js', '/cloud-dr-ui.js'];
 
