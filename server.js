@@ -38,6 +38,30 @@ const REAL_LEDGER = require('./real-ledger');
 /* v255 PERMANENT CLOUD / DR: encrypted backups, offsite replication,
    restore + disaster drills (owner routes under /api/autonomous/dr). */
 const CLOUD_DR = require('./cloud-dr');
+/* v256 security incident email alerts (throttled, never breaks requests). */
+const SEC_ALERTS = require('./security-alerts');
+try {
+  SEC_ALERTS.setSender(async (m) => {
+    try { await MAILER.sendMail({ to: AUTH.OWNER.email, subject: m.subject, text: m.text }); }
+    catch (e) { /* alert email failure must never affect the app */ }
+  }, AUTH.OWNER.email);
+} catch (e) { /* mailer not ready */ }
+/* Watch the tamper-evident audit log for NEW security events and raise owner
+   alerts. Keyed dedupe survives audit-array rotation and equal timestamps. */
+const secAuditSeen = new Set();
+setInterval(() => {
+  try {
+    const audit = (SEC && SEC._state && Array.isArray(SEC._state.audit)) ? SEC._state.audit : [];
+    for (const e of audit) {
+      if (!e || !SEC_ALERTS.SEVERITY[e.type]) continue;
+      const key = e.ts + '|' + e.type + '|' + String(e.detail || '').slice(0, 80);
+      if (secAuditSeen.has(key)) continue;
+      secAuditSeen.add(key);
+      SEC_ALERTS.record({ type: e.type, title: String(e.type).replace(/_/g, ' '), detail: e.detail || '', ip: e.ip || '' });
+    }
+    if (secAuditSeen.size > 2000) secAuditSeen.clear();
+  } catch (e) { /* watcher never breaks the app */ }
+}, 20000);
 function realLedgerAdd(e) { try { return REAL_LEDGER.record(e); } catch (err) { return null; } }
 /* v254: repeated failures from a retry loop (e.g. exit retried every tick while
    the exchange is down) must not flood the 500-row audit ledger. First failure
@@ -263,6 +287,25 @@ app.get('/api/security/audit-chain', (req, res) => {
   if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
   try { res.json(Object.assign({ ok: true }, SEC.verifyAuditChain())); }
   catch (e) { res.status(500).json({ ok: false, error: 'Chain verification failed' }); }
+});
+
+/* ---- v256: security incident alerts (owner-only) ---- */
+app.get('/api/security/alerts', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try { res.json({ ok: true, items: SEC_ALERTS.list(req.query && req.query.limit), stats: SEC_ALERTS.stats() }); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Alerts unavailable' }); }
+});
+app.post('/api/security/alerts/test', (req, res) => {
+  const token = AUTH.checkReq(req);
+  if (!token) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const a = SEC_ALERTS.record({
+      type: 'SAFE_MODE_ON', severity: 'critical', force: true, forceEmail: true,
+      title: 'Test security alert', detail: 'This is a manual test from the Security Center. Email delivery is working if you received this.', ip: SEC.clientIp(req)
+    });
+    SEC.log('SECURITY_ALERT_TEST', 'Owner sent a test security alert email', SEC.clientIp(req));
+    res.json({ ok: true, alert: a, ownerEmail: AUTH.OWNER.email ? AUTH.OWNER.email.replace(/^(..).*(@.*)$/, '$1***$2') : '' });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Test alert failed', detail: e.message }); }
 });
 
 /* ---- v2.0: owner session inventory + revocation ---- */
@@ -11456,6 +11499,7 @@ app.post('/api/autonomous/dr/restore', (req, res) => {
     const id = String(b.id || '');
     const out = CLOUD_DR.restoreBackup(id);
     try { autonomJournal({ kind: 'risk', action: 'DR RESTORE', title: 'Owner restored data from encrypted backup', reason: 'Restored ' + out.count + ' files from ' + id + (out.safetyBackup ? ' · safety snapshot ' + out.safetyBackup : '') }); } catch (e) {}
+    try { SEC_ALERTS.record({ type: 'DR_RESTORE', title: 'Data restored from backup', detail: 'Restored ' + out.count + ' files from ' + id + (out.safetyBackup ? '; safety snapshot ' + out.safetyBackup : ''), force: true }); } catch (e) {}
     res.json({ ok: true, restore: out });
   } catch (e) { res.status(400).json({ ok: false, error: 'Restore failed', detail: e.message }); }
 });
@@ -11463,6 +11507,7 @@ app.post('/api/autonomous/dr/drill', async (req, res) => {
   try {
     const report = await CLOUD_DR.runDrill({});
     try { autonomJournal({ kind: 'risk', action: 'DR DRILL', title: report.ok ? 'Disaster-recovery drill PASSED' : 'Disaster-recovery drill FAILED', reason: 'Backup/restore ' + (report.backupRestore && report.backupRestore.ok ? 'ok' : 'FAIL') + ' · tamper ' + (report.tamperDetection && report.tamperDetection.ok ? 'ok' : 'FAIL') + ' · traversal ' + (report.pathTraversal && report.pathTraversal.ok ? 'ok' : 'FAIL') + ' · endpoints ' + report.endpointsHealthy + '/' + report.endpointsTotal }); } catch (e) {}
+    if (!report.ok) { try { SEC_ALERTS.record({ type: 'DR_DRILL_FAILED', title: 'Disaster-recovery drill FAILED', detail: 'backupRestore=' + !!(report.backupRestore && report.backupRestore.ok) + ' tamper=' + !!(report.tamperDetection && report.tamperDetection.ok) + ' traversal=' + !!(report.pathTraversal && report.pathTraversal.ok) + ' error=' + String(report.error || '').slice(0, 200), force: true, forceEmail: true }); } catch (e) {} }
     res.json({ ok: true, report });
   } catch (e) { res.status(500).json({ ok: false, error: 'DR drill failed', detail: e.message }); }
 });
@@ -11470,11 +11515,71 @@ app.get('/api/autonomous/dr/report', (req, res) => {
   try { res.json({ ok: true, report: CLOUD_DR.readReport() }); }
   catch (e) { res.status(500).json({ ok: false, error: 'Report unavailable', detail: e.message }); }
 });
+/* v256 hash-chain verification (tamper / middle-deletion detection). */
+app.get('/api/autonomous/dr/chain', (req, res) => {
+  try { res.json({ ok: true, chain: CLOUD_DR.verifyChain() }); }
+  catch (e) { res.status(500).json({ ok: false, error: 'Chain verification failed', detail: e.message }); }
+});
+/* v256 encrypted offsite config (tokens encrypted with the credential vault).
+   Environment variables always override stored values. */
+const DR_CONFIG_FILE = require('path').join(__dirname, 'data', 'dr-config.json');
+function drLoadConfig() {
+  try {
+    const VAULT = require('./cred-vault');
+    const j = JSON.parse(require('fs').readFileSync(DR_CONFIG_FILE, 'utf8'));
+    VAULT.decryptFields(j, ['ghToken', 'remoteToken']);
+    return j || {};
+  } catch (e) { return {}; }
+}
+function drSaveConfig(c) {
+  const VAULT = require('./cred-vault');
+  const enc = VAULT.encryptFields(Object.assign({}, c), ['ghToken', 'remoteToken']);
+  require('fs').writeFileSync(DR_CONFIG_FILE, JSON.stringify(enc, null, 2), { mode: 0o600 });
+}
+try { CLOUD_DR.setOffsiteConfig(drLoadConfig()); } catch (e) {}
+app.get('/api/autonomous/dr/config', (req, res) => {
+  try {
+    const e = CLOUD_DR.offsiteConfig();
+    const saved = drLoadConfig();
+    res.json({
+      ok: true,
+      config: {
+        ghRepo: saved.ghRepo || '', ghBranch: saved.ghBranch || 'main', remoteUrl: saved.remoteUrl || '',
+        hasGhToken: !!(saved.ghToken || process.env.DR_GH_TOKEN),
+        hasRemoteToken: !!(saved.remoteToken || process.env.DR_REMOTE_TOKEN),
+        tokenFromEnv: e.tokenFromEnv,
+        effective: { ghRepo: e.ghRepo, ghBranch: e.ghBranch, remoteUrl: e.remoteUrl, github: !!e.ghRepo && !!e.ghToken, generic: !!e.remoteUrl }
+      }
+    });
+  } catch (err) { res.status(500).json({ ok: false, error: 'Config unavailable', detail: err.message }); }
+});
+app.post('/api/autonomous/dr/config', (req, res) => {
+  try {
+    const b = req.body || {};
+    const prev = drLoadConfig();
+    const next = {
+      ghRepo: String(b.ghRepo != null ? b.ghRepo : (prev.ghRepo || '')).trim().slice(0, 160),
+      ghBranch: String(b.ghBranch || prev.ghBranch || 'main').trim().slice(0, 40) || 'main',
+      remoteUrl: String(b.remoteUrl != null ? b.remoteUrl : (prev.remoteUrl || '')).trim().slice(0, 300),
+      ghToken: b.ghToken ? String(b.ghToken).trim().slice(0, 300) : (prev.ghToken || ''),
+      remoteToken: b.remoteToken ? String(b.remoteToken).trim().slice(0, 300) : (prev.remoteToken || '')
+    };
+    if (next.ghRepo && !/^[\w.-]+\/[\w.-]+$/.test(next.ghRepo)) return res.status(400).json({ ok: false, error: 'ghRepo must look like owner/repo' });
+    if (next.remoteUrl && !/^https:\/\//.test(next.remoteUrl)) return res.status(400).json({ ok: false, error: 'remoteUrl must be https://' });
+    drSaveConfig(next);
+    CLOUD_DR.setOffsiteConfig(next);
+    try { autonomJournal({ kind: 'control', action: 'DR CONFIG', title: 'Offsite backup configuration updated', reason: 'GitHub repo: ' + (next.ghRepo || '—') + ' · HTTPS target: ' + (next.remoteUrl ? 'set' : '—') + (next.ghToken ? ' · token saved encrypted' : '') }); } catch (e) {}
+    const eff = CLOUD_DR.offsiteConfig();
+    res.json({ ok: true, effective: { ghRepo: eff.ghRepo, remoteUrl: eff.remoteUrl, github: !!eff.ghToken, generic: !!eff.remoteUrl } });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Could not save config', detail: e.message }); }
+});
 /* Scheduled encrypted backups: every 6 h (offsite push best-effort) and a
    local-only safety snapshot 90 s after boot. Timers never keep the
    process alive and backup errors never break the app. */
 try {
-  const DR_TIMER = setInterval(() => { CLOUD_DR.createBackup({ reason: 'scheduled' }).catch(() => {}); }, 6 * 60 * 60 * 1000);
+  const DR_TIMER = setInterval(() => { CLOUD_DR.createBackup({ reason: 'scheduled' }).catch(e => {
+    try { SEC_ALERTS.record({ type: 'BACKUP_FAILED', title: 'Scheduled backup failed', detail: String(e && e.message || e).slice(0, 240) }); } catch (x) {}
+  }); }, 6 * 60 * 60 * 1000);
   if (DR_TIMER.unref) DR_TIMER.unref();
   const DR_BOOT = setTimeout(() => { CLOUD_DR.createBackup({ reason: 'boot-snapshot', push: false }).catch(() => {}); }, 90 * 1000);
   if (DR_BOOT.unref) DR_BOOT.unref();
