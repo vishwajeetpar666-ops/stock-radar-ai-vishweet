@@ -368,12 +368,45 @@ app.get('/api/security/audit', (req, res) => {
   try { res.json(SEC.auditLog(req.query && req.query.limit)); }
   catch (e) { res.status(500).json({ ok: false, error: 'Audit log unavailable' }); }
 });
+/* v266: AI DEFENSE / AUTO-SAFE CANNOT BE SWITCHED OFF.
+   The protection layer (signature filter, scoring, auto-arm, defense AI,
+   integrity + canary watchers) is always running. This endpoint only allows
+   manually ARMING the isolation state; an `enable:false` "off" request is
+   deliberately REFUSED and never deactivates protection. To clear a TRIPPED
+   isolation after the owner verifies the incident, use /incident/resume. */
 app.post('/api/security/safe-mode', (req, res) => {
   if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
   try {
-    const enable = !req.body || req.body.enable !== false;
-    res.json(SEC.setSafeMode(enable, { detail: enable ? 'Enabled by owner' : 'Cleared by owner', ip: SEC.clientIp(req) }));
-  } catch (e) { res.status(500).json({ ok: false, error: 'Safe-mode change failed' }); }
+    const wantEnable = !!(req.body && req.body.enable === true);
+    if (wantEnable) {
+      const st = SEC.setSafeMode(true, { detail: 'Manually armed by owner (protection is always on)', ip: SEC.clientIp(req) });
+      try { SEC.log('SAFE_MODE_ARM', 'Owner manually armed Auto-Safe isolation', SEC.clientIp(req)); } catch (e) {}
+      return res.json(Object.assign({}, st, { ok: true, alwaysOn: true }));
+    }
+    /* Refuse every attempt to turn the layer off through this route. */
+    try { SEC.log('SAFE_OFF_DENIED', 'Blocked an attempt to switch Auto-Safe OFF via API — defense remains always-on', SEC.clientIp(req)); } catch (e) {}
+    return res.json({
+      ok: true, alwaysOn: true, disableRefused: true,
+      safeMode: (SEC.status() && SEC.status().safeMode) || { active: false },
+      message: 'AI Defense cannot be switched off — it stays armed automatically. If an incident isolation is active, verify it and use "Resume trading".'
+    });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Safe-mode policy failed' }); }
+});
+
+/* The ONLY owner recovery action after a tripped Auto-Safe / canary /
+   integrity incident. It clears the current isolation STATE so trading can
+   resume, but it does NOT disable any security layer: threat scanning,
+   scoring, auto-arm, Defense AI and all watchers keep running immediately. */
+app.post('/api/security/incident/resume', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const before = SEC.status();
+    const wasActive = !!(before && before.safeMode && before.safeMode.active);
+    const st = SEC.setSafeMode(false, { ownerResume: true, detail: 'Owner verified incident and resumed trading — defense remains always-on', ip: SEC.clientIp(req) });
+    try { SEC.log('INCIDENT_RESUME', 'Owner verified the security incident; isolation cleared, defense remains always-on', SEC.clientIp(req)); } catch (e) {}
+    try { SEC_ALERTS.record({ type: 'INCIDENT_RESUME', severity: 'low', title: 'Owner resumed trading after security incident', detail: wasActive ? 'Active Auto-Safe isolation cleared after owner verification. Protection stays ON.' : 'Resume requested while no isolation was active.', force: true }); } catch (e) {}
+    res.json(Object.assign({}, st, { ok: true, alwaysOn: true, resumed: true, wasActive: wasActive }));
+  } catch (e) { res.status(500).json({ ok: false, error: 'Incident resume failed', detail: e.message }); }
 });
 
 /* ---- v2.0: tamper-evident audit chain verification ---- */
