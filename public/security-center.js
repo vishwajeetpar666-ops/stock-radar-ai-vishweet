@@ -42,6 +42,7 @@
         '<button type="button" id="secTestBtn" class="sec-btn">🧪 Self-test</button>' +
         '<button type="button" id="secSessBtn" class="sec-btn">🔑 Sessions</button>' +
         '<button type="button" id="secDefBtn" class="sec-btn">🛡 Defense AI</button>' +
+        '<button type="button" id="secAlertsBtn" class="sec-btn">🚨 Alerts</button>' +
       '</div>' +
       '<div id="secAudit" style="display:none;margin-top:8px;max-height:230px;overflow:auto;font-size:10px;border-top:1px solid var(--line);padding-top:6px;"></div>' +
       '<div id="secNote" style="margin-top:6px;font-size:10px;color:var(--mut);">Layered defence with automatic containment. Not a claim of being unhackable.</div>';
@@ -62,6 +63,8 @@
     if (sb) sb.addEventListener('click', loadSessions);
     var db = document.getElementById('secDefBtn');
     if (db) db.addEventListener('click', loadDefense);
+    var ab2 = document.getElementById('secAlertsBtn');
+    if (ab2) ab2.addEventListener('click', loadAlerts);
     var box = document.getElementById('secAudit');
     if (box) box.addEventListener('click', onAuditClick);
   }
@@ -75,6 +78,48 @@
     else if (act === 'audit') loadAudit();
     else if (act === 'def-recover') defenseRecover();
     else if (act === 'def-unban') defenseUnban(b.getAttribute('data-ip'));
+    else if (act === 'alert-test') testAlert(b);
+  }
+
+  function alertLevelColor(s) {
+    return s === 'critical' ? '#b91c1c' : s === 'high' ? '#dc2626' : s === 'medium' ? '#b45309' : '#15803d';
+  }
+
+  function loadAlerts() {
+    showBox('<div style="color:var(--mut);">Loading security alerts…</div>');
+    fetch(apiBase() + '/api/security/alerts?limit=40', { cache: 'no-store' })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        if (!res.ok) { showBox('<div style="color:#b91c1c;">Owner login required to view security alerts.</div>'); return; }
+        var items = (res.j && res.j.items) || [];
+        var st = (res.j && res.j.stats) || {};
+        var h = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">' +
+          '<b>🚨 Security incident alerts</b>' +
+          '<button type="button" class="sec-btn" style="padding:3px 9px;" data-sec-act="alert-test">✉ Send test email</button></div>';
+        h += '<div style="font-size:10.5px;color:var(--mut);margin-bottom:6px;">Last 24h: <b>' + (st.last24h || 0) + '</b> · critical: <b style="color:#b91c1c;">' + (st.critical || 0) + '</b> · emailed: <b>' + (st.emailed || 0) + '</b> · Critical/high incidents email the owner automatically (15-min dedupe per type+IP).</div>';
+        if (!items.length) h += '<div style="color:var(--mut);font-size:11px;">No security alerts recorded yet.</div>';
+        items.forEach(function (a) {
+          h += '<div style="display:flex;gap:7px;align-items:flex-start;padding:5px 0;border-bottom:1px solid var(--line);">' +
+            '<span style="flex:0 0 auto;font-size:9px;font-weight:800;color:#fff;background:' + alertLevelColor(a.severity) + ';border-radius:5px;padding:2px 6px;margin-top:1px;">' + esc(String(a.severity || '').toUpperCase()) + '</span>' +
+            '<div style="min-width:0;flex:1;font-size:10.5px;"><b>' + esc(a.title || a.type) + '</b>' +
+              (a.count > 1 ? ' <span style="color:#f0c14b;">×' + a.count + '</span>' : '') +
+              '<div style="color:var(--mut);">' + esc(a.time || '') + (a.ip ? ' · ' + esc(a.ip) : '') + (a.emailed ? ' · ✉ emailed' : '') + '</div>' +
+              '<div style="color:var(--mut);">' + esc(a.detail || '') + '</div>' +
+            '</div></div>';
+        });
+        showBox(h);
+      })
+      .catch(function () { showBox('<div style="color:#b91c1c;">Alerts unavailable.</div>'); });
+  }
+
+  function testAlert(btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+    fetch(apiBase() + '/api/security/alerts/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok) { loadAlerts(); }
+      else { showBox('<div style="color:#b91c1c;">Test failed: ' + esc((j && j.error) || 'unknown') + '</div>'); }
+    }).catch(function (e) { showBox('<div style="color:#b91c1c;">Test failed: ' + esc(e.message) + '</div>'); });
   }
 
   function defenseRecover() {
