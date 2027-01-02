@@ -44,6 +44,8 @@ const SEC_ALERTS = require('./security-alerts');
 const THREAT_CORR = require('./threat-correlator');
 /* v262 ransomware canary + mass file-tamper watch (data-dir tripwire). */
 const RCAN = require('./ransomware-canary');
+/* v265 SPA fallback decision (shell vs real 404 for missing file/dot paths). */
+const SPA_FALLBACK = require('./spa-fallback');
 /* v263 daily security digest email (pure builder) + same scoring core as dashboard. */
 const SEC_DIGEST = require('./security-digest');
 const SEC_DASH_CORE = require('./public/security-dash-core.js');
@@ -11819,6 +11821,11 @@ app.use('/api', (req, res) => {
 });
 
 app.get('*', (req, res) => {
+  /* v265: real 404 for missing file-like / dotfile paths instead of a
+     soft-200 HTML shell; extensionless client routes still get the SPA. */
+  let decision = 'shell';
+  try { decision = SPA_FALLBACK.pathDecision(req.path); } catch (e) { decision = 'shell'; }
+  if (decision === 'notfound') return res.status(404).type('text/plain').send('Not found');
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
