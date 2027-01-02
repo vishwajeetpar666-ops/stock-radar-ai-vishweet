@@ -36,8 +36,9 @@
         '<span id="secBadge" class="sec-badge">CHECKING…</span>' +
       '</label>' +
       '<div id="secBody" style="margin-top:8px;font-size:11px;line-height:1.55;color:var(--tx);">Loading security status…</div>' +
-      '<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">' +
-        '<button type="button" id="secToggle" class="sec-btn">Enable Auto-Safe</button>' +
+      '<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center;">' +
+        '<span class="sec-btn" id="secAlwaysOn" style="cursor:default;border-color:#166534;background:rgba(34,197,94,.12);color:#86efac;font-weight:800;">🛡 AI DEFENSE · ALWAYS ON</span>' +
+        '<button type="button" id="secResumeBtn" class="sec-btn" style="display:none;border-color:#92400e;background:rgba(245,158,11,.16);color:#fcd34d;font-weight:800;">✅ Verify &amp; Resume trading</button>' +
         '<button type="button" id="secAuditBtn" class="sec-btn">Audit log</button>' +
         '<button type="button" id="secTestBtn" class="sec-btn">🧪 Self-test</button>' +
         '<button type="button" id="secSessBtn" class="sec-btn">🔑 Sessions</button>' +
@@ -45,7 +46,7 @@
         '<button type="button" id="secAlertsBtn" class="sec-btn">🚨 Alerts</button>' +
       '</div>' +
       '<div id="secAudit" style="display:none;margin-top:8px;max-height:230px;overflow:auto;font-size:10px;border-top:1px solid var(--line);padding-top:6px;"></div>' +
-      '<div id="secNote" style="margin-top:6px;font-size:10px;color:var(--mut);">Layered defence with automatic containment. Not a claim of being unhackable.</div>';
+      '<div id="secNote" style="margin-top:6px;font-size:10px;color:var(--mut);">Defense, Auto-Safe arming and threat blocking cannot be switched off. If an incident pauses trading, verify the cause, then use <b>Resume trading</b> — protection stays active. Not a claim of being unhackable.</div>';
     // Place the card just before the drawer's own footer note (direct child).
     var anchor = null;
     for (var i = 0; i < drawer.children.length; i++) {
@@ -53,8 +54,8 @@
       if (ch.classList && ch.classList.contains('dr-note')) { anchor = ch; break; }
     }
     if (anchor) drawer.insertBefore(card, anchor); else drawer.appendChild(card);
-    var tgl = document.getElementById('secToggle');
-    if (tgl) tgl.addEventListener('click', toggleSafe);
+    var rs = document.getElementById('secResumeBtn');
+    if (rs) rs.addEventListener('click', resumeSafe);
     var ab = document.getElementById('secAuditBtn');
     if (ab) ab.addEventListener('click', loadAudit);
     var tb = document.getElementById('secTestBtn');
@@ -247,17 +248,20 @@
     last = st;
     var badge = document.getElementById('secBadge');
     var body = document.getElementById('secBody');
-    var tgl = document.getElementById('secToggle');
+    var resumeBtn = document.getElementById('secResumeBtn');
+    var alwaysPill = document.getElementById('secAlwaysOn');
     if (!badge || !body) return;
     var safe = !!(st && st.safeMode && st.safeMode.active);
-    badge.textContent = safe ? 'SAFE MODE' : 'PROTECTED';
+    badge.textContent = safe ? 'INCIDENT ISOLATION' : 'ALWAYS ON';
     badge.style.background = safe ? '#b91c1c' : '#15803d';
     badge.style.color = '#fff';
+    if (alwaysPill) { alwaysPill.style.opacity = safe ? '.7' : '1'; alwaysPill.textContent = safe ? '🛡 AI DEFENSE · STILL ARMED' : '🛡 AI DEFENSE · ALWAYS ON'; }
+    if (resumeBtn) resumeBtn.style.display = safe ? 'inline-block' : 'none';
     var integ = (st && st.integrity) || {};
     var chain = (st && st.auditChain) || {};
     var def = (st && st.defense) || {};
     var rows = [
-      ['Safe mode', safe ? 'ACTIVE' : 'standby'],
+      ['Auto-Safe', safe ? 'ACTIVE — incident isolation' : 'ARMED · cannot be switched off'],
       ['AUTO DEFENSE', String(def.level || 'normal').toUpperCase() + (def.lockdown ? ' · LOCKDOWN' : '') + (def.activeBans ? ' · ' + def.activeBans + ' ban' : '')],
       ['Threat score', (st && st.threatScore != null ? st.threatScore : 0) + ' / ' + (st && st.threshold != null ? st.threshold : '—')],
       ['Blocked requests', st && st.blockedRequests != null ? st.blockedRequests : 0],
@@ -274,7 +278,6 @@
     }
     if (safe && st.safeMode.reason) h += '<div style="margin-top:4px;color:#b91c1c;font-weight:600;">' + esc(st.safeMode.reason) + '</div>';
     body.innerHTML = h;
-    if (tgl) tgl.textContent = safe ? 'Clear Auto-Safe' : 'Enable Auto-Safe';
     banner(safe, st && st.safeMode ? st.safeMode.reason : '');
   }
 
@@ -288,21 +291,23 @@
       .finally(function () { busy = false; });
   }
 
-  function toggleSafe() {
-    var active = !!(last && last.safeMode && last.safeMode.active);
-    var body = JSON.stringify({ enable: !active });
-    fetch(apiBase() + '/api/security/safe-mode', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body
+  /* v266: there is deliberately NO off toggle. The only action is incident
+     recovery: clear a tripped Auto-Safe isolation after owner verification.
+     All security layers remain armed and re-arm automatically. */
+  function resumeSafe() {
+    var n = document.getElementById('secNote');
+    fetch(apiBase() + '/api/security/incident/resume', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
     }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
       .then(function (res) {
         if (!res.ok) {
-          var n = document.getElementById('secNote');
-          if (n) { n.textContent = 'Owner login required to change Safe Mode.'; n.style.color = '#b91c1c'; }
+          if (n) { n.textContent = 'Owner login required to resume trading.'; n.style.color = '#b91c1c'; }
           return;
         }
-        render(res.j);
+        if (n) { n.textContent = 'Incident isolation cleared — trading resume requested. AI Defense remains ALWAYS ON.'; n.style.color = '#86efac'; }
+        refresh();
       })
-      .catch(function () {});
+      .catch(function () { if (n) { n.textContent = 'Resume request failed — server may be restarting.'; n.style.color = '#b91c1c'; } });
   }
 
   function loadAudit() {
