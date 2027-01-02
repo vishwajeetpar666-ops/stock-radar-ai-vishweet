@@ -85,11 +85,76 @@
     return { draw: draw, duplicates: duplicates };
   }
 
+  /* ---------------- runtime cross-drawer registry ----------------
+     Both the Desk overlay and the Chart Brain draw trade-plan price lines.
+     This tiny registry lets a drawer ask "is an ENTRY/STOP/TARGET line at
+     this price already owned by the OTHER drawer?" so toggling/redrawing
+     either panel never stacks duplicate plan lines. Pure state, no DOM. */
+  function planKind(k) {
+    var s = String(k || '').toLowerCase().trim();
+    var head = s.split(/[\s:]+/)[0] || '';
+    if (/entry|enter|^e$/.test(s) || head === 'entry') return 'entry';
+    if (/stop|\bsl\b/.test(s) || head === 'stop' || head === 'sl') return 'stop';
+    if (/target|tgt|\btp\b|take/.test(s) || head === 'tgt' || head === 'tp' || /^t[0-9]$/.test(head)) return 'target';
+    return 'other';
+  }
+
+  function coordinatePlanLines(existing, candidates, tolPct) {
+    var tol = Number(tolPct) > 0 ? Number(tolPct) : DEFAULT_TOL_PCT;
+    var ex = (Array.isArray(existing) ? existing : []).map(function (l) {
+      return { price: num(l && l.price), kind: planKind(l && (l.kind || l.title)) };
+    }).filter(function (l) { return l.price != null; });
+    var draw = [], duplicates = [];
+    (Array.isArray(candidates) ? candidates : []).forEach(function (c) {
+      var price = num(c && c.price);
+      if (price == null) return;
+      var kind = planKind(c.kind || c.title);
+      var hit = null;
+      for (var i = 0; i < ex.length; i++) {
+        if (ex[i].kind !== kind) continue;
+        if (isNear(price, ex[i].price, tol)) { hit = ex[i]; break; }
+      }
+      if (hit) duplicates.push({ candidate: c, matched: hit });
+      else draw.push(c);
+    });
+    return { draw: draw, duplicates: duplicates };
+  }
+
+  function createRegistry() {
+    var entries = []; /* {source, kind, price, title} */
+    return {
+      clear: function (source) { entries = entries.filter(function (e) { return e.source !== source; }); },
+      entries: function (source) { return entries.filter(function (e) { return !source || e.source === source; }); },
+      /* Claim a plan line. Returns false when the OTHER source already owns
+         the same kind of line at a near-identical price. */
+      claim: function (source, line, tolPct) {
+        var price = num(line && line.price);
+        if (price == null || !source) return true;
+        var kind = planKind(line.kind || line.title);
+        var tol = Number(tolPct) > 0 ? Number(tolPct) : DEFAULT_TOL_PCT;
+        for (var i = 0; i < entries.length; i++) {
+          var e = entries[i];
+          if (e.source === source) continue;
+          if (e.kind !== kind) continue;
+          if (isNear(price, e.price, tol)) return false;
+        }
+        entries.push({ source: source, kind: kind, price: price, title: String(line.title || '') });
+        return true;
+      }
+    };
+  }
+
+  var sharedRegistry = createRegistry();
+
   return {
-    VERSION: '1.0',
+    VERSION: '1.1',
     DEFAULT_TOL_PCT: DEFAULT_TOL_PCT,
     isNear: isNear,
     collapse: collapse,
-    partitionAgainst: partitionAgainst
+    partitionAgainst: partitionAgainst,
+    planKind: planKind,
+    coordinatePlanLines: coordinatePlanLines,
+    createRegistry: createRegistry,
+    registry: sharedRegistry
   };
 });
