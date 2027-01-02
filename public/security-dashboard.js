@@ -142,7 +142,22 @@
     } else {
       html += '<div class="sd-empty">✅ No multi-signal attack campaigns in the last 30 minutes. Single malicious requests are still blocked individually by the signature filter and Auto-Defense.</div>';
     }
-    html += '<div class="mut" style="margin-top:6px;">Application-layer correlation (exploit bursts, backup/secret file enumeration, brute force, distributed scans). Not host disk-encryption detection.</div></div>';
+    /* v262 ransomware canary status (bundled in campaigns payload) */
+    var cy = d.campaigns && d.campaigns.canary;
+    if (cy) {
+      if (cy.tripped) {
+        html += '<div style="margin-top:10px;border:1px solid #991b1b;background:rgba(239,68,68,.12);border-radius:10px;padding:10px;">' +
+          '<div style="font-weight:800;color:#fca5a5;">🚨 RANSOMWARE / MASS-TAMPER CANARY TRIPPED</div>' +
+          (cy.signals || []).map(function (s) { return '<div class="mut" style="color:#fecaca;">• ' + esc(s) + '</div>'; }).join('') +
+          '<button class="sd-btn danger" style="margin-top:8px;" data-sd-act="canary-ack">✓ I verified the server — acknowledge &amp; re-baseline</button></div>';
+      } else {
+        html += '<div style="margin-top:8px;font-size:11px;color:#9db0d4;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">' +
+          '<span style="color:#86efac;font-weight:700;">🐤 Ransomware canary armed</span> · ' + esc(cy.canaryFiles || 0) + ' decoys · ' +
+          (cy.lastScanAt ? 'last scan ' + esc(fmt(cy.lastScanAt)) : 'first scan pending') + ' · ' + esc(cy.scans || 0) + ' scans' +
+          (cy.level === 'warning' ? ' · <span style="color:#fcd34d;">⚠ elevated changes</span>' : '') + '</div>';
+      }
+    }
+    html += '<div class="mut" style="margin-top:6px;">Application-layer correlation (exploit bursts, backup/secret file enumeration, brute force, distributed scans) + a data-directory canary tripwire. Not whole-disk EDR.</div></div>';
 
     /* DEFENSE */
     var t = defense.totals || {};
@@ -274,6 +289,7 @@
     if (act === 'unban') { post('/api/security/defense/unban', { ip: b.getAttribute('data-ip') }).then(function () { toast('IP unbanned'); setTimeout(load, 700); }); return; }
     if (act === 'sess-revoke') { post('/api/security/sessions/revoke', { id: b.getAttribute('data-id') }).then(function () { toast('Session revoked'); setTimeout(load, 700); }); return; }
     if (act === 'sess-others') { post('/api/security/sessions/revoke', { others: true }).then(function () { toast('All other sessions revoked'); setTimeout(load, 700); }); return; }
+    if (act === 'canary-ack') { post('/api/security/canary/ack', {}).then(function (r) { toast(r.ok ? 'Canary acknowledged · new baseline set' : 'Acknowledge failed', !r.ok); setTimeout(load, 900); }).catch(function () { toast('Acknowledge failed', true); }); return; }
   }
 
   function openDash() {
