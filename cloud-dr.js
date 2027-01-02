@@ -164,6 +164,140 @@ function openEnvelope(env) {
 function backupPath(id, backupDir) { return path.join(backupDir || BACKUP_DIR, id + '.drb'); }
 function metaPath(id, backupDir) { return path.join(backupDir || BACKUP_DIR, id + '.meta.json'); }
 
+/* ---------------- v256 hash chain + WORM-lite hardening ----------------
+   Every backup bundle stores (inside the AES-GCM ciphertext) a link to the
+   previous backup id + the SHA-256 of the previous envelope file. Deleting or
+   modifying any link in the remaining chain is detected by verifyChain().
+   This is tamper EVIDENCE, not true WORM: an attacker who rewrites the whole
+   chain + index could hide it — the independent offsite copy is the real
+   immutable-ish anchor (private GitHub repo / object lock storage). */
+function isWin() { return process.platform === 'win32'; }
+function hardenReadOnly(file) {
+  if (isWin()) return; /* Windows chmod read-only breaks our own prune/rm */
+  try { fs.chmodSync(file, 0o400); } catch (e) {}
+}
+function makeWritable(file) {
+  try { fs.chmodSync(file, 0o600); } catch (e) {}
+}
+function latestEnvelopeFile(backupDir) {
+  const dir = backupDir || BACKUP_DIR;
+  let names = [];
+  try { names = fs.readdirSync(dir).filter(f => f.endsWith('.drb')); } catch (e) { return null; }
+  let best = null;
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try {
+      const raw = fs.readFileSync(file);
+      const env = JSON.parse(raw.toString('utf8'));
+      let mt = 0; try { mt = fs.statSync(file).mtimeMs || 0; } catch (e) {}
+      const cand = { id: name.replace(/\.drb$/, ''), file, sha: sha256(raw), env, at: Number(env.at) || 0, mt };
+      if (!best || cand.at > best.at || (cand.at === best.at && cand.mt > best.mt) ||
+          (cand.at === best.at && cand.mt === best.mt && cand.id > best.id)) best = cand;
+    } catch (e) { /* skip unreadable */ }
+  }
+  return best;
+}
+function attachChain(bundle, backupDir) {
+  const prev = latestEnvelopeFile(backupDir);
+  if (prev) {
+    const prevBundle = (() => { try { return openEnvelope(prev.env); } catch (e) { return null; } })();
+    bundle.chain = {
+      seq: ((prevBundle && prevBundle.chain && prevBundle.chain.seq) || 0) + 1,
+      prevId: prev.id,
+      prevFileSha: prev.sha
+    };
+  } else {
+    bundle.chain = { seq: 1, prevId: null, prevFileSha: null };
+  }
+  return bundle.chain;
+}
+const CHAIN_INDEX_FILE = 'chain-index.json';
+function writeChainIndex(backupDir, chain, id, fileSha) {
+  try {
+    const dir = backupDir || BACKUP_DIR;
+    const p = path.join(dir, CHAIN_INDEX_FILE);
+    let idx = { format: 'stockradar-dr-chain', v: 1, ids: [], updatedAt: 0 };
+    try { idx = JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) {}
+    if (!Array.isArray(idx.ids)) idx.ids = [];
+    if (idx.ids.indexOf(id) < 0) idx.ids.push(id);
+    idx.updatedAt = Date.now();
+    idx.latestId = id;
+    idx.latestFileSha = fileSha;
+    idx.seq = chain && chain.seq;
+    const tmp = p + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(idx, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, p);
+  } catch (e) { /* index is best-effort */ }
+}
+function verifyChain(opts) {
+  opts = opts || {};
+  const dir = opts.backupDir || BACKUP_DIR;
+  let names = [];
+  try { names = fs.readdirSync(dir).filter(f => f.endsWith('.drb')); } catch (e) { names = []; }
+  /* Order by creation time (envelope at, then file mtime) — NOT filename:
+     same-second backups carry a random suffix that can reorder lexically. */
+  const entries = names.map(name => {
+    const file = path.join(dir, name);
+    let raw = null, env = null, mt = 0;
+    try { raw = fs.readFileSync(file); env = JSON.parse(raw.toString('utf8')); } catch (e) {}
+    try { mt = fs.statSync(file).mtimeMs || 0; } catch (e) {}
+    return { name, id: name.replace(/\.drb$/, ''), file, raw, env, mt, at: (env && Number(env.at)) || 0 };
+  }).sort((a, b) => a.at - b.at || a.mt - b.mt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const broken = [];
+  let prev = null;
+  let seqSeen = 0;
+  let latestId = null;
+  for (const ent of entries) {
+    const name = ent.name, file = ent.file, id = ent.id;
+    let raw = ent.raw, env = ent.env, bundle;
+    if (!raw) { broken.push({ id, reason: 'unreadable file' }); continue; }
+    const fileSha = sha256(raw);
+    if (!env) { broken.push({ id, reason: 'invalid JSON envelope' }); continue; }
+    try { bundle = openEnvelope(env); } catch (e) { broken.push({ id, reason: 'decrypt/auth failed: ' + e.message }); continue; }
+    const ch = bundle.chain || {};
+    if (prev) {
+      if (ch.prevId !== prev.id) broken.push({ id, reason: 'chain prevId mismatch: expected ' + prev.id + ' got ' + ch.prevId });
+      if (ch.prevFileSha !== prev.sha) broken.push({ id, reason: 'previous backup hash mismatch (file modified or replaced)' });
+    } else if (ch.prevId) {
+      /* oldest remaining file points at a pruned backup */
+      seqSeen = Math.max(seqSeen, Number(ch.seq) || 0);
+    }
+    if (ch.seq) {
+      if (prev && Number(ch.seq) !== seqSeen + 1) broken.push({ id, reason: 'sequence gap: expected ' + (seqSeen + 1) + ' got ' + ch.seq });
+      seqSeen = Number(ch.seq) || seqSeen;
+    }
+    prev = { id, sha: fileSha };
+    latestId = id;
+  }
+  /* index cross-check */
+  let indexOk = true, indexNote = '';
+  try {
+    const idx = JSON.parse(fs.readFileSync(path.join(dir, CHAIN_INDEX_FILE), 'utf8'));
+    if (idx.latestId && idx.latestId !== latestId) { indexOk = false; indexNote = 'index latestId ' + idx.latestId + ' != chain latest ' + latestId; }
+    if (Array.isArray(idx.ids) && names.length && idx.ids.indexOf(latestId) < 0) { indexOk = false; indexNote = 'latest id missing from chain index'; }
+  } catch (e) { indexNote = 'no chain index'; }
+  return {
+    ok: broken.length === 0, count: names.length, latestId, seq: seqSeen,
+    broken, indexOk, indexNote,
+    note: broken.length ? 'Chain verification FAILED — a backup was modified, deleted from the middle, or is corrupt.' : 'All backup envelopes decrypt and the hash chain is intact.'
+  };
+}
+
+/* ---------------- runtime offsite config (owner UI, encrypted at rest) --- */
+let _offsiteCfg = {};
+function setOffsiteConfig(c) { _offsiteCfg = (c && typeof c === 'object') ? c : {}; return offsiteConfig(); }
+function offsiteConfig() {
+  return {
+    ghRepo: String(process.env.DR_GH_REPO || _offsiteCfg.ghRepo || '').trim(),
+    ghToken: String(process.env.DR_GH_TOKEN || _offsiteCfg.ghToken || '').trim(),
+    ghBranch: String(process.env.DR_GH_BRANCH || _offsiteCfg.ghBranch || 'main').trim() || 'main',
+    ghApiBase: String(process.env.DR_GH_API_BASE || _offsiteCfg.ghApiBase || 'https://api.github.com').replace(/\/+$/, ''),
+    remoteUrl: String(process.env.DR_REMOTE_URL || _offsiteCfg.remoteUrl || '').trim(),
+    remoteToken: String(process.env.DR_REMOTE_TOKEN || _offsiteCfg.remoteToken || '').trim(),
+    tokenFromEnv: !!(process.env.DR_GH_TOKEN || process.env.DR_REMOTE_TOKEN)
+  };
+}
+
 function createBackup(opts) {
   opts = opts || {};
   const dataDir = opts.dataDir || DATA_DIR;
@@ -172,15 +306,18 @@ function createBackup(opts) {
   const bundle = readBundle(dataDir);
   const id = 'backup-' + nowId(new Date(bundle.at)) + '-' + crypto.randomBytes(2).toString('hex');
   bundle.id = id;
+  attachChain(bundle, backupDir);
   const env = seal(bundle);
   env.reason = String(opts.reason || 'manual').slice(0, 40);
   const file = backupPath(id, backupDir);
   fs.writeFileSync(file, JSON.stringify(env, null, 2), { mode: 0o600 });
   try { fs.chmodSync(file, 0o600); } catch (e) {}
+  hardenReadOnly(file);
+  writeChainIndex(backupDir, bundle.chain, id, sha256(fs.readFileSync(file)));
   const meta = {
     id, at: env.at, files: env.files, plainBytes: env.plainBytes,
     bytes: fs.statSync(file).size, reason: env.reason, file: path.basename(file),
-    push: null
+    seq: bundle.chain.seq, push: null
   };
   prune(backupDir);
   if (opts.push !== false) {
@@ -204,7 +341,7 @@ function prune(backupDir) {
   } catch (e) { return; }
   while (ids.length > KEEP) {
     const old = ids.shift();
-    try { fs.unlinkSync(backupPath(old, dir)); } catch (e) {}
+    try { makeWritable(backupPath(old, dir)); fs.unlinkSync(backupPath(old, dir)); } catch (e) {}
     try { fs.unlinkSync(metaPath(old, dir)); } catch (e) {}
   }
 }
@@ -270,20 +407,25 @@ function createBackupSyncSafe(reason, dataDir, backupDir) {
     const bundle = readBundle(dataDir);
     const id = 'backup-' + nowId() + '-' + crypto.randomBytes(2).toString('hex');
     bundle.id = id;
+    attachChain(bundle, backupDir);
     const env = seal(bundle);
     env.reason = reason;
     ensureDir(backupDir);
-    fs.writeFileSync(backupPath(id, backupDir), JSON.stringify(env, null, 2), { mode: 0o600 });
+    const file = backupPath(id, backupDir);
+    fs.writeFileSync(file, JSON.stringify(env, null, 2), { mode: 0o600 });
+    hardenReadOnly(file);
+    writeChainIndex(backupDir, bundle.chain, id, sha256(fs.readFileSync(file)));
     return id;
   } catch (e) { return null; }
 }
 
 /* ---------------- offsite replication -------------------------------- */
 async function pushOffsite(env, id) {
+  const cfg = offsiteConfig();
   const result = { at: Date.now(), generic: null, github: null };
   const body = JSON.stringify(env);
   /* 1) Generic HTTPS endpoint (S3 presigned URL, VPS relay, any store). */
-  const url = String(process.env.DR_REMOTE_URL || '').trim();
+  const url = cfg.remoteUrl;
   if (url) {
     try {
       const ctrl = new AbortController();
@@ -292,7 +434,7 @@ async function pushOffsite(env, id) {
         method: 'PUT',
         headers: Object.assign(
           { 'Content-Type': 'application/json' },
-          process.env.DR_REMOTE_TOKEN ? { Authorization: 'Bearer ' + process.env.DR_REMOTE_TOKEN } : {}
+          cfg.remoteToken ? { Authorization: 'Bearer ' + cfg.remoteToken } : {}
         ),
         body, signal: ctrl.signal
       });
@@ -301,13 +443,12 @@ async function pushOffsite(env, id) {
     } catch (e) { result.generic = { ok: false, error: String(e.message || e).slice(0, 160) }; }
   }
   /* 2) GitHub Contents API — independent cloud provider from the host. */
-  const repo = String(process.env.DR_GH_REPO || '').trim();
-  const token = String(process.env.DR_GH_TOKEN || '').trim();
+  const repo = cfg.ghRepo;
+  const token = cfg.ghToken;
   if (repo && token) {
     try {
-      const branch = String(process.env.DR_GH_BRANCH || 'main');
-      const ghApi = String(process.env.DR_GH_API_BASE || 'https://api.github.com').replace(/\/+$/, '');
-      const api = ghApi + '/repos/' + repo + '/contents/dr-backups/' + encodeURIComponent(id) + '.drb';
+      const branch = cfg.ghBranch;
+      const api = cfg.ghApiBase + '/repos/' + repo + '/contents/dr-backups/' + encodeURIComponent(id) + '.drb';
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 12000);
       const r = await fetch(api, {
@@ -512,6 +653,7 @@ module.exports = {
   createBackup, listBackups, readEnvelopeById, restoreBackup,
   pushOffsite, probeEndpoint, probeAll, configuredEndpoints,
   runDrill, status, readReport, keyFingerprint,
+  verifyChain, setOffsiteConfig, offsiteConfig,
   /* test hooks */
-  _internals: { sha256, nowId, ensureDir, buildRisks }
+  _internals: { sha256, nowId, ensureDir, buildRisks, attachChain, hardenReadOnly, makeWritable }
 };
