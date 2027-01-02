@@ -44,6 +44,9 @@ const SEC_ALERTS = require('./security-alerts');
 const THREAT_CORR = require('./threat-correlator');
 /* v262 ransomware canary + mass file-tamper watch (data-dir tripwire). */
 const RCAN = require('./ransomware-canary');
+/* v263 daily security digest email (pure builder) + same scoring core as dashboard. */
+const SEC_DIGEST = require('./security-digest');
+const SEC_DASH_CORE = require('./public/security-dash-core.js');
 try {
   SEC_ALERTS.setSender(async (m) => {
     try { await MAILER.sendMail({ to: AUTH.OWNER.email, subject: m.subject, text: m.text }); }
@@ -431,6 +434,87 @@ app.post('/api/security/canary/ack', (req, res) => {
     res.json({ ok: true, wasTripped: was, canary: canaryPublic() });
   } catch (e) { res.status(500).json({ ok: false, error: 'Acknowledge failed', detail: e.message }); }
 });
+
+/* ====================================================================
+   v263 DAILY SECURITY DIGEST — one owner email per IST day (~09:00),
+   plus owner preview / send-now / enable toggle. Content is built by the
+   tested pure SecurityDigest module from the same live security state.
+   ==================================================================== */
+const DIGEST_STATE_FILE = require('path').join(__dirname, 'data', 'security-digest-state.json');
+let digestState = { enabled: true, lastDay: null, lastSentAt: 0, lastTryAt: 0, lastResult: '', lastError: '' };
+function digestStateLoad() {
+  try { const j = JSON.parse(require('fs').readFileSync(DIGEST_STATE_FILE, 'utf8')); if (j && typeof j === 'object') digestState = Object.assign(digestState, j); } catch (e) { /* first run */ }
+}
+function digestStateSave() {
+  try { require('fs').mkdirSync(require('path').dirname(DIGEST_STATE_FILE), { recursive: true }); require('fs').writeFileSync(DIGEST_STATE_FILE, JSON.stringify(digestState, null, 2), { mode: 0o600 }); } catch (e) { /* read-only disk */ }
+}
+digestStateLoad();
+function digestPublicState() {
+  return { enabled: !!digestState.enabled, lastDay: digestState.lastDay, lastSentAt: digestState.lastSentAt, lastTryAt: digestState.lastTryAt, lastResult: digestState.lastResult, lastError: digestState.lastError };
+}
+function buildSecurityDigest() {
+  const now = Date.now();
+  const status = SEC.status(true);
+  let chain = null; try { chain = SEC.verifyAuditChain(); } catch (e) {}
+  const since = now - 24 * 3600 * 1000;
+  const alerts = SEC_ALERTS.list(200).filter(a => (Number(a.at) || 0) >= since);
+  let campaigns = []; try { campaigns = (threatCampaignCache.result && threatCampaignCache.result.campaigns) || []; } catch (e) {}
+  const canary = canaryPublic();
+  let dr = null; try { dr = CLOUD_DR.status(false); } catch (e) {}
+  let score = null;
+  try { score = SEC_DASH_CORE.scoreDashboard({ status: status, chain: chain, alerts: { stats: SEC_ALERTS.stats() }, dr: dr, sessions: null }); } catch (e) {}
+  return SEC_DIGEST.buildDigest({ now: now, score: score, status: status, alerts: alerts, campaigns: campaigns, canary: canary, dr: dr });
+}
+async function sendSecurityDigest(manual) {
+  if (!AUTH.OWNER || !AUTH.OWNER.email) throw new Error('Owner email is not configured.');
+  const digest = buildSecurityDigest();
+  await MAILER.sendMail({ to: AUTH.OWNER.email, subject: digest.subject, text: digest.text, html: digest.html });
+  const now = Date.now();
+  digestState.lastDay = SEC_DIGEST.dayKey(now);
+  digestState.lastSentAt = now;
+  digestState.lastResult = manual ? 'manual' : 'scheduled';
+  digestState.lastError = '';
+  digestStateSave();
+  try { SEC.log('SECURITY_DIGEST_SENT', (manual ? 'Manual' : 'Scheduled') + ' security digest emailed to owner', ''); } catch (e) {}
+  return { sent: true, subject: digest.subject, at: now };
+}
+app.get('/api/security/digest', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const digest = buildSecurityDigest();
+    res.json({ ok: true, state: digestPublicState(), preview: { subject: digest.subject, text: digest.text } });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Digest preview failed', detail: e.message }); }
+});
+app.post('/api/security/digest/send', async (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try { const out = await sendSecurityDigest(true); res.json(Object.assign({ ok: true }, out, { state: digestPublicState() })); }
+  catch (e) {
+    digestState.lastTryAt = Date.now(); digestState.lastError = String(e.message || e).slice(0, 200); digestStateSave();
+    res.status(502).json({ ok: false, error: 'Digest email failed', detail: e.message });
+  }
+});
+app.post('/api/security/digest/config', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const b = req.body || {};
+    if (typeof b.enabled === 'boolean') digestState.enabled = b.enabled;
+    digestStateSave();
+    res.json({ ok: true, state: digestPublicState() });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Config save failed', detail: e.message }); }
+});
+/* Daily scheduler: check every 20 min; after 09:00 IST send once per day.
+   Failed sends back off for 2 h so a broken mail channel cannot spam. */
+const DIGEST_TIMER = setInterval(() => {
+  try {
+    if (!digestState.enabled) return;
+    const now = Date.now();
+    if (!SEC_DIGEST.due(digestState.lastDay, now, 9)) return;
+    if (digestState.lastError && now - (digestState.lastTryAt || 0) < 2 * 3600 * 1000) return;
+    digestState.lastTryAt = now;
+    sendSecurityDigest(false).catch(e => { digestState.lastError = String(e.message || e).slice(0, 200); digestStateSave(); });
+  } catch (e) { /* digest must never break the app */ }
+}, 20 * 60 * 1000);
+if (DIGEST_TIMER.unref) DIGEST_TIMER.unref();
 
 /* ---- v2.0: owner session inventory + revocation ---- */
 app.get('/api/security/sessions', (req, res) => {
