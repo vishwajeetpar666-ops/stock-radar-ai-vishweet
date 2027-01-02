@@ -42,6 +42,8 @@ const CLOUD_DR = require('./cloud-dr');
 const SEC_ALERTS = require('./security-alerts');
 /* v261 multi-signal attack campaign correlator (ransomware/data-theft/brute/distributed). */
 const THREAT_CORR = require('./threat-correlator');
+/* v262 ransomware canary + mass file-tamper watch (data-dir tripwire). */
+const RCAN = require('./ransomware-canary');
 try {
   SEC_ALERTS.setSender(async (m) => {
     try { await MAILER.sendMail({ to: AUTH.OWNER.email, subject: m.subject, text: m.text }); }
@@ -95,6 +97,60 @@ setInterval(() => {
     });
   } catch (e) { /* watcher must never break the app */ }
 }, 45000);
+
+/* ====================================================================
+   v262 RANSOMWARE CANARY WATCH — decoys in data/canary + mass-tamper
+   detection. Read-only with respect to owner data; on a critical verdict
+   it records a critical alert + audit entry and arms Auto-Safe once until
+   the owner acknowledges. Never deletes/modifies owner files. */
+const canaryState = {
+  tripped: false, verdict: null, at: 0, lastScanAt: 0, scans: 0,
+  canaryFiles: 0, signals: [], baseline: null
+};
+function canaryPublic() {
+  return {
+    ok: true, tripped: canaryState.tripped, at: canaryState.at,
+    lastScanAt: canaryState.lastScanAt, scans: canaryState.scans,
+    canaryFiles: canaryState.canaryFiles, signals: canaryState.signals.slice(-6),
+    level: canaryState.verdict ? canaryState.verdict.level : 'normal',
+    counts: canaryState.verdict ? canaryState.verdict.counts : null
+  };
+}
+function canaryScanOnce() {
+  try {
+    const dir = CLOUD_DR.DATA_DIR;
+    if (!canaryState.canaryFiles) { try { canaryState.canaryFiles = RCAN.ensureCanary(dir); } catch (e) {} }
+    const curr = RCAN.snapshot(dir, canaryState.baseline);
+    let verdict;
+    if (!canaryState.baseline) {
+      /* first scan after boot establishes the baseline (no false alert) */
+      verdict = { ransomware: false, level: 'normal', signals: ['baseline established'], counts: {} };
+    } else {
+      verdict = RCAN.analyzeSnapshots(canaryState.baseline, curr);
+    }
+    canaryState.baseline = curr;
+    canaryState.lastScanAt = Date.now();
+    canaryState.scans++;
+    if (verdict && verdict.ransomware && !canaryState.tripped) {
+      canaryState.tripped = true;
+      canaryState.at = Date.now();
+      canaryState.verdict = verdict;
+      canaryState.signals = verdict.signals || [];
+      const detail = (verdict.signals || []).slice(0, 4).join(' · ').slice(0, 420);
+      try { SEC_ALERTS.record({ type: 'RANSOMWARE_CANARY', severity: 'critical', title: '🚨 Ransomware / mass file-tamper canary TRIPPED', detail: detail, force: true }); } catch (e) {}
+      try { SEC.log('RANSOMWARE_CANARY', detail.slice(0, 240), ''); } catch (e) {}
+      try { SEC.activateSafe({ auto: true, type: 'RANSOMWARE_CANARY', detail: detail.slice(0, 180) }); } catch (e) {}
+    } else if (verdict && verdict.level === 'warning') {
+      canaryState.signals = verdict.signals || [];
+    }
+    return verdict;
+  } catch (e) { return { ransomware: false, level: 'unknown', signals: ['scan error: ' + e.message] }; }
+}
+try {
+  setTimeout(function () { try { canaryState.canaryFiles = RCAN.ensureCanary(CLOUD_DR.DATA_DIR); } catch (e) {} canaryScanOnce(); }, 12000);
+  const CANARY_TIMER = setInterval(canaryScanOnce, 60000);
+  if (CANARY_TIMER.unref) CANARY_TIMER.unref();
+} catch (e) { /* canary must never break boot */ }
 function realLedgerAdd(e) { try { return REAL_LEDGER.record(e); } catch (err) { return null; } }
 /* v254: repeated failures from a retry loop (e.g. exit retried every tick while
    the exchange is down) must not flood the 500-row audit ledger. First failure
@@ -357,8 +413,23 @@ app.get('/api/security/campaigns', (req, res) => {
   try {
     let result = threatCampaignCache.result;
     if (!result || Date.now() - threatCampaignCache.at > 60000) result = runCampaignCorrelation();
-    res.json({ ok: true, at: threatCampaignCache.at, campaigns: result.campaigns || [], totals: result.totals || {}, highest: result.highest || null });
+    res.json({ ok: true, at: threatCampaignCache.at, campaigns: result.campaigns || [], totals: result.totals || {}, highest: result.highest || null, canary: canaryPublic() });
   } catch (e) { res.status(500).json({ ok: false, error: 'Campaign correlation unavailable', detail: e.message }); }
+});
+/* v262 ransomware canary status + owner acknowledge/re-baseline */
+app.get('/api/security/canary', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try { res.json(canaryPublic()); } catch (e) { res.status(500).json({ ok: false, error: 'Canary status unavailable' }); }
+});
+app.post('/api/security/canary/ack', (req, res) => {
+  if (!AUTH.checkReq(req)) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    const was = canaryState.tripped;
+    canaryState.tripped = false; canaryState.verdict = null; canaryState.signals = [];
+    try { canaryState.baseline = RCAN.snapshot(CLOUD_DR.DATA_DIR); } catch (e) {}
+    SEC.log('CANARY_ACK', 'Owner acknowledged ransomware-canary alert and re-baselined', SEC.clientIp(req));
+    res.json({ ok: true, wasTripped: was, canary: canaryPublic() });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Acknowledge failed', detail: e.message }); }
 });
 
 /* ---- v2.0: owner session inventory + revocation ---- */
