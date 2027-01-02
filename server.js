@@ -11583,6 +11583,23 @@ try {
   if (DR_TIMER.unref) DR_TIMER.unref();
   const DR_BOOT = setTimeout(() => { CLOUD_DR.createBackup({ reason: 'boot-snapshot', push: false }).catch(() => {}); }, 90 * 1000);
   if (DR_BOOT.unref) DR_BOOT.unref();
+  /* v256 autonomous weekly restoration drill. Deploys restart the container,
+     so the schedule is persisted (dr-state.lastDrillAt), not a plain interval.
+     If the last drill is older than 7 days (or missing), run one ~3 min after
+     boot. The drill is fully self-contained in temp dirs; failure emails owner. */
+  const DR_DRILL_AGE_MS = 7 * 24 * 3600 * 1000;
+  let lastDrill = 0;
+  try { lastDrill = Number((CLOUD_DR.status(false) && CLOUD_DR.status(false).lastDrillAt) || 0); } catch (e) {}
+  if (!lastDrill || Date.now() - lastDrill > DR_DRILL_AGE_MS) {
+    const DR_DRILL_BOOT = setTimeout(() => {
+      CLOUD_DR.runDrill({}).then(rep => {
+        if (rep && rep.ok === false) {
+          try { SEC_ALERTS.record({ type: 'DR_DRILL_FAILED', title: 'Automatic weekly DR drill FAILED', detail: 'backupRestore=' + !!(rep.backupRestore && rep.backupRestore.ok) + ' tamper=' + !!(rep.tamperDetection && rep.tamperDetection.ok) + ' traversal=' + !!(rep.pathTraversal && rep.pathTraversal.ok), force: true, forceEmail: true }); } catch (e) {}
+        }
+      }).catch(() => {});
+    }, 3 * 60 * 1000);
+    if (DR_DRILL_BOOT.unref) DR_DRILL_BOOT.unref();
+  }
 } catch (e) { /* DR scheduling must never break boot */ }
 
 const GP_TIMER = setInterval(() => { globalPaperTick(false).catch(() => {}); }, 30 * 60 * 1000);
