@@ -1728,6 +1728,9 @@ function renderChart() {
     c1.timeScale().fitContent(); S.charts.push(c1);
     S.lastRenderKey = renderKey;
     S.mainChart = c1;
+    /* v257: let decoupled chart overlays (Scenario Cone, Desk levels) redraw
+       on the freshly created chart. */
+    try { window.dispatchEvent(new CustomEvent('sr:chart-rendered', { detail: { symbol: S.sym, tf: S.tf } })); } catch (e) { /* old browser */ }
     if (keepRange) {
       // let the chart get its size first, then set the range (otherwise autoSize resets it)
       S.rangeLockedUntil = Date.now() + 1500;   // during this, do not treat auto-fit as a user range
