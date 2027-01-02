@@ -40,6 +40,8 @@ const REAL_LEDGER = require('./real-ledger');
 const CLOUD_DR = require('./cloud-dr');
 /* v256 security incident email alerts (throttled, never breaks requests). */
 const SEC_ALERTS = require('./security-alerts');
+/* v261 multi-signal attack campaign correlator (ransomware/data-theft/brute/distributed). */
+const THREAT_CORR = require('./threat-correlator');
 try {
   SEC_ALERTS.setSender(async (m) => {
     try { await MAILER.sendMail({ to: AUTH.OWNER.email, subject: m.subject, text: m.text }); }
@@ -62,6 +64,37 @@ setInterval(() => {
     if (secAuditSeen.size > 2000) secAuditSeen.clear();
   } catch (e) { /* watcher never breaks the app */ }
 }, 20000);
+/* v261 Campaign watcher: correlate the rolling security-event window every
+   45 s and raise ONE alert + audit-chain entry per new campaign signature
+   (30-min cooldown) so the owner is notified of multi-signal attacks. */
+const campaignAlertAt = new Map();
+const CAMPAIGN_LABEL = {
+  ransomware: '🚨 Ransomware / exploit-burst tooling pattern',
+  'data-theft': '🚨 Data-theft / sensitive-file enumeration',
+  'credential-stuffing': '🔓 Credential stuffing / brute-force campaign',
+  'coordinated-scan': '🌐 Coordinated scanning campaign',
+  'integrity-attack': '🧨 File-integrity / possible tamper campaign'
+};
+setInterval(() => {
+  try {
+    const result = runCampaignCorrelation();
+    if (!result || !Array.isArray(result.campaigns)) return;
+    const now = Date.now();
+    result.campaigns.forEach(c => {
+      const sig = c.kind + '|' + (c.ips || []).slice(0, 3).join(',') + '|' + Math.round(c.score / 10);
+      const last = campaignAlertAt.get(sig) || 0;
+      if (now - last < 30 * 60 * 1000) return;
+      campaignAlertAt.set(sig, now);
+      if (campaignAlertAt.size > 200) campaignAlertAt.clear();
+      const detail = (c.evidence || []).slice(0, 3).join(' · ').slice(0, 420) +
+        (c.ipCount ? ' [' + c.ipCount + ' source IP(s)' + ((c.ips || []).length ? ': ' + c.ips.slice(0, 4).join(', ') : '') + ']' : '');
+      try {
+        SEC_ALERTS.record({ type: 'THREAT_CAMPAIGN', severity: c.severity, title: CAMPAIGN_LABEL[c.kind] || ('Threat campaign: ' + c.kind), detail: detail, ip: (c.ips || [])[0] || '', force: true });
+      } catch (e) {}
+      try { SEC.log('THREAT_CAMPAIGN', (CAMPAIGN_LABEL[c.kind] || c.kind) + ' — ' + detail.slice(0, 220), (c.ips || [])[0] || ''); } catch (e) {}
+    });
+  } catch (e) { /* watcher must never break the app */ }
+}, 45000);
 function realLedgerAdd(e) { try { return REAL_LEDGER.record(e); } catch (err) { return null; } }
 /* v254: repeated failures from a retry loop (e.g. exit retried every tick while
    the exchange is down) must not flood the 500-row audit ledger. First failure
@@ -306,6 +339,26 @@ app.post('/api/security/alerts/test', (req, res) => {
     SEC.log('SECURITY_ALERT_TEST', 'Owner sent a test security alert email', SEC.clientIp(req));
     res.json({ ok: true, alert: a, ownerEmail: AUTH.OWNER.email ? AUTH.OWNER.email.replace(/^(..).*(@.*)$/, '$1***$2') : '' });
   } catch (e) { res.status(500).json({ ok: false, error: 'Test alert failed', detail: e.message }); }
+});
+/* v261 correlated attack campaigns (owner-only). Cached by the watcher; a
+   manual request recomputes from the in-memory audit window on demand. */
+let threatCampaignCache = { at: 0, result: null };
+function runCampaignCorrelation() {
+  try {
+    const audit = (SEC && SEC._state && Array.isArray(SEC._state.audit)) ? SEC._state.audit : [];
+    const result = THREAT_CORR.correlate(audit.slice(-1200), { now: Date.now() });
+    threatCampaignCache = { at: Date.now(), result: result };
+    return result;
+  } catch (e) { return threatCampaignCache.result || { ok: false, campaigns: [], error: e.message }; }
+}
+app.get('/api/security/campaigns', (req, res) => {
+  const token = AUTH.checkReq(req);
+  if (!token) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+  try {
+    let result = threatCampaignCache.result;
+    if (!result || Date.now() - threatCampaignCache.at > 60000) result = runCampaignCorrelation();
+    res.json({ ok: true, at: threatCampaignCache.at, campaigns: result.campaigns || [], totals: result.totals || {}, highest: result.highest || null });
+  } catch (e) { res.status(500).json({ ok: false, error: 'Campaign correlation unavailable', detail: e.message }); }
 });
 
 /* ---- v2.0: owner session inventory + revocation ---- */
