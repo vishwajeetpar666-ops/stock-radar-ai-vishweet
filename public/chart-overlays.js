@@ -74,6 +74,21 @@
     return out;
   }
 
+  /* v259: collapse visually-identical specs before drawing so the Desk never
+     creates two overlapping lines itself. */
+  function dedupeSpecs(specs) {
+    var out = [];
+    for (var i = 0; i < specs.length; i++) {
+      var p = specs[i].price, dup = false;
+      for (var j = 0; j < out.length; j++) {
+        var q = out[j].price;
+        if (q > 0 && Math.abs(p - q) / Math.max(q, 1e-9) <= 0.0035) { dup = true; break; }
+      }
+      if (!dup) out.push(specs[i]);
+    }
+    return out;
+  }
+
   /* Compact one-line legend text for the chart corner. */
   function legendText(brief) {
     if (!brief || !brief.ok) return '';
@@ -120,14 +135,14 @@
     try { brief = window.DecisionDesk ? window.DecisionDesk.decisionBrief(raw) : null; } catch (e) { brief = null; }
     _brief = brief;
     if (brief && brief.ok) {
-      var specs = buildOverlays(brief);
+      var specs = dedupeSpecs(buildOverlays(brief));
       for (var i = 0; i < specs.length; i++) {
         try {
           var l = cs.createPriceLine({
             price: specs[i].price, color: specs[i].color, lineWidth: specs[i].lineWidth,
             lineStyle: specs[i].lineStyle, axisLabelVisible: specs[i].axisLabelVisible, title: specs[i].title
           });
-          _lines.push({ series: cs, line: l });
+          _lines.push({ series: cs, line: l, price: specs[i].price, title: specs[i].title || '' });
         } catch (e) { /* older lib */ }
       }
       var host = document.getElementById('candles');
@@ -187,17 +202,26 @@
     return {
       count: _lines.length, sig: _sig, seriesAttached: !!_series,
       hasBrief: !!(_brief && _brief.ok),
+      prices: _lines.map(function (l) { return l.price; }),
       legend: (typeof document !== 'undefined' && document.getElementById('deskLvLegend') && document.getElementById('deskLvLegend').textContent) || ''
     };
   }
 
+  /* v259: prices currently drawn by the Desk, so other drawers (Chart Brain)
+     can skip identical S/R lines instead of stacking duplicates. */
+  function activeLevels() {
+    return _lines.map(function (l) { return { price: l.price, title: l.title || '' }; })
+      .filter(function (x) { return x.price > 0; });
+  }
+
   return {
-    version: '1.0',
+    version: '1.1',
     COLORS: COL,
     buildOverlays: buildOverlays,
     legendText: legendText,
     sync: sync,
     debug: debug,
+    activeLevels: activeLevels,
     boot: boot
   };
 });
