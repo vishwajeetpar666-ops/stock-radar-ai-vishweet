@@ -354,7 +354,7 @@
     var lastSc = null, lastScKey = '';
     var histCache = new Map();
     var mainHist = null, mtfData = null, reqToken = 0;
-    var drawOn = false, drawnLines = [];
+    var drawOn = false, drawnLines = [], lastDrawInfo = null;
     var HIST_TTL = 5 * 60 * 1000;
 
     function S() { try { return window.S || {}; } catch (e) { return {}; } }
@@ -424,19 +424,46 @@
       clearLines();
       var s = S();
       var ser = s.candleSeries || (s.chartSeries && s.chartSeries.candles);
-      if (!ser || typeof ser.createPriceLine !== 'function') return;
-      function line(price, color, title, style) {
-        if (!(price > 0)) return;
-        try { var pl = ser.createPriceLine({ price: price, color: color, lineWidth: 1, lineStyle: style || 2, axisLabelVisible: true, title: title }); drawnLines.push({ series: ser, line: pl }); } catch (e) {}
+      if (!ser || typeof ser.createPriceLine !== 'function') return { drawn: 0, skipped: 0 };
+      /* v259: don't stack a second S/R/POC line on top of a level the Desk
+         overlay already draws at essentially the same price. */
+      var LD = null;
+      try { LD = (typeof window !== 'undefined' && window.LevelDedupe) ? window.LevelDedupe : (typeof LevelDedupe !== 'undefined' ? LevelDedupe : null); } catch (e) { LD = null; }
+      var deskPrices = [];
+      try {
+        if (window.ChartOverlays && typeof window.ChartOverlays.activeLevels === 'function') {
+          deskPrices = window.ChartOverlays.activeLevels().map(function (x) { return x.price; });
+        }
+      } catch (e) { deskPrices = []; }
+
+      var structural = [];
+      (r.levels.support || []).slice(0, 3).forEach(function (l) { structural.push({ price: l.price, color: '#0ECB81', title: 'S ' + l.score, style: 2, kind: 'SR' }); });
+      (r.levels.resistance || []).slice(0, 3).forEach(function (l) { structural.push({ price: l.price, color: '#FF6B7D', title: 'R ' + l.score, style: 2, kind: 'SR' }); });
+      if (r.volume && r.volume.poc) structural.push({ price: r.volume.poc, color: '#FCD535', title: 'POC', style: 0, kind: 'POC' });
+
+      var skipped = 0;
+      var toDraw = structural;
+      if (LD && deskPrices.length) {
+        var part = LD.partitionAgainst(deskPrices, structural);
+        toDraw = part.draw; skipped = part.duplicates.length;
+      } else if (LD) {
+        toDraw = LD.collapse(structural);
+        skipped = structural.length - toDraw.length;
       }
-      (r.levels.support || []).slice(0, 3).forEach(function (l) { line(l.price, '#0ECB81', 'S ' + l.score); });
-      (r.levels.resistance || []).slice(0, 3).forEach(function (l) { line(l.price, '#FF6B7D', 'R ' + l.score); });
-      if (r.volume && r.volume.poc) line(r.volume.poc, '#FCD535', 'POC', 0);
+
+      function line(spec) {
+        if (!(spec.price > 0)) return;
+        try { var pl = ser.createPriceLine({ price: spec.price, color: spec.color, lineWidth: 1, lineStyle: spec.style || 2, axisLabelVisible: true, title: spec.title }); drawnLines.push({ series: ser, line: pl }); } catch (e) {}
+      }
+      toDraw.forEach(line);
+      /* Trade plan lines stay engine-specific and are always drawn. */
       if (r.plan && r.plan.side !== 'NONE') {
-        line(r.plan.entry, '#4A9EFF', 'ENTRY', 0);
-        line(r.plan.stop, '#FF6B7D', 'STOP', 0);
-        (r.plan.targets || []).slice(0, 2).forEach(function (t) { line(t.price, '#0ECB81', 'TGT', 0); });
+        line({ price: r.plan.entry, color: '#4A9EFF', title: 'ENTRY', style: 0 });
+        line({ price: r.plan.stop, color: '#FF6B7D', title: 'STOP', style: 0 });
+        (r.plan.targets || []).slice(0, 2).forEach(function (t) { line({ price: t.price, color: '#0ECB81', title: 'TGT', style: 0 }); });
       }
+      try { lastDrawInfo = { drawn: drawnLines.length, skipped: skipped }; } catch (e) {}
+      return { drawn: drawnLines.length, skipped: skipped };
     }
 
     function preserveDetails(fn) {
@@ -487,9 +514,20 @@
       } else if (act === 'draw') {
         drawOn = !drawOn;
         if (!drawOn) clearLines();
-        if (drawOn && lastReport && lastReport.ok) drawOnChart(lastReport);
+        if (drawOn && lastReport && lastReport.ok) {
+          var info = drawOnChart(lastReport);
+          lastDrawInfo = info || null;
+        }
         lastSig = ''; /* re-render to flip button label */
         render();
+        if (drawOn && lastDrawInfo && lastDrawInfo.skipped > 0) {
+          setTimeout(function () {
+            try {
+              var db = host.querySelector('[data-cb-act="draw"]');
+              if (db) { db.title = lastDrawInfo.skipped + ' duplicate level(s) already drawn by Desk overlays were hidden.'; }
+            } catch (e) {}
+          }, 0);
+        }
       } else if (act === 'backtest') {
         var BB = null;
         try { BB = (typeof window !== 'undefined' && window.BrainBacktest) ? window.BrainBacktest : (typeof BrainBacktest !== 'undefined' ? BrainBacktest : null); } catch (e) { BB = null; }
