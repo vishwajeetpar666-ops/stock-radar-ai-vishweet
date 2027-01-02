@@ -119,6 +119,7 @@
       '<button class="sd-btn ' + (safeOn ? 'ok' : 'danger') + '" data-sd-act="safe">' + (safeOn ? '✅ Clear Auto-Safe' : '🛡 Enable Auto-Safe') + '</button>' +
       '<button class="sd-btn" data-sd-act="self-test">🧪 Security self-test</button>' +
       '<button class="sd-btn" data-sd-act="alert-test">✉ Send test alert email</button>' +
+      '<button class="sd-btn" data-sd-act="digest">📧 Send security digest</button>' +
       '<button class="sd-btn" data-sd-act="drill">🧪 Run DR drill</button>' +
       '<button class="sd-btn" data-sd-act="chain">🔗 Verify backup chain</button>' +
       '<button class="sd-btn primary" data-sd-act="backup">💾 Backup now</button>' +
@@ -270,6 +271,11 @@
       return;
     }
     if (act === 'alert-test') { post('/api/security/alerts/test', {}).then(function (r) { toast(r.ok ? 'Test alert email sent (check inbox/spam)' : 'Test failed — owner email/channel?', !r.ok); }).catch(function () { toast('Test email failed', true); }); return; }
+    if (act === 'digest') {
+      setProg('Building and emailing the security digest…', 60);
+      post('/api/security/digest/send', {}).then(function (r) { setProg(''); toast(r.ok ? ('Digest emailed ✓ ' + (r.state && r.state.lastSentAt ? '' : '')) : ('Digest failed: ' + ((r.j && r.j.detail) || '')), !r.ok); }).catch(function () { setProg(''); toast('Digest send failed', true); });
+      return;
+    }
     if (act === 'drill') {
       setProg('Running backup → wipe → restore DR drill (~10s)…', 55);
       post('/api/autonomous/dr/drill', {}).then(function (r) { setProg(''); var rep = r.j && r.j.report; toast(rep && rep.ok ? 'DR drill PASSED ✓' : 'DR drill reported failure', !(rep && rep.ok)); setTimeout(load, 800); }).catch(function () { setProg(''); toast('DR drill failed to run', true); });
