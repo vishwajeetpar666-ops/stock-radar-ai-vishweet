@@ -100,7 +100,7 @@
     /* hero */
     html += '<div class="sd-hero"><div class="sd-ring" style="background:conic-gradient(' + scoreColor + ' ' + (model.score * 3.6) + 'deg,#1a2740 0deg)"><div class="in"><div><div class="num" style="color:' + scoreColor + '">' + model.score + '</div><div class="g">GRADE ' + model.grade + '</div></div></div></div>' +
       '<div class="sd-hero-txt"><h3>' + esc(model.headline) + '</h3>' +
-      '<div style="color:#9db0d4;font-size:12px">Auto-Safe <b style="color:' + (st.safeMode && st.safeMode.active ? '#fca5a5' : '#86efac') + '">' + (st.safeMode && st.safeMode.active ? 'ACTIVE' : 'off') + '</b> · Defense <b>' + esc(defense.level || 'normal') + (defense.lockdown ? ' · LOCKDOWN' : '') + '</b> · Threat <b>' + esc(st.threatScore != null ? st.threatScore : '—') + '/' + esc(st.threshold || 60) + '</b> · Blocked <b>' + esc(st.blockedRequests || 0) + '</b></div>' +
+      '<div style="color:#9db0d4;font-size:12px">Auto-Safe <b style="color:' + (st.safeMode && st.safeMode.active ? '#fca5a5' : '#86efac') + '">' + (st.safeMode && st.safeMode.active ? 'INCIDENT ISOLATION' : 'ARMED · ALWAYS ON') + '</b> · Defense <b>' + esc(defense.level || 'normal') + (defense.lockdown ? ' · LOCKDOWN' : '') + '</b> · Threat <b>' + esc(st.threatScore != null ? st.threatScore : '—') + '/' + esc(st.threshold || 60) + '</b> · Blocked <b>' + esc(st.blockedRequests || 0) + '</b></div>' +
       '<div class="sd-chips">' +
         '<span class="sd-chip good">✓ ' + (counts.good || 0) + ' healthy</span>' +
         '<span class="sd-chip warn">⚠ ' + (counts.warn || 0) + ' review</span>' +
@@ -113,10 +113,12 @@
       return '<div class="sd-chk"><div class="t"><span class="sd-dot ' + c.state + '"></span>' + esc(c.label) + '</div><div class="d">' + esc(c.detail) + '</div></div>';
     }).join('') + '</div>';
 
-    /* quick actions */
+    /* quick actions — v266: no OFF switch; defense is always armed. A resume
+       action appears only while an incident isolation is active. */
     var safeOn = !!(st.safeMode && st.safeMode.active);
     html += '<div class="sd-actions">' +
-      '<button class="sd-btn ' + (safeOn ? 'ok' : 'danger') + '" data-sd-act="safe">' + (safeOn ? '✅ Clear Auto-Safe' : '🛡 Enable Auto-Safe') + '</button>' +
+      '<span class="sd-btn" style="cursor:default;border-color:#166534;background:rgba(34,197,94,.12);color:#86efac;font-weight:800;">🛡 DEFENSE · ALWAYS ON</span>' +
+      (safeOn ? '<button class="sd-btn ok" data-sd-act="incident-resume">✅ Verify &amp; Resume trading</button>' : '') +
       '<button class="sd-btn" data-sd-act="self-test">🧪 Security self-test</button>' +
       '<button class="sd-btn" data-sd-act="alert-test">✉ Send test alert email</button>' +
       '<button class="sd-btn" data-sd-act="digest">📧 Send security digest</button>' +
@@ -259,10 +261,13 @@
     if (!b) return;
     var act = b.getAttribute('data-sd-act');
     if (act === 'refresh') { load(); return; }
-    if (act === 'safe') {
-      var on = !(data && data.status && data.status.safeMode && data.status.safeMode.active);
-      setProg(on ? 'Enabling Auto-Safe…' : 'Clearing Auto-Safe…', 40);
-      post('/api/security/safe-mode', { enable: on }).then(function () { toast(on ? 'Auto-Safe Mode enabled' : 'Auto-Safe cleared'); setTimeout(load, 700); }).catch(function () { toast('Action failed', true); setProg(''); });
+    if (act === 'incident-resume') {
+      setProg('Verifying and clearing incident isolation (defense stays on)…', 55);
+      post('/api/security/incident/resume', {}).then(function (r) {
+        setProg('');
+        toast(r.ok ? 'Incident cleared — trading resumed. AI Defense remains ALWAYS ON.' : 'Resume failed', !r.ok);
+        setTimeout(load, 800);
+      }).catch(function () { setProg(''); toast('Resume failed', true); });
       return;
     }
     if (act === 'self-test') {
